@@ -747,26 +747,31 @@ function drawMesses(ctx: CanvasRenderingContext2D, state: GameState) {
     }
     ctx.restore();
 
-    // Animated soap bubbles + progress ring while cleaning
+    // Progress ring; animated soap bubbles only while a cashier is actively scrubbing this mess
     if (m.progress > 0) {
+      const beingCleaned = state.cashiers.some(
+        (c) => c.task === 'clean' && !c.moving && c.targetMessId === m.id,
+      );
       ctx.beginPath();
       ctx.arc(m.x, m.y, 20, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * m.progress);
-      ctx.strokeStyle = '#0284c7';
-      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = beingCleaned ? '#0284c7' : 'rgba(100, 116, 139, 0.55)';
+      ctx.lineWidth = beingCleaned ? 3.5 : 2.5;
       ctx.stroke();
 
-      for (let b = 0; b < 4; b++) {
-        const ang = state.elapsed * 5.2 + b * 1.57;
-        const dist = 12 + Math.sin(state.elapsed * 8 + b) * 3;
-        const bx = m.x + Math.cos(ang) * dist;
-        const by = m.y + Math.sin(ang) * dist * 0.75;
-        ctx.beginPath();
-        ctx.arc(bx, by, 3.8 + (b % 2), 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(186, 230, 253, 0.88)';
-        ctx.fill();
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 1.1;
-        ctx.stroke();
+      if (beingCleaned) {
+        for (let b = 0; b < 4; b++) {
+          const ang = state.elapsed * 5.2 + b * 1.57;
+          const dist = 12 + Math.sin(state.elapsed * 8 + b) * 3;
+          const bx = m.x + Math.cos(ang) * dist;
+          const by = m.y + Math.sin(ang) * dist * 0.75;
+          ctx.beginPath();
+          ctx.arc(bx, by, 3.8 + (b % 2), 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(186, 230, 253, 0.88)';
+          ctx.fill();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+        }
       }
     }
   }
@@ -1660,23 +1665,23 @@ export function drawStore(
   drawRegisterLanes(ctx, state);
   drawMesses(ctx, state);
 
-  // Dirty-floor urgent badge or opening touch hint
-  const dirtyFloor = state.cleanliness < 40 || state.messes.length >= 4;
+  // Dirty-floor urgent badge or opening touch hint (placed below browsing customers at SHOP_Y)
+  const dirtyFloor = state.cleanliness < 45 || state.messes.length >= 6;
   if (dirtyFloor) {
-    roundRect(ctx, 282, 166, 146, 23, 11.5);
+    roundRect(ctx, 282, 192, 146, 22, 11);
     ctx.fillStyle = `rgba(220, 38, 38, ${0.84 + pulse * 0.16})`;
     ctx.fill();
     ctx.fillStyle = '#ffffff';
     ctx.font = '800 11px "DM Sans", system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('🧹 ¡PISO MUY SUCIO!', 355, 181);
+    ctx.fillText('🧹 ¡PISO MUY SUCIO!', 355, 206.5);
   } else if (state.elapsed < 7) {
     ctx.save();
     ctx.globalAlpha = clamp01(1 - Math.max(0, state.elapsed - 4.5) / 2.5);
     ctx.fillStyle = '#94a3b8';
     ctx.font = '700 10.5px "DM Sans", system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('TOCA O ARRASTRA UN CAJERO A CAJAS, ANAQUELES O MANCHAS', 355, 188);
+    ctx.fillText('TOCA O ARRASTRA UN CAJERO A CAJAS, ANAQUELES O MANCHAS', 355, 202);
     ctx.restore();
   }
 

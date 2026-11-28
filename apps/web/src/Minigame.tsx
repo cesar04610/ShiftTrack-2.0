@@ -14,6 +14,7 @@ import {
   Sparkles,
   Store,
   Trophy,
+  Truck,
   Volume2,
   VolumeX,
   WifiOff,
@@ -502,6 +503,8 @@ export default function Minigame({
       }
 
       if (prevStatus === 'playing' && state.status === 'finished') {
+        interactionRef.current.drag = null;
+        dragOriginRef.current = null;
         setHud(snapshotHud(state));
         submitScore(state);
       } else {
@@ -718,16 +721,16 @@ export default function Minigame({
   return (
     <div className="minigame-layout">
       <div className="minigame-stage">
-        {/* Compact Arcade HUD bar */}
-        <div className={`mg-hud ${hud.rushActive ? 'rush-active' : ''}`}>
+        {/* Compact Arcade HUD bar (fixed single row on desktop, 2 compact rows on mobile) */}
+        <div
+          className={`mg-hud ${hud.rushActive ? 'rush-active' : ''} ${hud.supplierActive ? 'supplier-active' : ''}`}
+        >
           <div className="mg-hud-group">
             {hud.mode === 'shift' ? (
               <div className={`mg-pill ${hud.rushActive ? 'rush' : ''}`}>
                 <Clock size={14} />
                 <span>
-                  <span className="mg-hide-sm">
-                    {hud.shiftPeriod === 'morning' ? 'Mañana' : 'Tarde'} {hud.shiftClock} ·{' '}
-                  </span>
+                  <span className="mg-hide-sm">{hud.shiftClock} · </span>
                   <strong>{formatTimer(hud.timeLeft)}</strong>
                 </span>
               </div>
@@ -735,7 +738,6 @@ export default function Minigame({
               <div className={`mg-pill ${hud.rushActive ? 'rush' : ''}`}>
                 <Flame size={14} />
                 <span>
-                  <span className="mg-hide-sm">Oleada </span>
                   <strong>O{hud.wave}</strong>
                 </span>
                 <span className="mg-hearts" aria-label={`${hud.lives} vidas restantes`}>
@@ -757,18 +759,11 @@ export default function Minigame({
             >
               <Trophy size={14} />
               <strong>{hud.score.toLocaleString('es-MX')}</strong>
-              <small>pts</small>
+              <small className="mg-hide-sm">pts</small>
               {hud.combo > 1 && <span className="mg-combo">x{hud.combo}</span>}
             </div>
 
-            {hud.rushActive && hud.status === 'playing' && (
-              <div className="mg-pill rush">
-                <Flame size={13} />
-                <strong>Hora Pico {hud.rushSecondsLeft}s</strong>
-              </div>
-            )}
-
-            <div className="mg-pill subtle mg-hide-sm">
+            <div className="mg-pill subtle mg-hide-md">
               <span>{money(BigInt(hud.salesCents))}</span>
             </div>
           </div>
@@ -786,7 +781,7 @@ export default function Minigame({
             </div>
 
             <div
-              className={`mg-meter ${hud.cleanliness < 40 || hud.messCount >= 4 ? 'danger' : ''}`}
+              className={`mg-meter ${hud.cleanliness < 45 || hud.messCount >= 6 ? 'danger' : ''}`}
             >
               <div className="mg-meter-label">
                 <Sparkles size={13} />
@@ -847,6 +842,27 @@ export default function Minigame({
             onPointerCancel={(e) => finishDrag(e, false)}
             aria-label="Pantalla de juego interactiva Hora Pico"
           />
+
+          {/* Floating live event chips (never shift HUD or canvas layout!) */}
+          {hud.status === 'playing' && (hud.rushActive || hud.supplierActive) && (
+            <div className="mg-live-chips">
+              {hud.rushActive && (
+                <span className="mg-live-chip rush">
+                  <Flame size={12} /> Hora Pico {hud.rushSecondsLeft}s
+                </span>
+              )}
+              {hud.supplierActive && (
+                <button
+                  type="button"
+                  className="mg-live-chip supplier"
+                  onClick={() => sendCashier(hud.selectedCashier, 'supplier')}
+                  title={`Enviar a ${hud.cashiers[hud.selectedCashier]?.name ?? 'cajero'} a recibir proveedor`}
+                >
+                  <Truck size={12} /> Proveedor {hud.supplierTimeLeft}s · ¡Recibir!
+                </button>
+              )}
+            </div>
+          )}
 
           {hud.banner && hud.status === 'playing' && (
             <div className={`mg-banner ${hud.banner.tone}`}>{hud.banner.text}</div>

@@ -484,6 +484,23 @@ function pickShelfForCashier(
   return best;
 }
 
+function updateRestockPositionsForShelf(state: GameState, shelfIdx: number) {
+  const sharing = state.cashiers
+    .filter((c) => c.task === 'restock' && c.targetShelf === shelfIdx)
+    .sort((a, b) => a.id - b.id);
+  const cx = SHELF_CENTERS[shelfIdx];
+  if (sharing.length === 1) {
+    sharing[0].targetX = cx;
+  } else if (sharing.length === 2) {
+    sharing[0].targetX = cx - 26;
+    sharing[1].targetX = cx + 26;
+  } else if (sharing.length >= 3) {
+    sharing[0].targetX = cx - 34;
+    sharing[1].targetX = cx;
+    sharing[2].targetX = cx + 34;
+  }
+}
+
 export function assignCashierTask(
   state: GameState,
   cashierId: number,
@@ -534,7 +551,7 @@ export function assignCashierTask(
     const fallbackShelf = targetIndex ?? cashier.id % SHELF_COUNT;
     const chosen = shelf ?? fallbackShelf;
     cashier.targetShelf = chosen;
-    cashier.targetX = SHELF_CENTERS[chosen];
+    updateRestockPositionsForShelf(state, chosen);
     cashier.targetY = RESTOCK_Y;
   } else if (task === 'clean') {
     cashier.task = 'clean';
@@ -883,13 +900,11 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
         if (nextShelf !== null) {
           c.targetShelf = nextShelf;
           c.restockTimer = 0;
-          c.targetX = SHELF_CENTERS[nextShelf];
+          updateRestockPositionsForShelf(state, nextShelf);
           c.targetY = RESTOCK_Y;
         } else {
-          // All 4 shelves are completely full!
+          // Already full (no free score exploit if clicked repeatedly)
           addFloatingText(state, c.x, c.y - 30, '¡Anaqueles llenos!', '#059669');
-          spawnSparkles(state, c.x, c.y - 26, '#34d399', 8, rng);
-          state.score += 35;
           assignCashierTask(state, c.id, 'register');
           continue;
         }
@@ -941,7 +956,7 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
               if (nextShelf !== null) {
                 c.targetShelf = nextShelf;
                 c.restockTimer = 0;
-                c.targetX = SHELF_CENTERS[nextShelf];
+                updateRestockPositionsForShelf(state, nextShelf);
                 c.targetY = RESTOCK_Y;
               } else {
                 addFloatingText(state, c.x, c.y - 30, '¡Anaqueles llenos!', '#059669');
