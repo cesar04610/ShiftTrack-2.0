@@ -2,6 +2,7 @@ import {
   COUNTER_Y,
   ENTRANCE_POS,
   REGISTER_XS,
+  SHELF_XS,
   SHIFT_DURATION_SEC,
   WORLD_H,
   WORLD_W,
@@ -284,11 +285,31 @@ function drawShelves(ctx: CanvasRenderingContext2D, state: GameState, pulse: num
   ctx.fillStyle = fridgeGlow;
   ctx.fillRect(496, 126, 126, 38);
 
-  const totalSlots = 24;
-  const filledSlots = Math.round((state.stock / 100) * totalSlots);
-
   SHELF_UNITS.forEach((unit, sIdx) => {
     const sy = 50;
+    const shelfCount = state.shelfStocks[sIdx] ?? 0;
+    const isEmpty = shelfCount === 0;
+    const beingRestocked = state.cashiers.some(
+      (c) => c.task === 'restock' && !c.moving && c.targetShelf === sIdx,
+    );
+
+    // Highlight halo when this specific shelf is empty or being actively restocked
+    if (isEmpty) {
+      roundRect(ctx, unit.x - 4, sy - 4, 138, 92, 13);
+      ctx.fillStyle = `rgba(254, 226, 226, ${0.55 + pulse * 0.35})`;
+      ctx.fill();
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+    } else if (beingRestocked) {
+      roundRect(ctx, unit.x - 4, sy - 4, 138, 92, 13);
+      ctx.fillStyle = 'rgba(209, 250, 229, 0.55)';
+      ctx.fill();
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
     // Floor contact drop shadow
     roundRect(ctx, unit.x + 3, sy + 76, 126, 13, 6);
     ctx.fillStyle = 'rgba(15, 23, 42, 0.14)';
@@ -317,15 +338,14 @@ function drawShelves(ctx: CanvasRenderingContext2D, state: GameState, pulse: num
     ctx.fillStyle = unit.railColor;
     ctx.fillRect(unit.x + 6, sy + 69, 118, 2.5);
 
-    // Individual 3/4 products across 2 tiers x 3 columns
+    // Individual 3/4 products across 2 tiers x 3 columns driven by THIS shelf's real count!
     unit.items.forEach((itemColor, iIdx) => {
-      const slotNumber = iIdx * 4 + sIdx;
       const col = iIdx % 3;
       const row = Math.floor(iIdx / 3);
       const ix = unit.x + 13 + col * 37;
       const iy = sy + 17 + row * 29;
 
-      if (slotNumber < filledSlots) {
+      if (iIdx < shelfCount) {
         if (unit.kind === 'bottles') {
           // 3 upright colorful bottles side-by-side in 3/4 view!
           for (let b = 0; b < 3; b++) {
@@ -431,17 +451,17 @@ function drawShelves(ctx: CanvasRenderingContext2D, state: GameState, pulse: num
       ctx.fill();
     }
 
-    // Crisp category plate on bottom front of gondola
-    roundRect(ctx, unit.x + 25, sy + 74, 80, 16, 8);
-    ctx.fillStyle = '#ffffff';
+    // Crisp category plate on bottom front of gondola (turns red when THIS shelf is empty!)
+    roundRect(ctx, unit.x + 22, sy + 74, 86, 16, 8);
+    ctx.fillStyle = isEmpty ? '#dc2626' : '#ffffff';
     ctx.fill();
-    ctx.strokeStyle = unit.railColor;
+    ctx.strokeStyle = isEmpty ? '#b91c1c' : unit.railColor;
     ctx.lineWidth = 1.5;
     ctx.stroke();
-    ctx.fillStyle = '#1e293b';
-    ctx.font = '800 10px "DM Sans", system-ui, sans-serif';
+    ctx.fillStyle = isEmpty ? '#ffffff' : '#1e293b';
+    ctx.font = '800 9.8px "DM Sans", system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(unit.label, unit.x + 65, sy + 85.5);
+    ctx.fillText(isEmpty ? `${unit.label} · 0` : unit.label, unit.x + 65, sy + 85.5);
   });
 
   if (lowStock) {
@@ -821,12 +841,22 @@ function drawCheckoutCounter(
     ctx.stroke();
   }
   if (scanning) {
-    // Gliding grocery box + pulsing red barcode scanner laser
-    const itemX = rx - 52 + ((state.elapsed * 26) % 36);
+    // Gliding real grocery item(s) from the front customer + pulsing red barcode scanner laser
+    const front = queue[0];
+    const carried = front.carriedItems;
+    const itemIdx =
+      carried.length > 0
+        ? Math.min(carried.length - 1, Math.floor(front.checkoutProgress * carried.length))
+        : 0;
+    const itemColor = carried[itemIdx]?.color ?? '#f97316';
+    const itemX = rx - 52 + ((state.elapsed * 28) % 36);
     roundRect(ctx, itemX, COUNTER_Y - 9, 13, 10, 2.5);
-    ctx.fillStyle = '#f97316';
+    ctx.fillStyle = itemColor;
     ctx.fill();
-    ctx.fillStyle = '#fef3c7';
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.25)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
     ctx.fillRect(itemX + 2, COUNTER_Y - 7, 9, 3);
     if (Math.sin(state.elapsed * 24) > -0.15) {
       ctx.strokeStyle = 'rgba(239, 68, 68, 0.9)';
@@ -1047,32 +1077,32 @@ function drawCustomer(
   ctx.arc(12.7, 4 + legL * 0.3, 2.5, 0, Math.PI * 2);
   ctx.fill();
 
-  // Customer Props!
+  // Customer Props — visibly accumulate the REAL items grabbed from shelves!
   if (cust.kind === 'cart') {
     // Detailed 3/4 metallic shopping cart in front
-    roundRect(ctx, -15, 7, 30, 15, 4);
+    roundRect(ctx, -16, 7, 32, 16, 4);
     ctx.fillStyle = 'rgba(226, 232, 240, 0.92)';
     ctx.fill();
     ctx.strokeStyle = '#64748b';
     ctx.lineWidth = 1.5;
     ctx.stroke();
-    // Groceries peeking out (baguette, milk, greens, box)
-    ctx.fillStyle = '#f59e0b';
-    roundRect(ctx, -11, 3, 7, 10, 3);
-    ctx.fill();
-    ctx.fillStyle = '#10b981';
-    ctx.beginPath();
-    ctx.arc(-1, 7, 4.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#38bdf8';
-    roundRect(ctx, 4, 4, 8, 9, 2);
-    ctx.fill();
+    // Draw each REAL item the customer has grabbed so far!
+    cust.carriedItems.slice(0, 4).forEach((item, idx) => {
+      const ix = -12 + idx * 6.5;
+      const iy = 2 + (idx % 2) * 2;
+      roundRect(ctx, ix, iy, 6.5, 10, 2);
+      ctx.fillStyle = item.color;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.2)';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+    });
     // Cart grid lines
     ctx.strokeStyle = 'rgba(100, 116, 139, 0.5)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(-14, 14);
-    ctx.lineTo(14, 14);
+    ctx.moveTo(-15, 15);
+    ctx.lineTo(15, 15);
     ctx.stroke();
   } else if (cust.state === 'leaving_happy') {
     // Kraft shopping bag with greens sticking out!
@@ -1100,13 +1130,33 @@ function drawCustomer(
     ctx.lineTo(2, -10);
     ctx.stroke();
     ctx.restore();
-  } else if (cust.kind === 'normal' && cust.state === 'queueing') {
-    // Green hand basket
-    roundRect(ctx, 11, 1, 11, 9, 2.5);
+    // Plus grabbed item in left hand
+    if (cust.carriedItems.length > 0) {
+      roundRect(ctx, -18, 0, 8, 9, 2);
+      ctx.fillStyle = cust.carriedItems[0].color;
+      ctx.fill();
+    }
+  } else if (cust.carriedItems.length > 0) {
+    // Green hand basket showing real grabbed products!
+    roundRect(ctx, 10, 1, 13, 10, 2.5);
     ctx.fillStyle = '#10b981';
     ctx.fill();
-    ctx.fillStyle = '#fde047';
-    ctx.fillRect(13, -1, 7, 3);
+    cust.carriedItems.slice(0, 3).forEach((item, idx) => {
+      roundRect(ctx, 11 + idx * 3.5, -3, 4.2, 6, 1.2);
+      ctx.fillStyle = item.color;
+      ctx.fill();
+    });
+  }
+
+  // Tiny item count pill when carrying 2+ products in line (shows why checkout takes longer!)
+  if (cust.state === 'queueing' && cust.carriedItems.length >= 2) {
+    roundRect(ctx, 14, -14, 18, 12, 6);
+    ctx.fillStyle = '#0f172a';
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 8.5px "DM Sans", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`×${cust.carriedItems.length}`, 23, -5.5);
   }
 
   // Head (modern clean proportions!)
@@ -1433,7 +1483,11 @@ function drawDragHighlight(
     ctx.lineWidth = 3;
     ctx.setLineDash([6, 4]);
     if (zone.kind === 'restock') {
-      roundRect(ctx, 44, 46, 594, 102, 16);
+      if (zone.shelfIndex !== undefined && SHELF_XS[zone.shelfIndex] !== undefined) {
+        roundRect(ctx, SHELF_XS[zone.shelfIndex] - 6, 44, 142, 98, 15);
+      } else {
+        roundRect(ctx, 44, 46, 594, 102, 16);
+      }
       ctx.fill();
       ctx.stroke();
     } else if (zone.kind === 'supplier') {
@@ -1492,6 +1546,67 @@ function drawDragHighlight(
     ctx.fillText(zone.label, px, py + 3);
   }
   ctx.restore();
+}
+
+function drawFlyingItems(ctx: CanvasRenderingContext2D, state: GameState) {
+  for (const fi of state.flyingItems) {
+    const t = clamp01(fi.progress);
+    const x = fi.fromX + (fi.toX - fi.fromX) * t;
+    const arcLift = Math.sin(t * Math.PI) * 26;
+    const y = fi.fromY + (fi.toY - fi.fromY) * t - arcLift;
+    const scale = 0.85 + Math.sin(t * Math.PI) * 0.3;
+
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+
+    // Soft shadow under the flying product
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.18)';
+    ctx.beginPath();
+    ctx.ellipse(0, 9, 6.5, 2.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Product shape matched to shelf category
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.6;
+    if (fi.shelfIndex === 1) {
+      // Bebidas: bottle silhouette
+      roundRect(ctx, -4.5, -5, 9, 12, 3);
+      ctx.fillStyle = fi.color;
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(-2.5, -7.5, 5, 3);
+    } else if (fi.shelfIndex === 2) {
+      // Botanas: puffed chip bag
+      roundRect(ctx, -6, -6, 12, 13, 3.5);
+      ctx.fillStyle = fi.color;
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.72)';
+      ctx.fillRect(-3.5, -1.5, 7, 3.5);
+    } else if (fi.shelfIndex === 3) {
+      // Lácteos: milk/yogurt carton
+      roundRect(ctx, -5, -5.5, 10, 12.5, 2);
+      ctx.fillStyle = fi.color;
+      ctx.fill();
+      ctx.strokeStyle = '#0284c7';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.fillStyle = '#0284c7';
+      ctx.fillRect(-4, -1, 8, 3);
+    } else {
+      // Abarrotes: cereal/pantry box
+      roundRect(ctx, -5.5, -6, 11, 13, 2);
+      ctx.fillStyle = fi.color;
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.75)';
+      ctx.fillRect(-3.5, -2.5, 7, 3.5);
+    }
+
+    ctx.restore();
+  }
 }
 
 export function drawStore(
@@ -1603,6 +1718,11 @@ export function drawStore(
 
   items.sort((a, b) => a.y - b.y);
   for (const item of items) item.draw();
+
+  // Animated flying products jumping off shelves into carts or from restock boxes onto shelves
+  if (state.flyingItems.length > 0) {
+    drawFlyingItems(ctx, state);
+  }
 
   // Active drag-and-drop highlight & tether above characters
   if (interaction?.drag && state.status === 'playing') {

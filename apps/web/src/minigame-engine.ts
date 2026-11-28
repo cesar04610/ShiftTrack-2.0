@@ -25,14 +25,40 @@ export const COUNTER_Y = 390;
 export const CASHIER_Y = 448;
 export const QUEUE_START_Y = 344;
 export const QUEUE_STEP_Y = 42;
-export const RESTOCK_SPOTS = [
-  { x: 145, y: 148 },
-  { x: 315, y: 148 },
-  { x: 485, y: 148 },
-] as const;
+export const SHELF_CAPACITY = 6;
+export const SHELF_COUNT = 4;
+export const TOTAL_SHELF_SLOTS = SHELF_CAPACITY * SHELF_COUNT;
+export const SHELF_XS = [56, 202, 348, 494] as const;
+export const SHELF_CENTERS = [121, 267, 413, 559] as const;
+export const SHELF_NAMES = ['Abarrotes', 'Bebidas', 'Botanas', 'Lácteos'] as const;
+export const SHELF_ITEM_COLORS: readonly (readonly string[])[] = [
+  ['#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#ec4899'],
+  ['#0ea5e9', '#10b981', '#dc2626', '#06b6d4', '#f59e0b', '#6366f1'],
+  ['#f59e0b', '#ef4444', '#84cc16', '#a855f7', '#fb923c', '#14b8a6'],
+  ['#ffffff', '#38bdf8', '#fde047', '#f8fafc', '#60a5fa', '#34d399'],
+];
+export const RESTOCK_Y = 152;
+export const SHOP_Y = 166;
 export const SUPPLIER_SPOT = { x: 678, y: 158 } as const;
 export const ENTRANCE_POS = { x: 34, y: 248 } as const;
 export const EXIT_POS = { x: 385, y: 492 } as const;
+
+export type CarriedItem = {
+  shelfIndex: number;
+  color: string;
+};
+
+export type FlyingItem = {
+  id: number;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  color: string;
+  shelfIndex: number;
+  progress: number; // 0..1
+  duration: number;
+};
 
 export type Cashier = {
   id: number;
@@ -50,6 +76,8 @@ export type Cashier = {
   moving: boolean;
   workAnim: number;
   targetMessId: number | null;
+  targetShelf: number | null;
+  restockTimer: number;
 };
 
 export type Customer = {
@@ -62,6 +90,10 @@ export type Customer = {
   targetY: number;
   state: 'browsing' | 'queueing' | 'leaving_happy' | 'leaving_angry';
   registerIndex: number;
+  shoppingList: number[];
+  shoppingIndex: number;
+  carriedItems: CarriedItem[];
+  missedItems: number;
   browseTimer: number;
   browseDuration: number;
   checkoutProgress: number;
@@ -139,7 +171,8 @@ export type GameState = {
   perfectBonusCounter: number;
   lives: number;
   maxLives: number;
-  stock: number; // 0..100
+  shelfStocks: [number, number, number, number];
+  stock: number; // 0..100 (derived from shelfStocks)
   cleanliness: number; // 0..100
   stockIntegral: number;
   cleanIntegral: number;
@@ -150,6 +183,7 @@ export type GameState = {
   supplier: SupplierEvent;
   floatingTexts: FloatingText[];
   sparkles: Sparkle[];
+  flyingItems: FlyingItem[];
   spawnTimer: number;
   supplierCooldown: number;
   nextEntityId: number;
@@ -227,7 +261,11 @@ export function createInitialState(
     moving: false,
     workAnim: 0,
     targetMessId: null,
+    targetShelf: null,
+    restockTimer: 0,
   }));
+
+  const shelfStocks: [number, number, number, number] = [5, 5, 5, 5];
 
   return {
     matchId: makeUuid(),
@@ -251,7 +289,8 @@ export function createInitialState(
     perfectBonusCounter: 0,
     lives: ENDLESS_MAX_LIVES,
     maxLives: ENDLESS_MAX_LIVES,
-    stock: 86,
+    shelfStocks,
+    stock: calcStockPercent(shelfStocks),
     cleanliness: 92,
     stockIntegral: 0,
     cleanIntegral: 0,
@@ -269,6 +308,7 @@ export function createInitialState(
     },
     floatingTexts: [],
     sparkles: [],
+    flyingItems: [],
     spawnTimer: 0.5,
     supplierCooldown: 24,
     nextEntityId: 1,
@@ -276,6 +316,65 @@ export function createInitialState(
     banner: null,
     soundQueue: [],
   };
+}
+
+export function calcStockPercent(shelfStocks: readonly number[]): number {
+  const sum = shelfStocks.reduce((acc, v) => acc + v, 0);
+  return Math.round((sum / TOTAL_SHELF_SLOTS) * 100);
+}
+
+function syncStockPercent(state: GameState) {
+  state.stock = calcStockPercent(state.shelfStocks);
+}
+
+function syncShelvesFromPercentIfNeeded(state: GameState) {
+  // Keeps tests or callers that set state.stock directly in sync with shelfStocks
+  const current = calcStockPercent(state.shelfStocks);
+  if (Math.abs(state.stock - current) <= 5) return;
+  const targetTotal = clamp(
+    Math.round((state.stock / 100) * TOTAL_SHELF_SLOTS),
+    0,
+    TOTAL_SHELF_SLOTS,
+  );
+  const base = Math.floor(targetTotal / SHELF_COUNT);
+  let rem = targetTotal - base * SHELF_COUNT;
+  for (let i = 0; i < SHELF_COUNT; i++) {
+    state.shelfStocks[i] = clamp(base + (rem > 0 ? 1 : 0), 0, SHELF_CAPACITY);
+    if (rem > 0) rem--;
+  }
+  syncStockPercent(state);
+}
+
+export function shelfSlotPos(shelfIndex: number, slotIndex: number) {
+  const col = slotIndex % 3;
+  const row = Math.floor(slotIndex / 3);
+  return {
+    x: SHELF_XS[shelfIndex] + 26 + col * 37,
+    y: 78 + row * 29,
+  };
+}
+
+function addFlyingItem(
+  state: GameState,
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number,
+  shelfIndex: number,
+  color: string,
+  duration = 0.34,
+) {
+  state.flyingItems.push({
+    id: state.nextEntityId++,
+    fromX,
+    fromY,
+    toX,
+    toY,
+    color,
+    shelfIndex,
+    progress: 0,
+    duration,
+  });
 }
 
 function addFloatingText(state: GameState, x: number, y: number, text: string, color: string) {
@@ -346,11 +445,50 @@ function pickBestRegisterForCashier(state: GameState, cashier: Cashier): number 
   return best;
 }
 
+function pickShelfForCashier(
+  state: GameState,
+  cashier: Cashier,
+  preferredShelf?: number,
+): number | null {
+  if (
+    preferredShelf !== undefined &&
+    preferredShelf >= 0 &&
+    preferredShelf < SHELF_COUNT &&
+    state.shelfStocks[preferredShelf] < SHELF_CAPACITY
+  ) {
+    return preferredShelf;
+  }
+
+  const needy = [0, 1, 2, 3].filter((i) => state.shelfStocks[i] < SHELF_CAPACITY);
+  if (needy.length === 0) return null;
+
+  const claimed = new Set(
+    state.cashiers
+      .filter((c) => c.id !== cashier.id && c.task === 'restock' && c.targetShelf !== null)
+      .map((c) => c.targetShelf),
+  );
+  const unclaimed = needy.filter((i) => !claimed.has(i));
+  const pool = unclaimed.length ? unclaimed : needy;
+
+  // Pick shelf balancing urgency (emptiest) and proximity so the cashier walks smoothly across shelves!
+  let best = pool[0];
+  let bestScore = Infinity;
+  for (const idx of pool) {
+    const dist = Math.abs(SHELF_CENTERS[idx] - cashier.x) / 160;
+    const score = state.shelfStocks[idx] * 1.4 + dist;
+    if (score < bestScore) {
+      bestScore = score;
+      best = idx;
+    }
+  }
+  return best;
+}
+
 export function assignCashierTask(
   state: GameState,
   cashierId: number,
   task: CashierTaskKind,
-  registerIndex?: number,
+  targetIndex?: number,
 ) {
   if (state.status !== 'playing') return;
   const cashier = state.cashiers.find((c) => c.id === cashierId);
@@ -359,7 +497,7 @@ export function assignCashierTask(
   if (task === 'supplier' && !state.supplier.active) return;
 
   if (task === 'register') {
-    const targetReg = registerIndex ?? pickBestRegisterForCashier(state, cashier);
+    const targetReg = targetIndex ?? pickBestRegisterForCashier(state, cashier);
     const prevReg = cashier.task === 'register' ? cashier.registerIndex : null;
     const other = state.cashiers.find(
       (c) => c.id !== cashier.id && c.task === 'register' && c.registerIndex === targetReg,
@@ -383,17 +521,26 @@ export function assignCashierTask(
     cashier.task = 'register';
     cashier.registerIndex = targetReg;
     cashier.targetMessId = null;
+    cashier.targetShelf = null;
+    cashier.restockTimer = 0;
     cashier.targetX = REGISTER_XS[targetReg];
     cashier.targetY = CASHIER_Y;
   } else if (task === 'restock') {
+    syncShelvesFromPercentIfNeeded(state);
     cashier.task = 'restock';
     cashier.targetMessId = null;
-    const spot = RESTOCK_SPOTS[cashier.id % RESTOCK_SPOTS.length];
-    cashier.targetX = spot.x;
-    cashier.targetY = spot.y;
+    cashier.restockTimer = 0;
+    const shelf = pickShelfForCashier(state, cashier, targetIndex);
+    const fallbackShelf = targetIndex ?? cashier.id % SHELF_COUNT;
+    const chosen = shelf ?? fallbackShelf;
+    cashier.targetShelf = chosen;
+    cashier.targetX = SHELF_CENTERS[chosen];
+    cashier.targetY = RESTOCK_Y;
   } else if (task === 'clean') {
     cashier.task = 'clean';
     cashier.targetMessId = null;
+    cashier.targetShelf = null;
+    cashier.restockTimer = 0;
     const mess = pickMessForCashier(state, cashier);
     if (mess) {
       cashier.targetMessId = mess.id;
@@ -406,6 +553,8 @@ export function assignCashierTask(
   } else if (task === 'supplier') {
     cashier.task = 'supplier';
     cashier.targetMessId = null;
+    cashier.targetShelf = null;
+    cashier.restockTimer = 0;
     cashier.targetX = SUPPLIER_SPOT.x;
     cashier.targetY = SUPPLIER_SPOT.y;
   }
@@ -437,7 +586,7 @@ function pickMessForCashier(state: GameState, cashier: Cashier): Mess | undefine
 function spawnMess(state: GameState, x: number, y: number, big: boolean, rng: () => number) {
   if (state.messes.length >= 10) return;
   const clampedX = clamp(x + (rng() - 0.5) * 44, 110, 620);
-  const clampedY = clamp(y + (rng() - 0.5) * 36, 175, 295);
+  const clampedY = clamp(y + (rng() - 0.5) * 36, 178, 295);
   const kinds: Mess['kind'][] = big ? ['spill'] : ['spill', 'tracks', 'wrapper'];
   const kind = kinds[Math.floor(rng() * kinds.length)];
   state.messes.push({
@@ -468,6 +617,32 @@ function pickCustomerRegister(state: GameState): number {
   return bestReg;
 }
 
+function buildShoppingList(kind: CustomerKind, rng: () => number): number[] {
+  // Choose how many distinct shelves this customer visits:
+  // rushed: 1, normal: 1-2, messy: 2, cart: 3-4 (tours almost all or all shelves!)
+  const count =
+    kind === 'rushed'
+      ? 1
+      : kind === 'cart'
+        ? rng() < 0.55
+          ? 4
+          : 3
+        : kind === 'messy'
+          ? 2
+          : rng() < 0.45
+            ? 1
+            : 2;
+
+  const shelves = [0, 1, 2, 3];
+  // Fisher-Yates shuffle
+  for (let i = shelves.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [shelves[i], shelves[j]] = [shelves[j], shelves[i]];
+  }
+  // Sort left-to-right so walking from the left entrance across shelves looks super natural!
+  return shelves.slice(0, count).sort((a, b) => a - b);
+}
+
 function spawnCustomer(state: GameState, rng: () => number) {
   // Keep total active customers bounded so queues stay readable.
   const activeCount = state.customers.filter(
@@ -482,9 +657,9 @@ function spawnCustomer(state: GameState, rng: () => number) {
 
   const roll = rng();
   let kind: CustomerKind = 'normal';
-  const rushedChance = 0.12 + intensity * 0.14;
-  const cartChance = 0.14 + intensity * 0.1;
-  const messyChance = 0.13 + intensity * 0.11;
+  const rushedChance = 0.14 + intensity * 0.12;
+  const cartChance = 0.18 + intensity * 0.1;
+  const messyChance = 0.13 + intensity * 0.1;
   if (roll < rushedChance) kind = 'rushed';
   else if (roll < rushedChance + cartChance) kind = 'cart';
   else if (roll < rushedChance + cartChance + messyChance) kind = 'messy';
@@ -492,59 +667,25 @@ function spawnCustomer(state: GameState, rng: () => number) {
   const specs: Record<
     CustomerKind,
     {
-      checkout: number;
       patience: number;
-      stockDrain: number;
       dirt: number;
-      minSale: number;
-      maxSale: number;
-      score: number;
+      centsPerItem: number;
+      scorePerItem: number;
     }
   > = {
-    normal: {
-      checkout: 2.5,
-      patience: 21,
-      stockDrain: 5.5,
-      dirt: 4.5,
-      minSale: 8500,
-      maxSale: 16500,
-      score: 100,
-    },
-    cart: {
-      checkout: 4.1,
-      patience: 24,
-      stockDrain: 10.5,
-      dirt: 6.5,
-      minSale: 26000,
-      maxSale: 43000,
-      score: 210,
-    },
-    rushed: {
-      checkout: 1.75,
-      patience: 13.5,
-      stockDrain: 4.2,
-      dirt: 4.0,
-      minSale: 5500,
-      maxSale: 11000,
-      score: 145,
-    },
-    messy: {
-      checkout: 2.5,
-      patience: 19.5,
-      stockDrain: 6.2,
-      dirt: 13.0,
-      minSale: 11000,
-      maxSale: 19500,
-      score: 130,
-    },
+    normal: { patience: 22, dirt: 4.5, centsPerItem: 7500, scorePerItem: 72 },
+    cart: { patience: 26, dirt: 6.5, centsPerItem: 9500, scorePerItem: 85 },
+    rushed: { patience: 14, dirt: 4.0, centsPerItem: 8000, scorePerItem: 135 },
+    messy: { patience: 20, dirt: 13.0, centsPerItem: 7500, scorePerItem: 75 },
   };
 
   const s = specs[kind];
   const palette = CUSTOMER_SHIRTS[kind];
   const shirtColor = palette[Math.floor(rng() * palette.length)];
-  const browseX = 115 + rng() * 490;
-  const browseY = 175 + rng() * 88;
-  const saleCents = Math.round((s.minSale + rng() * (s.maxSale - s.minSale)) / 500) * 500;
+  const shoppingList = buildShoppingList(kind, rng);
+  const firstShelf = shoppingList[0];
+  const firstX = SHELF_CENTERS[firstShelf] + (rng() - 0.5) * 32;
+  const firstY = SHOP_Y + rng() * 14;
 
   state.customers.push({
     id: state.nextEntityId++,
@@ -552,20 +693,24 @@ function spawnCustomer(state: GameState, rng: () => number) {
     shirtColor,
     x: ENTRANCE_POS.x,
     y: ENTRANCE_POS.y,
-    targetX: browseX,
-    targetY: browseY,
+    targetX: firstX,
+    targetY: firstY,
     state: 'browsing',
     registerIndex: 0,
+    shoppingList,
+    shoppingIndex: 0,
+    carriedItems: [],
+    missedItems: 0,
     browseTimer: 0,
-    browseDuration: 1.1 + rng() * 0.8,
+    browseDuration: 0.48,
     checkoutProgress: 0,
-    checkoutDuration: s.checkout,
+    checkoutDuration: 1.1 + shoppingList.length * 0.85,
     patience: s.patience,
     maxPatience: s.patience,
-    stockDrain: s.stockDrain,
+    stockDrain: shoppingList.length * 4.2,
     dirtAmount: s.dirt,
-    saleCents,
-    baseScore: s.score,
+    saleCents: s.centsPerItem * shoppingList.length,
+    baseScore: s.scorePerItem * shoppingList.length,
     hopCooldown: 1.8,
   });
 }
@@ -712,6 +857,9 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
     state.spawnTimer = spawnInterval * (0.78 + rng() * 0.44);
   }
 
+  // Keep shelfStocks synchronized if state.stock was externally adjusted (e.g. in tests)
+  syncShelvesFromPercentIfNeeded(state);
+
   // Move & work cashiers
   const cashierSpeed = 245;
   for (const c of state.cashiers) {
@@ -726,6 +874,24 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
           c.targetY = nextMess.y;
         } else {
           c.targetMessId = null;
+        }
+      }
+    } else if (c.task === 'restock') {
+      const needsThis = c.targetShelf !== null && state.shelfStocks[c.targetShelf] < SHELF_CAPACITY;
+      if (!needsThis) {
+        const nextShelf = pickShelfForCashier(state, c);
+        if (nextShelf !== null) {
+          c.targetShelf = nextShelf;
+          c.restockTimer = 0;
+          c.targetX = SHELF_CENTERS[nextShelf];
+          c.targetY = RESTOCK_Y;
+        } else {
+          // All 4 shelves are completely full!
+          addFloatingText(state, c.x, c.y - 30, '¡Anaqueles llenos!', '#059669');
+          spawnSparkles(state, c.x, c.y - 26, '#34d399', 8, rng);
+          state.score += 35;
+          assignCashierTask(state, c.id, 'register');
+          continue;
         }
       }
     }
@@ -746,19 +912,45 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
       c.workAnim += dt * 6;
 
       // Perform assigned work
-      if (c.task === 'restock') {
-        const mult = c.specialty === 'restock' ? 1.28 : 1;
-        const before = state.stock;
-        state.stock = clamp(state.stock + 12.5 * mult * dt, 0, 100);
-        if (Math.floor(before / 20) < Math.floor(state.stock / 20)) {
-          spawnSparkles(state, c.x, c.y - 26, '#10b981', 5, rng);
-          state.soundQueue.push('restock');
-        }
-        if (state.stock >= 100) {
-          addFloatingText(state, c.x, c.y - 30, '¡Anaqueles llenos!', '#059669');
-          spawnSparkles(state, c.x, c.y - 26, '#34d399', 8, rng);
-          state.score += 35;
-          assignCashierTask(state, c.id, 'register');
+      if (c.task === 'restock' && c.targetShelf !== null) {
+        const shelfIdx = c.targetShelf;
+        if (state.shelfStocks[shelfIdx] < SHELF_CAPACITY) {
+          const mult = c.specialty === 'restock' ? 1.28 : 1;
+          c.restockTimer += dt * mult;
+          if (c.restockTimer >= 0.56) {
+            c.restockTimer -= 0.56;
+            const slotIdx = state.shelfStocks[shelfIdx];
+            state.shelfStocks[shelfIdx] += 1;
+            syncStockPercent(state);
+            const slotPos = shelfSlotPos(shelfIdx, slotIdx);
+            const itemColor = SHELF_ITEM_COLORS[shelfIdx][slotIdx % SHELF_CAPACITY];
+            addFlyingItem(state, c.x, c.y - 8, slotPos.x, slotPos.y, shelfIdx, itemColor, 0.28);
+            spawnSparkles(state, slotPos.x, slotPos.y, '#10b981', 4, rng);
+            state.soundQueue.push('restock');
+
+            // If this shelf is now full, celebrate briefly and immediately walk to the next shelf!
+            if (state.shelfStocks[shelfIdx] >= SHELF_CAPACITY) {
+              addFloatingText(
+                state,
+                SHELF_CENTERS[shelfIdx],
+                132,
+                `✓ ${SHELF_NAMES[shelfIdx]}`,
+                '#059669',
+              );
+              const nextShelf = pickShelfForCashier(state, c);
+              if (nextShelf !== null) {
+                c.targetShelf = nextShelf;
+                c.restockTimer = 0;
+                c.targetX = SHELF_CENTERS[nextShelf];
+                c.targetY = RESTOCK_Y;
+              } else {
+                addFloatingText(state, c.x, c.y - 30, '¡Anaqueles llenos!', '#059669');
+                spawnSparkles(state, c.x, c.y - 26, '#34d399', 8, rng);
+                state.score += 35;
+                assignCashierTask(state, c.id, 'register');
+              }
+            }
+          }
         }
       } else if (c.task === 'clean') {
         const mult = c.specialty === 'clean' ? 1.28 : 1;
@@ -794,19 +986,49 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
           state.supplier.progress = 0;
           state.supplierCooldown = 32 + rng() * 10;
           state.suppliersReceived += 1;
-          state.stock = clamp(state.stock + 38, 0, 100);
+
+          // Distribute +9 real products into the emptiest shelves with flying animations!
+          let added = 0;
+          for (let n = 0; n < 9; n++) {
+            let lowestIdx = -1;
+            let lowestVal = SHELF_CAPACITY;
+            for (let s = 0; s < SHELF_COUNT; s++) {
+              if (state.shelfStocks[s] < lowestVal) {
+                lowestVal = state.shelfStocks[s];
+                lowestIdx = s;
+              }
+            }
+            if (lowestIdx < 0) break;
+            const slotIdx = state.shelfStocks[lowestIdx];
+            state.shelfStocks[lowestIdx] += 1;
+            added += 1;
+            const slotPos = shelfSlotPos(lowestIdx, slotIdx);
+            const itemColor = SHELF_ITEM_COLORS[lowestIdx][slotIdx % SHELF_CAPACITY];
+            addFlyingItem(
+              state,
+              SUPPLIER_SPOT.x + 12,
+              SUPPLIER_SPOT.y - 10,
+              slotPos.x,
+              slotPos.y,
+              lowestIdx,
+              itemColor,
+              0.42 + n * 0.03,
+            );
+          }
+          syncStockPercent(state);
+
           const bonus = 220 * state.combo;
           state.score += bonus;
           addFloatingText(
             state,
             SUPPLIER_SPOT.x - 20,
             SUPPLIER_SPOT.y - 26,
-            `¡Proveedor! +38% surtido (+${bonus})`,
+            `¡Proveedor! +${added} productos (+${bonus})`,
             '#059669',
           );
           spawnSparkles(state, SUPPLIER_SPOT.x, SUPPLIER_SPOT.y, '#f59e0b', 12, rng);
           state.banner = {
-            text: `¡Pedido recibido! +38% surtido y +${bonus} pts`,
+            text: `¡Pedido recibido! +${added} productos y +${bonus} pts`,
             tone: 'good',
             timeLeft: 3.2,
           };
@@ -819,8 +1041,8 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
     }
   }
 
-  // Update browsing customers -> transition to queueing
-  const custSpeed = 145;
+  // Update browsing customers -> walk shelf-by-shelf grabbing real items, then queue!
+  const custSpeed = 152;
   for (const cust of state.customers) {
     if (cust.state === 'browsing') {
       const dx = cust.targetX - cust.x;
@@ -833,12 +1055,61 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
       } else {
         cust.browseTimer += dt;
         if (cust.browseTimer >= cust.browseDuration) {
-          // If shelves are practically empty, customers leave empty-handed!
-          if (state.stock <= 8 || (state.stock < 22 && rng() < 0.52)) {
+          const shelfIdx = cust.shoppingList[cust.shoppingIndex] ?? 0;
+
+          // Try to grab 1 real product off THIS exact shelf!
+          if (state.shelfStocks[shelfIdx] > 0) {
+            state.shelfStocks[shelfIdx] -= 1;
+            const slotIdx = state.shelfStocks[shelfIdx];
+            syncStockPercent(state);
+            const slotPos = shelfSlotPos(shelfIdx, slotIdx);
+            const itemColor = SHELF_ITEM_COLORS[shelfIdx][slotIdx % SHELF_CAPACITY];
+            addFlyingItem(
+              state,
+              slotPos.x,
+              slotPos.y,
+              cust.x,
+              cust.y - 6,
+              shelfIdx,
+              itemColor,
+              0.3,
+            );
+            cust.carriedItems.push({ shelfIndex: shelfIdx, color: itemColor });
+          } else {
+            cust.missedItems += 1;
+            cust.patience = Math.max(2, cust.patience - 3.2);
+            addFloatingText(
+              state,
+              SHELF_CENTERS[shelfIdx],
+              136,
+              `¡Sin ${SHELF_NAMES[shelfIdx]}!`,
+              '#dc2626',
+            );
+          }
+
+          cust.shoppingIndex += 1;
+
+          // More shelves left on this customer's shopping list? Walk to the next one!
+          if (cust.shoppingIndex < cust.shoppingList.length) {
+            // Messy customers can drop a spill while strolling between shelves!
+            if (cust.kind === 'messy' && cust.shoppingIndex === 1) {
+              spawnMess(state, cust.x, cust.y + 34, true, rng);
+            }
+            const nextShelf = cust.shoppingList[cust.shoppingIndex];
+            cust.targetX = SHELF_CENTERS[nextShelf] + (rng() - 0.5) * 32;
+            cust.targetY = SHOP_Y + rng() * 14;
+            cust.browseTimer = 0;
+            continue;
+          }
+
+          // Finished visiting all shelves on their list!
+          // Leave angry if they couldn't find anything or missed 2+ items
+          if (cust.carriedItems.length === 0 || cust.missedItems >= 2) {
             loseCustomer(state, cust, 'stock', '¡Estante vacío!');
             continue;
           }
-          // If the store floor is filthy, customers walk out disgusted!
+
+          // Leave disgusted if the store floor is filthy!
           if (
             state.cleanliness <= 12 ||
             (state.cleanliness < 28 && state.messes.length >= 5 && rng() < 0.48)
@@ -847,12 +1118,20 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
             continue;
           }
 
-          // Customer takes products from shelves & dirties the store!
-          state.stock = clamp(state.stock - cust.stockDrain, 0, 100);
+          // Dirty the floor a bit as they head toward checkout
           state.cleanliness = clamp(state.cleanliness - cust.dirtAmount, 0, 100);
-          if (cust.kind === 'messy' || rng() < 0.52) {
-            spawnMess(state, cust.x, cust.y, cust.kind === 'messy', rng);
+          if (cust.kind === 'messy' || rng() < 0.5) {
+            spawnMess(state, cust.x, cust.y + 42, cust.kind === 'messy', rng);
           }
+
+          // Scale checkout time, sales, and points to the ACTUAL items in their basket/cart!
+          const count = cust.carriedItems.length;
+          const perItemSale = cust.kind === 'cart' ? 9500 : cust.kind === 'rushed' ? 8000 : 7500;
+          const perItemScore = cust.kind === 'rushed' ? 135 : cust.kind === 'cart' ? 85 : 75;
+          cust.checkoutDuration = 1.05 + count * 0.85;
+          cust.saleCents = perItemSale * count;
+          cust.baseScore = perItemScore * count;
+
           cust.state = 'queueing';
           cust.registerIndex = pickCustomerRegister(state);
         }
@@ -1033,11 +1312,17 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
     sp.life -= dt;
   }
   state.sparkles = state.sparkles.filter((sp) => sp.life > 0);
+
+  // Update flying product animations (shelf -> customer or box -> shelf)
+  for (const fi of state.flyingItems) {
+    fi.progress += dt / fi.duration;
+  }
+  state.flyingItems = state.flyingItems.filter((fi) => fi.progress < 1);
 }
 
 export type ZoneTarget =
   | { kind: 'supplier'; label: string }
-  | { kind: 'restock'; label: string }
+  | { kind: 'restock'; shelfIndex?: number; label: string }
   | { kind: 'register'; registerIndex: number; label: string }
   | { kind: 'clean'; messId?: number; x: number; y: number; label: string };
 
@@ -1067,9 +1352,22 @@ export function detectZoneAt(state: GameState, x: number, y: number): ZoneTarget
     return { kind: 'supplier', label: '🚚 Recibir proveedor' };
   }
 
-  // 2. Top shelves zone (Abarrotes, Bebidas, Botanas, Lácteos)
+  // 2. Top shelves zone (Abarrotes, Bebidas, Botanas, Lácteos) — detect exact shelf!
   if (x >= 35 && x <= 645 && y >= 20 && y <= 156) {
-    return { kind: 'restock', label: '📦 Rellenar anaqueles' };
+    let closestShelf = 0;
+    let closestDx = Infinity;
+    for (let i = 0; i < SHELF_COUNT; i++) {
+      const dx = Math.abs(x - SHELF_CENTERS[i]);
+      if (dx < closestDx) {
+        closestDx = dx;
+        closestShelf = i;
+      }
+    }
+    return {
+      kind: 'restock',
+      shelfIndex: closestShelf,
+      label: `📦 Rellenar ${SHELF_NAMES[closestShelf]}`,
+    };
   }
 
   // 3. Specific mess / spill on floor (generous 42px touch target)
@@ -1128,7 +1426,7 @@ export function applyZoneToCashier(state: GameState, cashierId: number, zone: Zo
     return true;
   }
   if (zone.kind === 'restock') {
-    assignCashierTask(state, cashierId, 'restock');
+    assignCashierTask(state, cashierId, 'restock', zone.shelfIndex);
     return true;
   }
   if (zone.kind === 'register') {

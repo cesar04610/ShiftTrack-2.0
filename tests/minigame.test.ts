@@ -7,6 +7,10 @@ import {
   SUPPLIER_SPOT,
   REGISTER_XS,
   COUNTER_Y,
+  SHELF_CAPACITY,
+  SHELF_CENTERS,
+  SHOP_Y,
+  RESTOCK_Y,
   assignCashierTask,
   createInitialState,
   handleCanvasClick,
@@ -204,8 +208,9 @@ test('motor del minijuego: modo Turno termina al cumplir tiempo y modo Infinito 
 
   // Empty shelves cause browsing customers to walk out empty-handed
   const emptyStore = createInitialState('shift', 'morning', 'playing');
-  emptyStore.stock = 4;
-  for (let i = 0; i < 120; i++) stepGame(emptyStore, 0.05, rng);
+  emptyStore.shelfStocks = [0, 0, 0, 0];
+  emptyStore.stock = 0;
+  for (let i = 0; i < 160; i++) stepGame(emptyStore, 0.05, rng);
   a.ok(emptyStore.customersLost >= 1, 'Los clientes deben irse si los anaqueles están vacíos');
 
   // Endless mode ends when 5 customers run out of patience
@@ -226,6 +231,10 @@ test('motor del minijuego: modo Turno termina al cumplir tiempo y modo Infinito 
       targetY: 350 - i * 20,
       state: 'queueing',
       registerIndex: 0,
+      shoppingList: [0],
+      shoppingIndex: 1,
+      carriedItems: [{ shelfIndex: 0, color: '#ef4444' }],
+      missedItems: 0,
       browseTimer: 2,
       browseDuration: 2,
       checkoutProgress: 0,
@@ -242,6 +251,136 @@ test('motor del minijuego: modo Turno termina al cumplir tiempo y modo Infinito 
   stepGame(endless, 0.05, rng);
   a.equal(endless.lives, 0);
   a.equal(endless.status, 'finished');
+});
+
+test('motor del minijuego: clientes toman productos de cada estante y cajero rellena uno por uno', () => {
+  const rng = () => 0.5;
+  const state = createInitialState('shift', 'morning', 'playing');
+  state.spawnTimer = 999; // control customers explicitly
+  state.shelfStocks = [6, 6, 6, 6];
+  state.stock = 100;
+  state.cleanliness = 70; // keep cashiers busy polishing without triggering dirty-floor walkout
+
+  // 1. Multi-shelf customer ("cart") visits 3 shelves: Abarrotes (0), Bebidas (1), Lácteos (3)
+  state.customers.push({
+    id: 501,
+    kind: 'cart',
+    shirtColor: '#2563eb',
+    x: SHELF_CENTERS[0],
+    y: SHOP_Y,
+    targetX: SHELF_CENTERS[0],
+    targetY: SHOP_Y,
+    state: 'browsing',
+    registerIndex: 0,
+    shoppingList: [0, 1, 3],
+    shoppingIndex: 0,
+    carriedItems: [],
+    missedItems: 0,
+    browseTimer: 0,
+    browseDuration: 0.55,
+    checkoutProgress: 0,
+    checkoutDuration: 2,
+    patience: 30,
+    maxPatience: 30,
+    stockDrain: 3,
+    dirtAmount: 4,
+    saleCents: 10000,
+    baseScore: 150,
+    hopCooldown: 10,
+  });
+
+  // 2. Single-item rushed customer visits only Botanas (2)
+  state.customers.push({
+    id: 502,
+    kind: 'rushed',
+    shirtColor: '#ef4444',
+    x: SHELF_CENTERS[2],
+    y: SHOP_Y,
+    targetX: SHELF_CENTERS[2],
+    targetY: SHOP_Y,
+    state: 'browsing',
+    registerIndex: 1,
+    shoppingList: [2],
+    shoppingIndex: 0,
+    carriedItems: [],
+    missedItems: 0,
+    browseTimer: 0,
+    browseDuration: 0.5,
+    checkoutProgress: 0,
+    checkoutDuration: 1.5,
+    patience: 30,
+    maxPatience: 30,
+    stockDrain: 1,
+    dirtAmount: 2,
+    saleCents: 5000,
+    baseScore: 100,
+    hopCooldown: 10,
+  });
+
+  // Move all cashiers off registers so neither customer finishes checkout yet
+  assignCashierTask(state, 0, 'clean');
+  assignCashierTask(state, 1, 'clean');
+  assignCashierTask(state, 2, 'clean');
+
+  // Step until both customers finish grabbing from their shelves and reach the queue
+  for (let i = 0; i < 160; i++) {
+    state.cleanliness = 70;
+    stepGame(state, 0.05, rng);
+  }
+
+  const multi = state.customers.find((c) => c.id === 501)!;
+  const single = state.customers.find((c) => c.id === 502)!;
+  a.equal(multi.state, 'queueing');
+  a.equal(single.state, 'queueing');
+  a.equal(multi.carriedItems.length, 3, 'El cliente con carrito debe llevar 3 productos reales');
+  a.equal(single.carriedItems.length, 1, 'El cliente con prisa debe llevar 1 producto real');
+  a.deepEqual(
+    state.shelfStocks,
+    [5, 5, 5, 5],
+    'Cada estante visitado debe descontar exactamente 1 pieza',
+  );
+  a.ok(
+    multi.checkoutDuration > single.checkoutDuration + 1.0,
+    `Cliente con 3 productos (${multi.checkoutDuration}s) debe tardar más en caja que cliente con 1 (${single.checkoutDuration}s)`,
+  );
+
+  // 3. Cashier assigned to restock shelf 0 refills shelf 0 piece-by-piece WITHOUT touching shelves 1..3 first,
+  //    then walks to the next needy shelf once shelf 0 reaches full capacity!
+  const restockState = createInitialState('shift', 'morning', 'playing');
+  restockState.spawnTimer = 999;
+  restockState.shelfStocks = [4, 2, 6, 3];
+  restockState.stock = Math.round(((4 + 2 + 6 + 3) / (4 * SHELF_CAPACITY)) * 100);
+
+  // Place Mateo right in front of shelf 0 and assign him to shelf 0
+  const mateo = restockState.cashiers[1];
+  mateo.x = SHELF_CENTERS[0];
+  mateo.y = RESTOCK_Y;
+  assignCashierTask(restockState, 1, 'restock', 0);
+  a.equal(mateo.targetShelf, 0);
+
+  // Step 0.55s: Mateo adds 1 item to shelf 0 (4 -> 5), other shelves unchanged
+  for (let i = 0; i < 11; i++) stepGame(restockState, 0.05, rng);
+  a.equal(restockState.shelfStocks[0], 5, 'Debe rellenar el estante 0 pieza por pieza');
+  a.equal(restockState.shelfStocks[1], 2, 'No debe rellenar otros estantes al mismo tiempo');
+  a.equal(restockState.shelfStocks[3], 3, 'Estante 3 debe seguir intacto mientras atiende el 0');
+
+  // Step 0.55s more: shelf 0 reaches 6/6 and Mateo automatically heads to another needy shelf!
+  for (let i = 0; i < 11; i++) stepGame(restockState, 0.05, rng);
+  a.equal(restockState.shelfStocks[0], SHELF_CAPACITY);
+  const nextShelf = restockState.cashiers[1].targetShelf as number | null;
+  a.ok(
+    nextShelf === 1 || nextShelf === 3,
+    `Al llenar estante 0 debe caminar al siguiente estante bajo (actual: ${nextShelf})`,
+  );
+  a.notEqual(restockState.cashiers[1].targetX, SHELF_CENTERS[0]);
+
+  // Step until Mateo finishes walking and refilling all remaining shelves
+  for (let i = 0; i < 200; i++) stepGame(restockState, 0.05, rng);
+  a.deepEqual(
+    restockState.shelfStocks,
+    [SHELF_CAPACITY, SHELF_CAPACITY, SHELF_CAPACITY, SHELF_CAPACITY],
+    'Mateo debe recorrer y llenar todos los estantes faltantes uno por uno',
+  );
 });
 
 test('API del minijuego: todos los roles guardan puntajes, ven el ranking e idempotencia', async () => {
