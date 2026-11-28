@@ -381,6 +381,23 @@ test('motor del minijuego: clientes toman productos de cada estante y cajero rel
     [SHELF_CAPACITY, SHELF_CAPACITY, SHELF_CAPACITY, SHELF_CAPACITY],
     'Mateo debe recorrer y llenar todos los estantes faltantes uno por uno',
   );
+
+  // Re-sending a cashier when all shelves are already full must NOT award free score
+  const scoreBefore = restockState.score;
+  assignCashierTask(restockState, 1, 'restock', 0);
+  stepGame(restockState, 0.05, rng);
+  a.equal(restockState.score, scoreBefore, 'No debe dar puntos gratis si ya están llenos');
+
+  // Sending 2 cashiers to the same needy shelf separates them horizontally so names don't overlap
+  restockState.shelfStocks = [2, 6, 6, 6];
+  restockState.stock = Math.round(((2 + 6 + 6 + 6) / (4 * SHELF_CAPACITY)) * 100);
+  assignCashierTask(restockState, 1, 'restock', 0);
+  assignCashierTask(restockState, 2, 'restock', 0);
+  a.notEqual(
+    restockState.cashiers[1].targetX,
+    restockState.cashiers[2].targetX,
+    'Dos cajeros en el mismo estante deben separarse horizontalmente',
+  );
 });
 
 test('API del minijuego: todos los roles guardan puntajes, ven el ranking e idempotencia', async () => {
