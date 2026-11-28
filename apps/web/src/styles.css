@@ -4031,6 +4031,14 @@ main > * {
   cursor: pointer;
   touch-action: manipulation;
   user-select: none;
+  -webkit-user-select: none;
+}
+.mg-canvas.playing {
+  touch-action: none;
+  cursor: grab;
+}
+.mg-canvas.playing:active {
+  cursor: grabbing;
 }
 .mg-banner {
   position: absolute;

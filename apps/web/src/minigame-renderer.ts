@@ -10,7 +10,23 @@ import {
   type Cashier,
   type Customer,
   type GameState,
+  type ZoneTarget,
 } from './minigame-engine';
+
+export type CanvasInteraction = {
+  drag: {
+    cashierId: number;
+    x: number;
+    y: number;
+    zone: ZoneTarget | null;
+  } | null;
+  ripple: {
+    x: number;
+    y: number;
+    color: string;
+    age: number;
+  } | null;
+};
 
 const SKIN_TONES = ['#fde6c4', '#f6cfa6', '#e8b48a', '#d49a6a', '#f9dcc4'];
 const HAIR_COLORS = ['#1e293b', '#451a03', '#78350f', '#92400e', '#334155', '#a16207'];
@@ -1371,6 +1387,21 @@ function drawCashier(ctx: CanvasRenderingContext2D, c: Cashier, state: GameState
   // Friendly expressive face
   drawFace(ctx, 'happy', blinking, headY + 1);
 
+  // Bouncing downward pointer above the currently selected cashier
+  if (selected) {
+    const arrowY = headY - 21 - pulse * 4;
+    ctx.beginPath();
+    ctx.moveTo(-6, arrowY - 5);
+    ctx.lineTo(6, arrowY - 5);
+    ctx.lineTo(0, arrowY + 3);
+    ctx.closePath();
+    ctx.fillStyle = c.color;
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+  }
+
   // Crisp name pill below feet
   ctx.translate(0, -bob);
   roundRect(ctx, -26, 17, 52, 17, 8.5);
@@ -1387,11 +1418,88 @@ function drawCashier(ctx: CanvasRenderingContext2D, c: Cashier, state: GameState
   ctx.restore();
 }
 
+function drawDragHighlight(
+  ctx: CanvasRenderingContext2D,
+  interaction: NonNullable<CanvasInteraction['drag']>,
+  cashier: Cashier,
+) {
+  const { x, y, zone } = interaction;
+
+  // Highlight the hovered destination zone so drop target is crystal clear
+  if (zone) {
+    ctx.save();
+    ctx.strokeStyle = cashier.color;
+    ctx.fillStyle = `${cashier.color}1e`;
+    ctx.lineWidth = 3;
+    ctx.setLineDash([6, 4]);
+    if (zone.kind === 'restock') {
+      roundRect(ctx, 44, 46, 594, 102, 16);
+      ctx.fill();
+      ctx.stroke();
+    } else if (zone.kind === 'supplier') {
+      roundRect(ctx, 660, 72, 128, 162, 16);
+      ctx.fill();
+      ctx.stroke();
+    } else if (zone.kind === 'register') {
+      const rx = REGISTER_XS[zone.registerIndex];
+      roundRect(ctx, rx - 74, COUNTER_Y - 28, 148, 86, 14);
+      ctx.fill();
+      ctx.stroke();
+    } else if (zone.kind === 'clean') {
+      ctx.beginPath();
+      ctx.arc(zone.x, zone.y, 28, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  // Tether line from cashier to finger/mouse
+  ctx.save();
+  ctx.strokeStyle = cashier.color;
+  ctx.lineWidth = 3;
+  ctx.setLineDash([6, 5]);
+  ctx.beginPath();
+  ctx.moveTo(cashier.x, cashier.y - 6);
+  ctx.lineTo(x, y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Target dot under pointer
+  ctx.beginPath();
+  ctx.arc(x, y, 8, 0, Math.PI * 2);
+  ctx.fillStyle = cashier.color;
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+
+  // Floating action label pill right above pointer
+  if (zone) {
+    ctx.font = '800 12px "DM Sans", system-ui, sans-serif';
+    const w = Math.max(118, ctx.measureText(zone.label).width + 24);
+    const px = Math.max(w / 2 + 12, Math.min(WORLD_W - w / 2 - 12, x));
+    const py = Math.max(36, y - 28);
+    roundRect(ctx, px - w / 2, py - 14, w, 26, 13);
+    ctx.fillStyle = '#0f172a';
+    ctx.fill();
+    ctx.strokeStyle = cashier.color;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.fillText(zone.label, px, py + 3);
+  }
+  ctx.restore();
+}
+
 export function drawStore(
   ctx: CanvasRenderingContext2D,
   state: GameState,
   accentColor: string,
   branchName = '',
+  interaction?: CanvasInteraction,
 ) {
   const pulse = 0.5 + 0.5 * Math.sin(state.elapsed * 7);
 
@@ -1437,7 +1545,7 @@ export function drawStore(
   drawRegisterLanes(ctx, state);
   drawMesses(ctx, state);
 
-  // Dirty-floor urgent badge or opening hint
+  // Dirty-floor urgent badge or opening touch hint
   const dirtyFloor = state.cleanliness < 40 || state.messes.length >= 4;
   if (dirtyFloor) {
     roundRect(ctx, 282, 166, 146, 23, 11.5);
@@ -1447,13 +1555,26 @@ export function drawStore(
     ctx.font = '800 11px "DM Sans", system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText('🧹 ¡PISO MUY SUCIO!', 355, 181);
-  } else if (state.elapsed < 6) {
+  } else if (state.elapsed < 7) {
     ctx.save();
-    ctx.globalAlpha = clamp01(1 - Math.max(0, state.elapsed - 3.5) / 2.5);
+    ctx.globalAlpha = clamp01(1 - Math.max(0, state.elapsed - 4.5) / 2.5);
     ctx.fillStyle = '#94a3b8';
     ctx.font = '700 10.5px "DM Sans", system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('TOCA UNA MANCHA O ANAQUEL PARA ACTUAR', 355, 188);
+    ctx.fillText('TOCA O ARRASTRA UN CAJERO A CAJAS, ANAQUELES O MANCHAS', 355, 188);
+    ctx.restore();
+  }
+
+  // Tap/drop expanding ripple feedback on the store floor
+  if (interaction?.ripple && interaction.ripple.age < 0.42) {
+    const t = interaction.ripple.age / 0.42;
+    ctx.save();
+    ctx.globalAlpha = 1 - t;
+    ctx.strokeStyle = interaction.ripple.color;
+    ctx.lineWidth = 3 * (1 - t * 0.5);
+    ctx.beginPath();
+    ctx.arc(interaction.ripple.x, interaction.ripple.y, 8 + t * 28, 0, Math.PI * 2);
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -1482,6 +1603,12 @@ export function drawStore(
 
   items.sort((a, b) => a.y - b.y);
   for (const item of items) item.draw();
+
+  // Active drag-and-drop highlight & tether above characters
+  if (interaction?.drag && state.status === 'playing') {
+    const dragged = state.cashiers.find((c) => c.id === interaction.drag!.cashierId);
+    if (dragged) drawDragHighlight(ctx, interaction.drag, dragged);
+  }
 
   // 6. Sparkles & golden coins
   for (const sp of state.sparkles) {
