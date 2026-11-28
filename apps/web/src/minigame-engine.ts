@@ -1035,57 +1035,132 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
   state.sparkles = state.sparkles.filter((sp) => sp.life > 0);
 }
 
-/** Hit-testing for direct clicks/taps on the top-down store map. */
+export type ZoneTarget =
+  | { kind: 'supplier'; label: string }
+  | { kind: 'restock'; label: string }
+  | { kind: 'register'; registerIndex: number; label: string }
+  | { kind: 'clean'; messId?: number; x: number; y: number; label: string };
+
+/** Touch-friendly cashier lookup (generous radius covering the full 3/4 character). */
+export function findCashierAt(
+  state: GameState,
+  x: number,
+  y: number,
+  radius = 38,
+): Cashier | undefined {
+  let best: Cashier | undefined;
+  let bestDist = radius;
+  for (const c of state.cashiers) {
+    const d = Math.hypot(x - c.x, y - (c.y - 4));
+    if (d <= bestDist) {
+      bestDist = d;
+      best = c;
+    }
+  }
+  return best;
+}
+
+/** Detects which interactive store zone lies under pointer coordinates (x, y). */
+export function detectZoneAt(state: GameState, x: number, y: number): ZoneTarget | null {
+  // 1. Active supplier dock on right wall
+  if (state.supplier.active && x >= 648 && x <= 798 && y >= 64 && y <= 242) {
+    return { kind: 'supplier', label: '🚚 Recibir proveedor' };
+  }
+
+  // 2. Top shelves zone (Abarrotes, Bebidas, Botanas, Lácteos)
+  if (x >= 35 && x <= 645 && y >= 20 && y <= 156) {
+    return { kind: 'restock', label: '📦 Rellenar anaqueles' };
+  }
+
+  // 3. Specific mess / spill on floor (generous 42px touch target)
+  let nearestMess: Mess | undefined;
+  let nearestDist = 42;
+  for (const m of state.messes) {
+    const d = Math.hypot(x - m.x, y - m.y);
+    if (d <= nearestDist) {
+      nearestDist = d;
+      nearestMess = m;
+    }
+  }
+  if (nearestMess) {
+    return {
+      kind: 'clean',
+      messId: nearestMess.id,
+      x: nearestMess.x,
+      y: nearestMess.y,
+      label: '🧹 Limpiar mancha',
+    };
+  }
+
+  // 4. Register counters & checkout zones (Caja 1, 2, 3)
+  if (y >= 330 && y <= 496) {
+    let closestReg = -1;
+    let closestDx = 96;
+    for (let i = 0; i < 3; i++) {
+      const dx = Math.abs(x - REGISTER_XS[i]);
+      if (dx <= closestDx) {
+        closestDx = dx;
+        closestReg = i;
+      }
+    }
+    if (closestReg >= 0) {
+      return {
+        kind: 'register',
+        registerIndex: closestReg,
+        label: `🏪 Ir a Caja ${closestReg + 1}`,
+      };
+    }
+  }
+
+  // 5. Center shopping aisle -> clean floor
+  if (x >= 56 && x <= 660 && y >= 156 && y <= 332) {
+    return { kind: 'clean', x, y, label: '🧹 Limpiar piso' };
+  }
+
+  return null;
+}
+
+export function applyZoneToCashier(state: GameState, cashierId: number, zone: ZoneTarget): boolean {
+  if (state.status !== 'playing') return false;
+  if (zone.kind === 'supplier') {
+    if (!state.supplier.active) return false;
+    assignCashierTask(state, cashierId, 'supplier');
+    return true;
+  }
+  if (zone.kind === 'restock') {
+    assignCashierTask(state, cashierId, 'restock');
+    return true;
+  }
+  if (zone.kind === 'register') {
+    assignCashierTask(state, cashierId, 'register', zone.registerIndex);
+    return true;
+  }
+  assignCashierTask(state, cashierId, 'clean');
+  const cashier = state.cashiers.find((c) => c.id === cashierId);
+  if (cashier && zone.messId !== undefined) {
+    const mess = state.messes.find((m) => m.id === zone.messId);
+    if (mess) {
+      cashier.targetMessId = mess.id;
+      cashier.targetX = mess.x;
+      cashier.targetY = mess.y;
+    }
+  }
+  return true;
+}
+
+/** Hit-testing for direct clicks/taps on the store map. */
 export function handleCanvasClick(state: GameState, x: number, y: number): boolean {
   if (state.status !== 'playing') return false;
 
-  // 1. Clicking directly on a cashier selects them
-  for (const c of state.cashiers) {
-    if (Math.hypot(x - c.x, y - c.y) <= 28) {
-      state.selectedCashier = c.id;
-      return true;
-    }
-  }
-
-  // 2. Clicking the supplier receiving bay assigns selected cashier to supplier (when active)
-  if (state.supplier.active && x >= 655 && x <= 795 && y >= 72 && y <= 230) {
-    assignCashierTask(state, state.selectedCashier, 'supplier');
+  // 1. Tapping a cashier selects them
+  const hitCashier = findCashierAt(state, x, y, 36);
+  if (hitCashier) {
+    state.selectedCashier = hitCashier.id;
     return true;
   }
 
-  // 3. Clicking on the shelves zone assigns selected cashier to restock
-  if (x >= 40 && x <= 635 && y >= 20 && y <= 155) {
-    assignCashierTask(state, state.selectedCashier, 'restock');
-    return true;
-  }
-
-  // 4. Clicking on a register lane / counter assigns selected cashier to that exact register
-  if (y >= 330 && y <= 485) {
-    for (let i = 0; i < 3; i++) {
-      if (Math.abs(x - REGISTER_XS[i]) <= 84) {
-        assignCashierTask(state, state.selectedCashier, 'register', i);
-        return true;
-      }
-    }
-  }
-
-  // 5. Clicking on a floor mess or middle floor assigns selected cashier to clean
-  for (const m of state.messes) {
-    if (Math.hypot(x - m.x, y - m.y) <= 32) {
-      assignCashierTask(state, state.selectedCashier, 'clean');
-      const cashier = state.cashiers[state.selectedCashier];
-      if (cashier) {
-        cashier.targetMessId = m.id;
-        cashier.targetX = m.x;
-        cashier.targetY = m.y;
-      }
-      return true;
-    }
-  }
-  if (x >= 75 && x <= 645 && y >= 165 && y <= 325) {
-    assignCashierTask(state, state.selectedCashier, 'clean');
-    return true;
-  }
-
-  return false;
+  // 2. Otherwise dispatch currently selected cashier to the tapped zone
+  const zone = detectZoneAt(state, x, y);
+  if (!zone) return false;
+  return applyZoneToCashier(state, state.selectedCashier, zone);
 }

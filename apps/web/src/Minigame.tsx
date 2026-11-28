@@ -14,7 +14,6 @@ import {
   Sparkles,
   Store,
   Trophy,
-  Truck,
   Volume2,
   VolumeX,
   WifiOff,
@@ -22,13 +21,14 @@ import {
 import { money, type User } from '../../../packages/domain/index.js';
 import { hasOnlineSession, request } from './api';
 import {
-  SPECIALTY_LABELS,
   WORLD_H,
   WORLD_W,
+  applyZoneToCashier,
   assignCashierTask,
   createInitialState,
+  detectZoneAt,
+  findCashierAt,
   formatShiftClock,
-  handleCanvasClick,
   stepGame,
   type CashierTaskKind,
   type GameMode,
@@ -36,7 +36,7 @@ import {
   type ShiftPeriod,
   type SoundCue,
 } from './minigame-engine';
-import { drawStore } from './minigame-renderer';
+import { drawStore, type CanvasInteraction } from './minigame-renderer';
 
 type LeaderboardRow = {
   rank: number;
@@ -137,12 +137,6 @@ const ROLE_LABELS: Record<string, string> = {
   superadmin: 'Súper admin',
   admin: 'Admin',
   employee: 'Empleado',
-};
-
-const SPECIALTY_EMOJI: Record<GameState['cashiers'][number]['specialty'], string> = {
-  checkout: '🏪',
-  restock: '📦',
-  clean: '🧹',
 };
 
 const QUEUE_KEY = 'shifttrack-minigame-pending-v1';
@@ -350,6 +344,13 @@ export default function Minigame({
   const [hud, setHud] = useState<HudSnapshot>(() => snapshotHud(gameRef.current));
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const interactionRef = useRef<CanvasInteraction>({ drag: null, ripple: null });
+  const dragOriginRef = useRef<{
+    pointerId: number;
+    cashierId: number;
+    startX: number;
+    startY: number;
+  } | null>(null);
   const soundRef = useRef<SoundPlayer | null>(null);
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
@@ -511,6 +512,12 @@ export default function Minigame({
         }
       }
 
+      const interaction = interactionRef.current;
+      if (interaction.ripple) {
+        interaction.ripple.age += dt;
+        if (interaction.ripple.age >= 0.42) interaction.ripple = null;
+      }
+
       const canvas = canvasRef.current;
       if (canvas) {
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -527,7 +534,7 @@ export default function Minigame({
           const accent =
             getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() ||
             '#059669';
-          drawStore(ctx, state, accent, branchNameRef.current);
+          drawStore(ctx, state, accent, branchNameRef.current, interaction);
           ctx.restore();
         }
       }
@@ -545,6 +552,8 @@ export default function Minigame({
       setShiftPeriod(period);
       setBoardMode(mode);
       setSaveState({ kind: 'idle' });
+      interactionRef.current = { drag: null, ripple: null };
+      dragOriginRef.current = null;
       const fresh = createInitialState(mode, period, 'playing');
       gameRef.current = fresh;
       setHud(snapshotHud(fresh));
@@ -556,6 +565,8 @@ export default function Minigame({
     const s = gameRef.current;
     if (s.status === 'playing') {
       s.status = 'paused';
+      interactionRef.current.drag = null;
+      dragOriginRef.current = null;
       setHud(snapshotHud(s));
     } else if (s.status === 'paused') {
       s.status = 'playing';
@@ -574,7 +585,7 @@ export default function Minigame({
     setHud(snapshotHud(gameRef.current));
   }, []);
 
-  // Keyboard shortcuts for desktop players
+  // Optional keyboard shortcuts on desktop
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
@@ -598,23 +609,100 @@ export default function Minigame({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectCashier, sendCashier, togglePause]);
 
-  function onCanvasPointerDown(e: React.PointerEvent<HTMLCanvasElement>) {
+  function pointerToWorld(e: React.PointerEvent<HTMLCanvasElement>) {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
-    const x = ((e.clientX - rect.left) / rect.width) * WORLD_W;
-    const y = ((e.clientY - rect.top) / rect.height) * WORLD_H;
-    if (handleCanvasClick(gameRef.current, x, y)) {
-      setHud(snapshotHud(gameRef.current));
+    return {
+      x: ((e.clientX - rect.left) / rect.width) * WORLD_W,
+      y: ((e.clientY - rect.top) / rect.height) * WORLD_H,
+    };
+  }
+
+  function onCanvasPointerDown(e: React.PointerEvent<HTMLCanvasElement>) {
+    const state = gameRef.current;
+    if (state.status !== 'playing') return;
+    const pt = pointerToWorld(e);
+    if (!pt) return;
+
+    // 1. Touching/clicking a cashier selects them AND starts a drag-and-drop gesture
+    const hitCashier = findCashierAt(state, pt.x, pt.y, 40);
+    if (hitCashier) {
+      state.selectedCashier = hitCashier.id;
+      interactionRef.current.ripple = {
+        x: hitCashier.x,
+        y: hitCashier.y + 8,
+        color: hitCashier.color,
+        age: 0,
+      };
+      dragOriginRef.current = {
+        pointerId: e.pointerId,
+        cashierId: hitCashier.id,
+        startX: pt.x,
+        startY: pt.y,
+      };
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+      setHud(snapshotHud(state));
+      return;
+    }
+
+    // 2. Touching/clicking any store zone dispatches the currently selected cashier there
+    const zone = detectZoneAt(state, pt.x, pt.y);
+    if (zone && applyZoneToCashier(state, state.selectedCashier, zone)) {
+      const selected = state.cashiers[state.selectedCashier];
+      interactionRef.current.ripple = {
+        x: pt.x,
+        y: pt.y,
+        color: selected?.color || '#059669',
+        age: 0,
+      };
+      setHud(snapshotHud(state));
     }
   }
 
-  const taskSummary = (c: HudSnapshot['cashiers'][number]) => {
-    if (c.task === 'register') return `Caja ${c.registerIndex + 1}`;
-    if (c.task === 'restock') return 'Rellenando';
-    if (c.task === 'clean') return 'Limpiando';
-    return 'Proveedor';
-  };
+  function onCanvasPointerMove(e: React.PointerEvent<HTMLCanvasElement>) {
+    const origin = dragOriginRef.current;
+    const state = gameRef.current;
+    if (!origin || origin.pointerId !== e.pointerId || state.status !== 'playing') return;
+    const pt = pointerToWorld(e);
+    if (!pt) return;
+    if (
+      !interactionRef.current.drag &&
+      Math.hypot(pt.x - origin.startX, pt.y - origin.startY) < 12
+    ) {
+      return;
+    }
+    interactionRef.current.drag = {
+      cashierId: origin.cashierId,
+      x: pt.x,
+      y: pt.y,
+      zone: detectZoneAt(state, pt.x, pt.y),
+    };
+  }
+
+  function finishDrag(e: React.PointerEvent<HTMLCanvasElement>, apply: boolean) {
+    const origin = dragOriginRef.current;
+    if (!origin || origin.pointerId !== e.pointerId) return;
+    const drag = interactionRef.current.drag;
+    dragOriginRef.current = null;
+    interactionRef.current.drag = null;
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (apply && drag?.zone && gameRef.current.status === 'playing') {
+      const state = gameRef.current;
+      if (applyZoneToCashier(state, drag.cashierId, drag.zone)) {
+        const cashier = state.cashiers[drag.cashierId];
+        interactionRef.current.ripple = {
+          x: drag.x,
+          y: drag.y,
+          color: cashier?.color || '#059669',
+          age: 0,
+        };
+        setHud(snapshotHud(state));
+      }
+    }
+  }
 
   // Next rival motivator on finish screen ("¡Te faltaron solo X pts para superar a Y!")
   const nextRival =
@@ -624,7 +712,6 @@ export default function Minigame({
           .find((row) => row.user_id !== user.id && row.score > hud.score)
       : null;
 
-  const activeCashier = hud.cashiers[hud.selectedCashier] ?? hud.cashiers[0];
   const pendingOfflineCount = readQueuedScores().filter((q) => q.branch_id === branchId).length;
   const overlayOpen = hud.status === 'idle' || hud.status === 'finished';
 
@@ -749,13 +836,16 @@ export default function Minigame({
           </div>
         </div>
 
-        {/* Aerial Store Canvas + Smart Mobile Overlays */}
+        {/* Pure Interactive Game Canvas (Touch / Drag / Click) */}
         <div className={`mg-canvas-wrap ${overlayOpen ? 'has-overlay' : ''}`}>
           <canvas
             ref={canvasRef}
-            className="mg-canvas"
+            className={`mg-canvas ${hud.status === 'playing' ? 'playing' : ''}`}
             onPointerDown={onCanvasPointerDown}
-            aria-label="Mapa aéreo de la tienda Hora Pico"
+            onPointerMove={onCanvasPointerMove}
+            onPointerUp={(e) => finishDrag(e, true)}
+            onPointerCancel={(e) => finishDrag(e, false)}
+            aria-label="Pantalla de juego interactiva Hora Pico"
           />
 
           {hud.banner && hud.status === 'playing' && (
@@ -778,12 +868,12 @@ export default function Minigame({
 
                 <div className="mg-howto">
                   <div>
-                    <strong>1. Elige cajero</strong>
-                    <span>Sofía 🏪 · Mateo 📦 · Valeria 🧹</span>
+                    <strong>1. Toca o arrastra</strong>
+                    <span>A Sofía 🏪, Mateo 📦 o Valeria 🧹</span>
                   </div>
                   <div>
-                    <strong>2. Mándalo a trabajar</strong>
-                    <span>Caja, Rellenar, Limpiar o Proveedor</span>
+                    <strong>2. Suéltalos en la tienda</strong>
+                    <span>Cajas, anaqueles, manchas o proveedores</span>
                   </div>
                   <div>
                     <strong>3. Mantén la racha</strong>
@@ -989,152 +1079,6 @@ export default function Minigame({
             </div>
           )}
         </div>
-
-        {/* MOBILE THUMB ARCADE PAD — zero scrolling, big tactile buttons */}
-        {(hud.status === 'playing' || hud.status === 'paused') && (
-          <div className="mg-mobile-pad" aria-label="Controles táctiles">
-            {hud.supplierActive && hud.status === 'playing' && (
-              <button
-                type="button"
-                className="mg-mobile-supplier"
-                onClick={() => sendCashier(activeCashier.id, 'supplier')}
-              >
-                <Truck size={16} />
-                <span>
-                  ¡Llegó proveedor! Toca para recibir con {activeCashier.name} (
-                  {hud.supplierTimeLeft}
-                  s)
-                </span>
-              </button>
-            )}
-
-            <div className="mg-mobile-cashiers">
-              {hud.cashiers.map((c) => {
-                const isSelected = hud.selectedCashier === c.id;
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    className={`mg-m-cashier ${isSelected ? 'selected' : ''}`}
-                    style={isSelected ? { borderColor: c.color } : undefined}
-                    onClick={() => selectCashier(c.id)}
-                  >
-                    <span className="mg-m-cashier-top">
-                      <span className="mg-cashier-dot" style={{ background: c.color }} />
-                      <strong>{c.name}</strong>
-                      <span>{SPECIALTY_EMOJI[c.specialty]}</span>
-                    </span>
-                    <small>{taskSummary(c)}</small>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="mg-mobile-actions">
-              <button
-                type="button"
-                className={`mg-m-action ${activeCashier.task === 'register' ? 'active' : ''}`}
-                disabled={hud.status !== 'playing'}
-                onClick={() => sendCashier(activeCashier.id, 'register')}
-              >
-                <Store size={17} />
-                <span>Caja</span>
-              </button>
-              <button
-                type="button"
-                className={`mg-m-action ${activeCashier.task === 'restock' ? 'active' : ''} ${
-                  hud.stock < 35 ? 'urgent' : ''
-                }`}
-                disabled={hud.status !== 'playing'}
-                onClick={() => sendCashier(activeCashier.id, 'restock')}
-              >
-                <Package size={17} />
-                <span>Rellenar</span>
-              </button>
-              <button
-                type="button"
-                className={`mg-m-action ${activeCashier.task === 'clean' ? 'active' : ''} ${
-                  hud.cleanliness < 40 || hud.messCount >= 4 ? 'urgent' : ''
-                }`}
-                disabled={hud.status !== 'playing'}
-                onClick={() => sendCashier(activeCashier.id, 'clean')}
-              >
-                <Sparkles size={17} />
-                <span>Limpiar</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* DESKTOP 3-COLUMN CASHIER DOCK */}
-        <div className="mg-dock">
-          {hud.cashiers.map((c, idx) => {
-            const isSelected = hud.selectedCashier === c.id;
-            return (
-              <div
-                key={c.id}
-                className={`mg-cashier-card ${isSelected ? 'selected' : ''}`}
-                onClick={() => selectCashier(c.id)}
-              >
-                <div className="mg-cashier-head">
-                  <span className="mg-cashier-dot" style={{ background: c.color }} />
-                  <div className="mg-cashier-meta">
-                    <strong>
-                      {idx + 1}. {c.name} {SPECIALTY_EMOJI[c.specialty]}
-                    </strong>
-                    <small>{SPECIALTY_LABELS[c.specialty]}</small>
-                  </div>
-                  <span className="mg-cashier-state">{taskSummary(c)}</span>
-                </div>
-                <div className="mg-cashier-actions" onClick={(e) => e.stopPropagation()}>
-                  <button
-                    type="button"
-                    className={`mg-task-btn ${c.task === 'register' ? 'active' : ''}`}
-                    disabled={hud.status !== 'playing'}
-                    onClick={() => sendCashier(c.id, 'register')}
-                  >
-                    <Store size={14} /> Caja
-                  </button>
-                  <button
-                    type="button"
-                    className={`mg-task-btn ${c.task === 'restock' ? 'active' : ''} ${
-                      hud.stock < 35 ? 'urgent' : ''
-                    }`}
-                    disabled={hud.status !== 'playing'}
-                    onClick={() => sendCashier(c.id, 'restock')}
-                  >
-                    <Package size={14} /> Rellenar
-                  </button>
-                  <button
-                    type="button"
-                    className={`mg-task-btn ${c.task === 'clean' ? 'active' : ''} ${
-                      hud.cleanliness < 40 || hud.messCount >= 4 ? 'urgent' : ''
-                    }`}
-                    disabled={hud.status !== 'playing'}
-                    onClick={() => sendCashier(c.id, 'clean')}
-                  >
-                    <Sparkles size={14} /> Limpiar
-                  </button>
-                  {hud.supplierActive && (
-                    <button
-                      type="button"
-                      className={`mg-task-btn supplier ${c.task === 'supplier' ? 'active' : ''}`}
-                      disabled={hud.status !== 'playing'}
-                      onClick={() => sendCashier(c.id, 'supplier')}
-                    >
-                      <Truck size={14} /> Recibir ({hud.supplierTimeLeft}s)
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-        <p className="mg-shortcut-hint">
-          También puedes tocar directo una caja, los anaqueles, una mancha o la puerta de
-          proveedores en el mapa. En PC: <strong>1-2-3</strong> cajero · <strong>Q/W/E/R</strong>{' '}
-          acción · <strong>Espacio</strong> pausa.
-        </p>
       </div>
 
       {/* Branch Leaderboard Sidebar */}
