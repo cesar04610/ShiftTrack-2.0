@@ -47,6 +47,21 @@ import {
 } from './minigame-engine';
 import { NintendoMusicPlayer } from './minigame-music';
 import { drawStore, type CanvasInteraction } from './minigame-renderer';
+import juanPortrait from './assets/characters/juan.webp';
+import mariaPortrait from './assets/characters/maria.webp';
+import mateoPortrait from './assets/characters/mateo.webp';
+import pedroPortrait from './assets/characters/pedro.webp';
+import sofiaPortrait from './assets/characters/sofia.webp';
+import tomasPortrait from './assets/characters/tomas.webp';
+
+const CHARACTER_PORTRAITS: Record<CharacterId, string> = {
+  sofia: sofiaPortrait,
+  maria: mariaPortrait,
+  mateo: mateoPortrait,
+  pedro: pedroPortrait,
+  juan: juanPortrait,
+  tomas: tomasPortrait,
+};
 
 type LeaderboardRow = {
   rank: number;
@@ -1032,8 +1047,23 @@ export default function Minigame({
                   </div>
                   <span
                     className={`mg-team-count ${selectedTeam.length === 3 ? 'ready' : 'pending'}`}
+                    title="Personajes elegidos para tu turno"
                   >
-                    <Users size={13} /> {selectedTeam.length}/3
+                    {selectedTeam.length > 0 ? (
+                      <span className="mg-team-minis" aria-hidden="true">
+                        {selectedTeam.map((id) => (
+                          <img
+                            key={id}
+                            src={CHARACTER_PORTRAITS[id]}
+                            alt=""
+                            className="mg-team-mini"
+                          />
+                        ))}
+                      </span>
+                    ) : (
+                      <Users size={13} />
+                    )}
+                    <span>{selectedTeam.length}/3</span>
                   </span>
                 </div>
 
@@ -1060,38 +1090,47 @@ export default function Minigame({
                         aria-pressed={isPicked}
                         onClick={() => toggleTeamMember(char.id)}
                       >
-                        <div className="mg-char-top">
-                          <span className="mg-char-avatar" style={{ background: char.color }}>
-                            {char.shortName.slice(0, 1)}
+                        <div className="mg-char-head">
+                          <span
+                            className="mg-char-portrait-wrap"
+                            style={isPicked ? { borderColor: char.color } : undefined}
+                          >
+                            <img
+                              src={CHARACTER_PORTRAITS[char.id]}
+                              alt={char.name}
+                              className="mg-char-portrait"
+                              loading="eager"
+                              decoding="async"
+                            />
+                            {isPicked && (
+                              <span className="mg-char-check" style={{ background: char.color }}>
+                                <Check size={10} strokeWidth={3} />
+                              </span>
+                            )}
                           </span>
-                          <div className="mg-char-name">
-                            <strong>
-                              {char.name}
+                          <div className="mg-char-info">
+                            <div className="mg-char-name">
+                              <strong>{char.name}</strong>
                               {char.star && (
                                 <span className="mg-star-tag" title="Mejor en habilidades">
-                                  <Star size={10} fill="currentColor" /> Top
+                                  <Star size={9} fill="currentColor" /> Top
                                 </span>
                               )}
-                            </strong>
-                          </div>
-                          {isPicked && (
-                            <span className="mg-char-check" style={{ background: char.color }}>
-                              <Check size={11} strokeWidth={3} />
-                            </span>
-                          )}
-                        </div>
-                        <div className="mg-char-skills">
-                          <div>
-                            <span>📦 Rell.</span>
-                            {renderDots(char.skills.restock, '#d97706')}
-                          </div>
-                          <div>
-                            <span>🧹 Limp.</span>
-                            {renderDots(char.skills.clean, '#0284c7')}
-                          </div>
-                          <div>
-                            <span>🏪 Aten.</span>
-                            {renderDots(char.skills.checkout, '#059669')}
+                            </div>
+                            <div className="mg-char-skills">
+                              <div>
+                                <span>📦 Rell.</span>
+                                {renderDots(char.skills.restock, '#d97706')}
+                              </div>
+                              <div>
+                                <span>🧹 Limp.</span>
+                                {renderDots(char.skills.clean, '#0284c7')}
+                              </div>
+                              <div>
+                                <span>🏪 Aten.</span>
+                                {renderDots(char.skills.checkout, '#059669')}
+                              </div>
+                            </div>
                           </div>
                         </div>
                       </button>
