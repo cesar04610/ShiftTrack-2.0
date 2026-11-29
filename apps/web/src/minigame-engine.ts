@@ -62,12 +62,108 @@ export type FlyingItem = {
   duration: number;
 };
 
-export type Cashier = {
-  id: number;
+export type CharacterId = 'sofia' | 'maria' | 'mateo' | 'pedro' | 'juan' | 'tomas';
+
+export type CharacterSkills = {
+  restock: number; // 1..5 Rellenado de abarrotes
+  clean: number; // 1..5 Limpieza
+  checkout: number; // 1..5 Atención al cliente
+};
+
+export type CharacterProfile = {
+  id: CharacterId;
   name: string;
   shortName: string;
   color: string;
+  skin: string;
   specialty: Specialty;
+  star?: boolean;
+  tagline: string;
+  skills: CharacterSkills;
+};
+
+export const CHARACTER_ROSTER: readonly CharacterProfile[] = [
+  {
+    id: 'sofia',
+    name: 'Sofía',
+    shortName: 'SOF',
+    color: '#0f766e',
+    skin: '#f6cfa6',
+    specialty: 'checkout',
+    star: true,
+    tagline: 'Estrella todoterreno',
+    skills: { restock: 4, clean: 4, checkout: 5 },
+  },
+  {
+    id: 'maria',
+    name: 'María',
+    shortName: 'MAR',
+    color: '#db2777',
+    skin: '#fde6c4',
+    specialty: 'checkout',
+    tagline: 'Ágil en caja y limpieza',
+    skills: { restock: 2, clean: 4, checkout: 4 },
+  },
+  {
+    id: 'mateo',
+    name: 'Mateo',
+    shortName: 'MAT',
+    color: '#d97706',
+    skin: '#e8b48a',
+    specialty: 'clean',
+    tagline: 'Relámpago limpiando',
+    skills: { restock: 3, clean: 5, checkout: 1 },
+  },
+  {
+    id: 'pedro',
+    name: 'Pedro',
+    shortName: 'PED',
+    color: '#2563eb',
+    skin: '#f6cfa6',
+    specialty: 'restock',
+    tagline: 'Experto en anaqueles',
+    skills: { restock: 5, clean: 1, checkout: 3 },
+  },
+  {
+    id: 'juan',
+    name: 'Juan',
+    shortName: 'JUA',
+    color: '#7c3aed',
+    skin: '#d99b6c',
+    specialty: 'checkout',
+    tagline: 'Veloz en caja',
+    skills: { restock: 2, clean: 2, checkout: 5 },
+  },
+  {
+    id: 'tomas',
+    name: 'Tomás',
+    shortName: 'TOM',
+    color: '#059669',
+    skin: '#fde6c4',
+    specialty: 'restock',
+    tagline: 'Constante en pasillos',
+    skills: { restock: 4, clean: 3, checkout: 2 },
+  },
+];
+
+export const DEFAULT_TEAM: readonly CharacterId[] = ['sofia', 'pedro', 'mateo'];
+
+const SKILL_MULTIPLIERS = [0.68, 0.86, 1.05, 1.24, 1.44] as const;
+
+export function skillMultiplier(level: number): number {
+  const idx = Math.max(0, Math.min(SKILL_MULTIPLIERS.length - 1, Math.round(level) - 1));
+  return SKILL_MULTIPLIERS[idx];
+}
+
+export type Cashier = {
+  id: number;
+  characterId: CharacterId;
+  name: string;
+  shortName: string;
+  color: string;
+  skin: string;
+  specialty: Specialty;
+  skills: CharacterSkills;
   homeRegister: number;
   task: CashierTaskKind;
   registerIndex: number;
@@ -220,22 +316,14 @@ const SUPPLIER_COMPANIES = [
 
 const MESS_COLORS = ['#92400e', '#f97316', '#0284c7', '#84cc16', '#b45309'];
 
-const CASHIER_TEMPLATES: Array<{
-  id: number;
-  name: string;
-  shortName: string;
-  color: string;
-  specialty: Specialty;
-}> = [
-  { id: 0, name: 'Sofía', shortName: 'SOF', color: '#0f766e', specialty: 'checkout' },
-  { id: 1, name: 'Mateo', shortName: 'MAT', color: '#d97706', specialty: 'restock' },
-  { id: 2, name: 'Valeria', shortName: 'VAL', color: '#2563eb', specialty: 'clean' },
-];
+export function resolveCharacter(id: CharacterId): CharacterProfile {
+  return CHARACTER_ROSTER.find((c) => c.id === id) ?? CHARACTER_ROSTER[0];
+}
 
 export const SPECIALTY_LABELS: Record<Specialty, string> = {
-  checkout: 'Rápida en caja (+28%)',
-  restock: 'Rápido rellenando (+28%)',
-  clean: 'Rápida limpiando (+28%)',
+  checkout: 'Atención al cliente',
+  restock: 'Rellenado de abarrotes',
+  clean: 'Limpieza',
 };
 
 function clamp(n: number, min: number, max: number) {
@@ -255,28 +343,47 @@ export function createInitialState(
   mode: GameMode,
   shiftPeriod: ShiftPeriod = 'morning',
   status: GameStatus = 'playing',
+  teamIds: readonly CharacterId[] = DEFAULT_TEAM,
 ): GameState {
-  const cashiers: Cashier[] = CASHIER_TEMPLATES.map((t, i) => ({
-    id: t.id,
-    name: t.name,
-    shortName: t.shortName,
-    color: t.color,
-    specialty: t.specialty,
-    homeRegister: i,
-    task: 'register',
-    registerIndex: i,
-    x: REGISTER_XS[i],
-    y: CASHIER_Y,
-    targetX: REGISTER_XS[i],
-    targetY: CASHIER_Y,
-    moving: false,
-    workAnim: 0,
-    targetMessId: null,
-    targetShelf: null,
-    restockTimer: 0,
-  }));
+  // Ensure 3 valid unique characters
+  const chosen: CharacterId[] = [];
+  for (const id of teamIds) {
+    if (CHARACTER_ROSTER.some((c) => c.id === id) && !chosen.includes(id)) chosen.push(id);
+    if (chosen.length === 3) break;
+  }
+  for (const fallback of DEFAULT_TEAM) {
+    if (chosen.length === 3) break;
+    if (!chosen.includes(fallback)) chosen.push(fallback);
+  }
 
-  const shelfStocks: [number, number, number, number] = [5, 5, 5, 5];
+  const cashiers: Cashier[] = chosen.map((charId, i) => {
+    const profile = resolveCharacter(charId);
+    return {
+      id: i,
+      characterId: profile.id,
+      name: profile.name,
+      shortName: profile.shortName,
+      color: profile.color,
+      skin: profile.skin,
+      specialty: profile.specialty,
+      skills: { ...profile.skills },
+      homeRegister: i,
+      task: 'register',
+      registerIndex: i,
+      x: REGISTER_XS[i],
+      y: CASHIER_Y,
+      targetX: REGISTER_XS[i],
+      targetY: CASHIER_Y,
+      moving: false,
+      workAnim: 0,
+      targetMessId: null,
+      targetShelf: null,
+      restockTimer: 0,
+    };
+  });
+
+  // Start the shift cleanly stocked (6/6 on every shelf) so the opening feels welcoming!
+  const shelfStocks: [number, number, number, number] = [6, 6, 6, 6];
 
   return {
     matchId: makeUuid(),
@@ -287,7 +394,7 @@ export function createInitialState(
     timeLeft: mode === 'shift' ? SHIFT_DURATION_SEC : 0,
     wave: 1,
     rushTimeLeft: 0,
-    nextRushAt: mode === 'shift' ? 42 : 48,
+    nextRushAt: mode === 'shift' ? 58 : 54,
     boostTimeLeft: 0,
     boostsTriggered: 0,
     comboBoostCooldown: 0,
@@ -305,7 +412,7 @@ export function createInitialState(
     maxLives: ENDLESS_MAX_LIVES,
     shelfStocks,
     stock: calcStockPercent(shelfStocks),
-    cleanliness: 92,
+    cleanliness: 96,
     stockIntegral: 0,
     cleanIntegral: 0,
     selectedCashier: 0,
@@ -315,7 +422,7 @@ export function createInitialState(
     supplier: {
       active: false,
       timeLeft: 0,
-      maxTime: 18,
+      maxTime: 24,
       progress: 0,
       duration: 2.5,
       company: SUPPLIER_COMPANIES[0],
@@ -323,8 +430,8 @@ export function createInitialState(
     floatingTexts: [],
     sparkles: [],
     flyingItems: [],
-    spawnTimer: 0.5,
-    supplierCooldown: 24,
+    spawnTimer: 1.0,
+    supplierCooldown: 30,
     nextEntityId: 1,
     grade: '',
     banner: null,
@@ -713,10 +820,10 @@ function spawnCustomer(state: GameState, rng: () => number) {
       scorePerItem: number;
     }
   > = {
-    normal: { patience: 22, dirt: 4.5, centsPerItem: 7500, scorePerItem: 72 },
-    cart: { patience: 26, dirt: 6.5, centsPerItem: 9500, scorePerItem: 85 },
-    rushed: { patience: 14, dirt: 4.0, centsPerItem: 8000, scorePerItem: 135 },
-    messy: { patience: 20, dirt: 13.0, centsPerItem: 7500, scorePerItem: 75 },
+    normal: { patience: 30, dirt: 3.4, centsPerItem: 7500, scorePerItem: 78 },
+    cart: { patience: 34, dirt: 5.0, centsPerItem: 9500, scorePerItem: 92 },
+    rushed: { patience: 21, dirt: 3.0, centsPerItem: 8000, scorePerItem: 145 },
+    messy: { patience: 27, dirt: 10.5, centsPerItem: 7500, scorePerItem: 82 },
   };
 
   const s = specs[kind];
@@ -742,9 +849,9 @@ function spawnCustomer(state: GameState, rng: () => number) {
     carriedItems: [],
     missedItems: 0,
     browseTimer: 0,
-    browseDuration: 0.48,
+    browseDuration: 0.82,
     checkoutProgress: 0,
-    checkoutDuration: 1.1 + shoppingList.length * 0.85,
+    checkoutDuration: 1.25 + shoppingList.length * 0.9,
     patience: s.patience,
     maxPatience: s.patience,
     stockDrain: shoppingList.length * 4.2,
@@ -762,10 +869,10 @@ export function computeGrade(state: GameState): 'S' | 'A' | 'B' | 'C' | 'D' {
   const avgClean = state.elapsed > 0 ? state.cleanIntegral / state.elapsed : state.cleanliness;
   const upkeep = (avgStock + avgClean) / 2;
 
-  if (state.score >= 28000 && satisfaction >= 0.9 && upkeep >= 68) return 'S';
-  if (state.score >= 19000 && satisfaction >= 0.8 && upkeep >= 55) return 'A';
-  if (state.score >= 11000 && satisfaction >= 0.65 && upkeep >= 42) return 'B';
-  if (state.score >= 4500 && satisfaction >= 0.45) return 'C';
+  if (state.score >= 21000 && satisfaction >= 0.88 && upkeep >= 68) return 'S';
+  if (state.score >= 14500 && satisfaction >= 0.78 && upkeep >= 55) return 'A';
+  if (state.score >= 8500 && satisfaction >= 0.65 && upkeep >= 42) return 'B';
+  if (state.score >= 3500 && satisfaction >= 0.45) return 'C';
   return 'D';
 }
 
@@ -892,8 +999,8 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
   if (state.rushTimeLeft > 0) {
     state.rushTimeLeft = Math.max(0, state.rushTimeLeft - dt);
   } else if (state.elapsed >= state.nextRushAt) {
-    state.rushTimeLeft = 17;
-    state.nextRushAt = state.elapsed + (state.mode === 'shift' ? 58 : 52);
+    state.rushTimeLeft = 14;
+    state.nextRushAt = state.elapsed + (state.mode === 'shift' ? 62 : 56);
     state.banner = { text: '¡HORA PICO! Llegan oleadas de clientes', tone: 'rush', timeLeft: 4.2 };
     state.soundQueue.push('rush');
   }
@@ -904,7 +1011,7 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
     if (state.supplier.timeLeft <= 0) {
       state.supplier.active = false;
       state.supplier.progress = 0;
-      state.supplierCooldown = 28 + rng() * 10;
+      state.supplierCooldown = 32 + rng() * 10;
       addFloatingText(
         state,
         SUPPLIER_SPOT.x - 10,
@@ -919,13 +1026,13 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
     }
   } else {
     state.supplierCooldown -= dt;
-    if (state.supplierCooldown <= 0 && (state.stock < 80 || state.elapsed > 30)) {
+    if (state.supplierCooldown <= 0 && (state.stock < 84 || state.elapsed > 34)) {
       state.supplier = {
         active: true,
-        timeLeft: 18,
-        maxTime: 18,
+        timeLeft: 24,
+        maxTime: 24,
         progress: 0,
-        duration: 2.4,
+        duration: 2.5,
         company: SUPPLIER_COMPANIES[Math.floor(rng() * SUPPLIER_COMPANIES.length)],
       };
       state.banner = {
@@ -937,17 +1044,17 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
     }
   }
 
-  // Customer spawning
+  // Customer spawning — relaxed enjoyable ramp (+10% extra calm pace)
   const baseInterval =
     state.mode === 'shift'
-      ? Math.max(1.55, 3.6 - (state.elapsed / SHIFT_DURATION_SEC) * 1.75)
-      : Math.max(1.15, 3.5 - (state.wave - 1) * 0.28);
-  const spawnInterval = state.rushTimeLeft > 0 ? baseInterval * 0.56 : baseInterval;
+      ? Math.max(2.75, 5.3 - (state.elapsed / SHIFT_DURATION_SEC) * 2.55)
+      : Math.max(1.85, 4.8 - (state.wave - 1) * 0.35);
+  const spawnInterval = state.rushTimeLeft > 0 ? baseInterval * 0.76 : baseInterval;
 
   state.spawnTimer -= dt;
   if (state.spawnTimer <= 0) {
     spawnCustomer(state, rng);
-    state.spawnTimer = spawnInterval * (0.78 + rng() * 0.44);
+    state.spawnTimer = spawnInterval * (0.82 + rng() * 0.36);
   }
 
   // Keep shelfStocks synchronized if state.stock was externally adjusted (e.g. in tests)
@@ -955,7 +1062,7 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
 
   // Move & work cashiers (accelerated +35% during Café Express!)
   const boostMult = state.boostTimeLeft > 0 ? 1.35 : 1;
-  const cashierSpeed = 245 * boostMult;
+  const cashierSpeed = 215 * boostMult;
   for (const c of state.cashiers) {
     if (c.task === 'clean') {
       const currentMess =
@@ -996,27 +1103,27 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
       const step = Math.min(dist, cashierSpeed * dt);
       c.x += (dx / dist) * step;
       c.y += (dy / dist) * step;
-      c.workAnim += dt * 10 * boostMult;
+      c.workAnim += dt * 9 * boostMult;
     } else {
       c.x = c.targetX;
       c.y = c.targetY;
       c.moving = false;
-      c.workAnim += dt * 6 * boostMult;
+      c.workAnim += dt * 5.5 * boostMult;
 
-      // Perform assigned work
+      // Perform assigned work using THIS character's real skill levels!
       if (c.task === 'restock' && c.targetShelf !== null) {
         const shelfIdx = c.targetShelf;
         if (state.shelfStocks[shelfIdx] < SHELF_CAPACITY) {
-          const mult = (c.specialty === 'restock' ? 1.28 : 1) * boostMult;
+          const mult = skillMultiplier(c.skills.restock) * boostMult;
           c.restockTimer += dt * mult;
-          if (c.restockTimer >= 0.56) {
-            c.restockTimer -= 0.56;
+          if (c.restockTimer >= 0.62) {
+            c.restockTimer -= 0.62;
             const slotIdx = state.shelfStocks[shelfIdx];
             state.shelfStocks[shelfIdx] += 1;
             syncStockPercent(state);
             const slotPos = shelfSlotPos(shelfIdx, slotIdx);
             const itemColor = SHELF_ITEM_COLORS[shelfIdx][slotIdx % SHELF_CAPACITY];
-            addFlyingItem(state, c.x, c.y - 8, slotPos.x, slotPos.y, shelfIdx, itemColor, 0.28);
+            addFlyingItem(state, c.x, c.y - 8, slotPos.x, slotPos.y, shelfIdx, itemColor, 0.34);
             spawnSparkles(state, slotPos.x, slotPos.y, '#10b981', 4, rng);
             state.soundQueue.push('restock');
 
@@ -1045,17 +1152,17 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
           }
         }
       } else if (c.task === 'clean') {
-        const mult = (c.specialty === 'clean' ? 1.28 : 1) * boostMult;
+        const mult = skillMultiplier(c.skills.clean) * boostMult;
         const mess =
           c.targetMessId !== null ? state.messes.find((m) => m.id === c.targetMessId) : undefined;
         if (mess) {
-          mess.progress += (dt * mult) / 1.45;
+          mess.progress += (dt * mult) / 1.5;
           state.cleanliness = clamp(state.cleanliness + 5.5 * mult * dt, 0, 100);
           if (mess.progress >= 1) {
             state.messes = state.messes.filter((m) => m.id !== mess.id);
             c.targetMessId = null;
             state.messesCleaned += 1;
-            state.cleanliness = clamp(state.cleanliness + 11, 0, 100);
+            state.cleanliness = clamp(state.cleanliness + 12, 0, 100);
             state.score += 40;
             addFloatingText(state, mess.x, mess.y - 12, '¡Limpio! +40', '#0284c7');
             spawnSparkles(state, mess.x, mess.y, '#38bdf8', 8, rng);
@@ -1071,12 +1178,12 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
           }
         }
       } else if (c.task === 'supplier' && state.supplier.active) {
-        const mult = (c.specialty === 'restock' ? 1.22 : 1) * boostMult;
+        const mult = skillMultiplier(c.skills.restock) * boostMult;
         state.supplier.progress += (dt * mult) / state.supplier.duration;
         if (state.supplier.progress >= 1) {
           state.supplier.active = false;
           state.supplier.progress = 0;
-          state.supplierCooldown = 32 + rng() * 10;
+          state.supplierCooldown = 34 + rng() * 10;
           state.suppliersReceived += 1;
 
           // Distribute +9 real products into the emptiest shelves with flying animations!
@@ -1104,7 +1211,7 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
               slotPos.y,
               lowestIdx,
               itemColor,
-              0.42 + n * 0.03,
+              0.46 + n * 0.03,
             );
           }
           syncStockPercent(state);
@@ -1139,8 +1246,8 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
     }
   }
 
-  // Update browsing, slipping & leaving customers
-  const custSpeed = 152;
+  // Update browsing, slipping & leaving customers (relaxed enjoyable walking pace!)
+  const custSpeed = 108;
   for (const cust of state.customers) {
     if (cust.reactionTimer && cust.reactionTimer > 0) {
       cust.reactionTimer = Math.max(0, cust.reactionTimer - dt);
@@ -1184,7 +1291,7 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
               cust.y - 6,
               shelfIdx,
               itemColor,
-              0.3,
+              0.36,
             );
             cust.carriedItems.push({ shelfIndex: shelfIdx, color: itemColor });
           } else {
@@ -1193,7 +1300,7 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
             cust.missingShelf = missingName;
             cust.patience = Math.max(2, cust.patience - 3.2);
             cust.reactionText = `¿Sin ${missingName}?`;
-            cust.reactionTimer = 1.25;
+            cust.reactionTimer = 1.4;
             addFloatingText(state, SHELF_CENTERS[shelfIdx], 136, `¡Sin ${missingName}!`, '#dc2626');
             // If they only came for 1 item and it's out of stock, storm out angry immediately!
             if (cust.shoppingList.length === 1) {
@@ -1241,9 +1348,9 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
             continue;
           }
 
-          // Dirty the floor a bit as they head toward checkout
+          // Dirty the floor moderately (mainly messy customers; normal customers only 18%!)
           state.cleanliness = clamp(state.cleanliness - cust.dirtAmount, 0, 100);
-          if (cust.kind === 'messy' || rng() < 0.5) {
+          if (cust.kind === 'messy' || rng() < 0.18) {
             const dropped = spawnMess(state, cust.x, cust.y + 42, cust.kind === 'messy', rng);
             if (dropped) cust.slippedMessId = dropped.id;
           }
@@ -1251,8 +1358,8 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
           // Scale checkout time, sales, and points to the ACTUAL items in their basket/cart!
           const count = cust.carriedItems.length;
           const perItemSale = cust.kind === 'cart' ? 9500 : cust.kind === 'rushed' ? 8000 : 7500;
-          const perItemScore = cust.kind === 'rushed' ? 135 : cust.kind === 'cart' ? 85 : 75;
-          cust.checkoutDuration = 1.05 + count * 0.85;
+          const perItemScore = cust.kind === 'rushed' ? 145 : cust.kind === 'cart' ? 92 : 78;
+          cust.checkoutDuration = 1.25 + count * 0.9;
           cust.saleCents = perItemSale * count;
           cust.baseScore = perItemScore * count;
 
@@ -1264,7 +1371,7 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
       const dx = cust.targetX - cust.x;
       const dy = cust.targetY - cust.y;
       const dist = Math.hypot(dx, dy);
-      const leaveSpeed = cust.state === 'leaving_angry' ? 195 : 165;
+      const leaveSpeed = cust.state === 'leaving_angry' ? 148 : 126;
       if (dist > 4) {
         const step = Math.min(dist, leaveSpeed * dt);
         cust.x += (dx / dist) * step;
@@ -1276,9 +1383,9 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
   }
 
   // Process register queues & checkouts
-  const stockPenalty = state.stock <= 10 ? 2.6 : state.stock < 35 ? 1.55 : 1;
+  const stockPenalty = state.stock <= 10 ? 2.1 : state.stock < 35 ? 1.35 : 1;
   const dirtPenalty =
-    state.cleanliness <= 15 ? 2.6 : state.cleanliness < 40 || state.messes.length >= 4 ? 1.55 : 1;
+    state.cleanliness <= 15 ? 2.1 : state.cleanliness < 40 || state.messes.length >= 5 ? 1.35 : 1;
   const envPatienceMult = Math.max(stockPenalty, dirtPenalty);
 
   for (let reg = 0; reg < 3; reg++) {
@@ -1325,7 +1432,7 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
       // Front customer gets checked out if cashier is ready at counter
       const atFront = idx === 0 && dist < 16;
       if (atFront && cashierReady && cashier) {
-        const speedMult = (cashier.specialty === 'checkout' ? 1.28 : 1) * boostMult;
+        const speedMult = skillMultiplier(cashier.skills.checkout) * boostMult;
         // Very low stock slows checkout slightly ("checking if we have it")
         const stockSlow = state.stock <= 15 ? 0.72 : 1;
         cust.checkoutProgress += (dt * speedMult * stockSlow) / cust.checkoutDuration;

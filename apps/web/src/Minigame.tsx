@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Award,
+  Check,
   Clock,
   Coffee,
   Crown,
@@ -15,9 +16,11 @@ import {
   RotateCcw,
   Smartphone,
   Sparkles,
+  Star,
   Store,
   Trophy,
   Truck,
+  Users,
   Volume2,
   VolumeX,
   WifiOff,
@@ -25,6 +28,8 @@ import {
 import { money, type User } from '../../../packages/domain/index.js';
 import { hasOnlineSession, request } from './api';
 import {
+  CHARACTER_ROSTER,
+  DEFAULT_TEAM,
   WORLD_H,
   WORLD_W,
   applyZoneToCashier,
@@ -35,10 +40,12 @@ import {
   formatShiftClock,
   stepGame,
   type CashierTaskKind,
+  type CharacterId,
   type GameMode,
   type GameState,
   type SoundCue,
 } from './minigame-engine';
+import { NintendoMusicPlayer } from './minigame-music';
 import { drawStore, type CanvasInteraction } from './minigame-renderer';
 
 type LeaderboardRow = {
@@ -140,6 +147,31 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 const QUEUE_KEY = 'shifttrack-minigame-pending-v1';
+const TEAM_KEY = 'shifttrack-minigame-team-v1';
+
+function readSavedTeam(): CharacterId[] {
+  try {
+    const raw = localStorage.getItem(TEAM_KEY);
+    if (!raw) return [...DEFAULT_TEAM];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...DEFAULT_TEAM];
+    const valid = parsed.filter((id): id is CharacterId =>
+      CHARACTER_ROSTER.some((c) => c.id === id),
+    );
+    const unique = [...new Set(valid)].slice(0, 3);
+    return unique.length === 3 ? unique : [...DEFAULT_TEAM];
+  } catch {
+    return [...DEFAULT_TEAM];
+  }
+}
+
+function writeSavedTeam(team: CharacterId[]) {
+  try {
+    localStorage.setItem(TEAM_KEY, JSON.stringify(team));
+  } catch {
+    /* Storage optional */
+  }
+}
 
 function cacheKey(branchId: string, mode: GameMode) {
   return `shifttrack-minigame-board-v1:${branchId}:${mode}`;
@@ -342,10 +374,13 @@ export default function Minigame({
 }) {
   const branchNameRef = useRef(branchName);
   branchNameRef.current = branchName;
+  const [selectedTeam, setSelectedTeam] = useState<CharacterId[]>(() => readSavedTeam());
+  const selectedTeamRef = useRef<CharacterId[]>(selectedTeam);
+  selectedTeamRef.current = selectedTeam;
   const [muted, setMuted] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  const gameRef = useRef<GameState>(createInitialState('shift', 'morning', 'idle'));
+  const gameRef = useRef<GameState>(createInitialState('shift', 'morning', 'idle', selectedTeam));
   const [hud, setHud] = useState<HudSnapshot>(() => snapshotHud(gameRef.current));
 
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -358,6 +393,7 @@ export default function Minigame({
     startY: number;
   } | null>(null);
   const soundRef = useRef<SoundPlayer | null>(null);
+  const musicRef = useRef<NintendoMusicPlayer | null>(null);
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
 
@@ -502,9 +538,14 @@ export default function Minigame({
         }
       }
 
+      if (state.status === 'playing') {
+        musicRef.current?.setExcited(state.rushTimeLeft > 0 || state.boostTimeLeft > 0);
+      }
+
       if (prevStatus === 'playing' && state.status === 'finished') {
         interactionRef.current.drag = null;
         dragOriginRef.current = null;
+        musicRef.current?.stop();
         setHud(snapshotHud(state));
         submitScore(state);
       } else {
@@ -549,13 +590,74 @@ export default function Minigame({
     return () => cancelAnimationFrame(rafId);
   }, [submitScore]);
 
+  // Keep Nintendo music synced with mute button, tab visibility, and unmount cleanup
+  useEffect(() => {
+    musicRef.current?.setMuted(muted);
+  }, [muted]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) {
+        musicRef.current?.pause();
+      } else if (gameRef.current.status === 'playing') {
+        musicRef.current?.start();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      musicRef.current?.dispose();
+      musicRef.current = null;
+    };
+  }, []);
+
+  const ensureMusicPlaying = useCallback(() => {
+    if (!musicRef.current) musicRef.current = new NintendoMusicPlayer();
+    musicRef.current.setMuted(mutedRef.current);
+    musicRef.current.start();
+  }, []);
+
+  const toggleTeamMember = useCallback((charId: CharacterId) => {
+    setSelectedTeam((prev) => {
+      let next: CharacterId[];
+      if (prev.includes(charId)) {
+        next = prev.filter((id) => id !== charId);
+      } else if (prev.length < 3) {
+        next = [...prev, charId];
+      } else {
+        // Effortless 1-tap swap when 3 are already chosen: keep first 2, swap the 3rd
+        next = [...prev.slice(0, 2), charId];
+      }
+      if (next.length === 3) {
+        writeSavedTeam(next);
+        if (gameRef.current.status === 'idle') {
+          const preview = createInitialState('shift', 'morning', 'idle', next);
+          gameRef.current = preview;
+          setHud(snapshotHud(preview));
+        }
+      }
+      return next;
+    });
+  }, []);
+
   const startGame = useCallback(() => {
+    if (selectedTeamRef.current.length !== 3) return;
     setSaveState({ kind: 'idle' });
     interactionRef.current = { drag: null, ripple: null };
     dragOriginRef.current = null;
-    const fresh = createInitialState('shift', 'morning', 'playing');
+    const fresh = createInitialState('shift', 'morning', 'playing', selectedTeamRef.current);
     gameRef.current = fresh;
     setHud(snapshotHud(fresh));
+    ensureMusicPlaying();
+  }, [ensureMusicPlaying]);
+
+  const openTeamPicker = useCallback(() => {
+    musicRef.current?.stop();
+    interactionRef.current = { drag: null, ripple: null };
+    dragOriginRef.current = null;
+    const idleState = createInitialState('shift', 'morning', 'idle', selectedTeamRef.current);
+    gameRef.current = idleState;
+    setHud(snapshotHud(idleState));
   }, []);
 
   const togglePause = useCallback(() => {
@@ -564,12 +666,14 @@ export default function Minigame({
       s.status = 'paused';
       interactionRef.current.drag = null;
       dragOriginRef.current = null;
+      musicRef.current?.pause();
       setHud(snapshotHud(s));
     } else if (s.status === 'paused') {
       s.status = 'playing';
+      ensureMusicPlaying();
       setHud(snapshotHud(s));
     }
-  }, []);
+  }, [ensureMusicPlaying]);
 
   const selectCashier = useCallback((id: number) => {
     gameRef.current.selectedCashier = id;
@@ -914,38 +1018,97 @@ export default function Minigame({
             <div className={`mg-banner ${hud.banner.tone}`}>{hud.banner.text}</div>
           )}
 
-          {/* Start Screen Overlay — one single shift, instant play! */}
+          {/* Start Screen Overlay — pick 3 characters from the 6-person roster */}
           {hud.status === 'idle' && (
             <div className="mg-overlay">
-              <div className="mg-overlay-card">
+              <div className="mg-overlay-card mg-roster-card">
                 <div className="mg-title-row">
                   <div className="mg-title-icon">
-                    <Gamepad2 size={24} />
+                    <Gamepad2 size={22} />
                   </div>
-                  <div>
+                  <div className="mg-title-meta">
                     <h2>Hora Pico en Mostrador</h2>
-                    <p>Turno de 2 min 30 s · ¡Saca nota S y lidera la sucursal!</p>
+                    <p>Elige 3 personajes para tu turno · Toca o arrastra para moverlos</p>
                   </div>
+                  <span
+                    className={`mg-team-count ${selectedTeam.length === 3 ? 'ready' : 'pending'}`}
+                  >
+                    <Users size={13} /> {selectedTeam.length}/3
+                  </span>
                 </div>
 
-                <div className="mg-howto">
-                  <div>
-                    <strong>1. Toca o arrastra</strong>
-                    <span>A Sofía 🏪, Mateo 📦 o Valeria 🧹</span>
-                  </div>
-                  <div>
-                    <strong>2. Suéltalos en la tienda</strong>
-                    <span>Cajas, anaqueles, manchas o proveedores</span>
-                  </div>
-                  <div>
-                    <strong>3. Racha y Café Express</strong>
-                    <span>Racha x4/x5 o 2 proveedores activan turbo ☕</span>
-                  </div>
+                <div className="mg-roster-grid" role="group" aria-label="Selección de 3 personajes">
+                  {CHARACTER_ROSTER.map((char) => {
+                    const isPicked = selectedTeam.includes(char.id);
+                    const renderDots = (val: number, color: string) => (
+                      <span className="mg-skill-bars" aria-label={`${val} de 5`}>
+                        {[1, 2, 3, 4, 5].map((n) => (
+                          <i
+                            key={n}
+                            className={n <= val ? 'on' : ''}
+                            style={n <= val ? { background: color } : undefined}
+                          />
+                        ))}
+                      </span>
+                    );
+                    return (
+                      <button
+                        key={char.id}
+                        type="button"
+                        className={`mg-char-card ${isPicked ? 'picked' : ''} ${char.star ? 'star' : ''}`}
+                        style={isPicked ? { borderColor: char.color } : undefined}
+                        aria-pressed={isPicked}
+                        onClick={() => toggleTeamMember(char.id)}
+                      >
+                        <div className="mg-char-top">
+                          <span className="mg-char-avatar" style={{ background: char.color }}>
+                            {char.shortName.slice(0, 1)}
+                          </span>
+                          <div className="mg-char-name">
+                            <strong>
+                              {char.name}
+                              {char.star && (
+                                <span className="mg-star-tag" title="Mejor en habilidades">
+                                  <Star size={10} fill="currentColor" /> Top
+                                </span>
+                              )}
+                            </strong>
+                          </div>
+                          {isPicked && (
+                            <span className="mg-char-check" style={{ background: char.color }}>
+                              <Check size={11} strokeWidth={3} />
+                            </span>
+                          )}
+                        </div>
+                        <div className="mg-char-skills">
+                          <div>
+                            <span>📦 Rell.</span>
+                            {renderDots(char.skills.restock, '#d97706')}
+                          </div>
+                          <div>
+                            <span>🧹 Limp.</span>
+                            {renderDots(char.skills.clean, '#0284c7')}
+                          </div>
+                          <div>
+                            <span>🏪 Aten.</span>
+                            {renderDots(char.skills.checkout, '#059669')}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
 
-                <button type="button" className="primary mg-start-btn" onClick={startGame}>
+                <button
+                  type="button"
+                  className="primary mg-start-btn"
+                  disabled={selectedTeam.length !== 3}
+                  onClick={startGame}
+                >
                   <Play size={18} />
-                  ¡Abrir la tienda!
+                  {selectedTeam.length === 3
+                    ? '¡Abrir la tienda!'
+                    : `Elige ${3 - selectedTeam.length} personaje${3 - selectedTeam.length === 1 ? '' : 's'} más`}
                 </button>
               </div>
             </div>
@@ -965,6 +1128,10 @@ export default function Minigame({
                   <button type="button" className="secondary" onClick={startGame}>
                     <RotateCcw size={16} />
                     Reiniciar
+                  </button>
+                  <button type="button" className="secondary" onClick={openTeamPicker}>
+                    <Users size={16} />
+                    Equipo
                   </button>
                 </div>
               </div>
@@ -1055,6 +1222,10 @@ export default function Minigame({
                   <button type="button" className="primary mg-replay-btn" onClick={startGame}>
                     <RotateCcw size={16} />
                     ¡Jugar otra vez!
+                  </button>
+                  <button type="button" className="secondary" onClick={openTeamPicker}>
+                    <Users size={16} />
+                    Cambiar equipo
                   </button>
                 </div>
               </div>
