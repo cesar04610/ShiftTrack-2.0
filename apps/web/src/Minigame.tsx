@@ -5,7 +5,6 @@ import {
   Crown,
   Flame,
   Gamepad2,
-  Heart,
   Package,
   Pause,
   Play,
@@ -34,7 +33,6 @@ import {
   type CashierTaskKind,
   type GameMode,
   type GameState,
-  type ShiftPeriod,
   type SoundCue,
 } from './minigame-engine';
 import { drawStore, type CanvasInteraction } from './minigame-renderer';
@@ -95,8 +93,6 @@ type QueuedScore = {
 
 type HudSnapshot = {
   status: GameState['status'];
-  mode: GameMode;
-  shiftPeriod: ShiftPeriod;
   score: number;
   salesCents: number;
   customersServed: number;
@@ -106,15 +102,12 @@ type HudSnapshot = {
   combo: number;
   maxCombo: number;
   streak: number;
-  lives: number;
-  maxLives: number;
   stock: number;
   cleanliness: number;
   messCount: number;
   timeLeft: number;
   elapsed: number;
   shiftClock: string;
-  wave: number;
   rushActive: boolean;
   rushSecondsLeft: number;
   supplierActive: boolean;
@@ -204,8 +197,6 @@ function formatRelativeDate(iso: string): string {
 function snapshotHud(s: GameState): HudSnapshot {
   return {
     status: s.status,
-    mode: s.mode,
-    shiftPeriod: s.shiftPeriod,
     score: s.score,
     salesCents: s.salesCents,
     customersServed: s.customersServed,
@@ -215,15 +206,12 @@ function snapshotHud(s: GameState): HudSnapshot {
     combo: s.combo,
     maxCombo: s.maxCombo,
     streak: s.streak,
-    lives: s.lives,
-    maxLives: s.maxLives,
     stock: Math.round(s.stock),
     cleanliness: Math.round(s.cleanliness),
     messCount: s.messes.length,
     timeLeft: s.timeLeft,
     elapsed: s.elapsed,
     shiftClock: formatShiftClock(s),
-    wave: s.wave,
     rushActive: s.rushTimeLeft > 0,
     rushSecondsLeft: Math.ceil(s.rushTimeLeft),
     supplierActive: s.supplier.active,
@@ -340,9 +328,6 @@ export default function Minigame({
 }) {
   const branchNameRef = useRef(branchName);
   branchNameRef.current = branchName;
-  const [selectedMode, setSelectedMode] = useState<GameMode>('shift');
-  const [shiftPeriod, setShiftPeriod] = useState<ShiftPeriod>('morning');
-  const [boardMode, setBoardMode] = useState<GameMode>('shift');
   const [muted, setMuted] = useState(false);
 
   const gameRef = useRef<GameState>(createInitialState('shift', 'morning', 'idle'));
@@ -374,28 +359,25 @@ export default function Minigame({
   >({ kind: 'idle' });
   const submittedMatchRef = useRef<string>('');
 
-  const loadBoard = useCallback(
-    async (mode: GameMode) => {
-      if (!branchId) return;
-      const cached = readCachedBoard(branchId, mode);
-      if (cached) setBoard(cached);
-      if (!online || !hasOnlineSession()) return;
-      setBoardLoading(true);
-      setBoardError('');
-      try {
-        const res = (await request(
-          `/minigame/leaderboard?branch_id=${encodeURIComponent(branchId)}&mode=${mode}`,
-        )) as BoardResponse;
-        setBoard(res);
-        writeCachedBoard(branchId, mode, res);
-      } catch (err) {
-        setBoardError((err as Error).message || 'No se pudo cargar la tabla de puntuaciones.');
-      } finally {
-        setBoardLoading(false);
-      }
-    },
-    [branchId, online],
-  );
+  const loadBoard = useCallback(async () => {
+    if (!branchId) return;
+    const cached = readCachedBoard(branchId, 'shift');
+    if (cached) setBoard(cached);
+    if (!online || !hasOnlineSession()) return;
+    setBoardLoading(true);
+    setBoardError('');
+    try {
+      const res = (await request(
+        `/minigame/leaderboard?branch_id=${encodeURIComponent(branchId)}&mode=shift`,
+      )) as BoardResponse;
+      setBoard(res);
+      writeCachedBoard(branchId, 'shift', res);
+    } catch (err) {
+      setBoardError((err as Error).message || 'No se pudo cargar la tabla de puntuaciones.');
+    } finally {
+      setBoardLoading(false);
+    }
+  }, [branchId, online]);
 
   // Flush any offline-queued scores when back online
   useEffect(() => {
@@ -416,16 +398,16 @@ export default function Minigame({
         }
       }
       writeQueuedScores(remaining);
-      if (!cancelled) loadBoard(boardMode);
+      if (!cancelled) loadBoard();
     })();
     return () => {
       cancelled = true;
     };
-  }, [branchId, online, boardMode, loadBoard]);
+  }, [branchId, online, loadBoard]);
 
   useEffect(() => {
-    loadBoard(boardMode);
-  }, [boardMode, loadBoard]);
+    loadBoard();
+  }, [loadBoard]);
 
   const submitScore = useCallback(
     async (finished: GameState) => {
@@ -436,7 +418,7 @@ export default function Minigame({
       const payload: QueuedScore = {
         branch_id: branchId,
         id: finished.matchId,
-        mode: finished.mode,
+        mode: 'shift',
         score: finished.score,
         customers_served: finished.customersServed,
         sales_cents: finished.salesCents,
@@ -445,8 +427,6 @@ export default function Minigame({
         max_combo: finished.maxCombo,
         suppliers_received: finished.suppliersReceived,
       };
-
-      setBoardMode(finished.mode);
 
       if (!online || !hasOnlineSession()) {
         const current = readQueuedScores();
@@ -461,7 +441,7 @@ export default function Minigame({
       try {
         const res = await request('/minigame/scores', payload);
         setBoard(res);
-        writeCachedBoard(branchId, finished.mode, res);
+        writeCachedBoard(branchId, 'shift', res);
         setSaveState({
           kind: 'saved',
           personalBest: !!res.is_personal_best,
@@ -553,20 +533,14 @@ export default function Minigame({
     return () => cancelAnimationFrame(rafId);
   }, [submitScore]);
 
-  const startGame = useCallback(
-    (mode: GameMode = selectedMode, period: ShiftPeriod = shiftPeriod) => {
-      setSelectedMode(mode);
-      setShiftPeriod(period);
-      setBoardMode(mode);
-      setSaveState({ kind: 'idle' });
-      interactionRef.current = { drag: null, ripple: null };
-      dragOriginRef.current = null;
-      const fresh = createInitialState(mode, period, 'playing');
-      gameRef.current = fresh;
-      setHud(snapshotHud(fresh));
-    },
-    [selectedMode, shiftPeriod],
-  );
+  const startGame = useCallback(() => {
+    setSaveState({ kind: 'idle' });
+    interactionRef.current = { drag: null, ripple: null };
+    dragOriginRef.current = null;
+    const fresh = createInitialState('shift', 'morning', 'playing');
+    gameRef.current = fresh;
+    setHud(snapshotHud(fresh));
+  }, []);
 
   const togglePause = useCallback(() => {
     const s = gameRef.current;
@@ -730,32 +704,13 @@ export default function Minigame({
           className={`mg-hud ${hud.rushActive ? 'rush-active' : ''} ${hud.supplierActive ? 'supplier-active' : ''}`}
         >
           <div className="mg-hud-group">
-            {hud.mode === 'shift' ? (
-              <div className={`mg-pill ${hud.rushActive ? 'rush' : ''}`}>
-                <Clock size={14} />
-                <span>
-                  <span className="mg-hide-sm">{hud.shiftClock} · </span>
-                  <strong>{formatTimer(hud.timeLeft)}</strong>
-                </span>
-              </div>
-            ) : (
-              <div className={`mg-pill ${hud.rushActive ? 'rush' : ''}`}>
-                <Flame size={14} />
-                <span>
-                  <strong>O{hud.wave}</strong>
-                </span>
-                <span className="mg-hearts" aria-label={`${hud.lives} vidas restantes`}>
-                  {Array.from({ length: hud.maxLives }, (_, i) => (
-                    <Heart
-                      key={i}
-                      size={13}
-                      fill={i < hud.lives ? '#ef4444' : 'none'}
-                      color={i < hud.lives ? '#ef4444' : '#cbd5e1'}
-                    />
-                  ))}
-                </span>
-              </div>
-            )}
+            <div className={`mg-pill ${hud.rushActive ? 'rush' : ''}`}>
+              <Clock size={14} />
+              <span>
+                <span className="mg-hide-sm">{hud.shiftClock} · </span>
+                <strong>{formatTimer(hud.timeLeft)}</strong>
+              </span>
+            </div>
 
             <div
               className={`mg-pill score ${hud.combo >= 3 ? 'hot' : ''}`}
@@ -826,7 +781,7 @@ export default function Minigame({
                   className="secondary mg-icon-btn"
                   title="Reiniciar partida"
                   aria-label="Reiniciar partida"
-                  onClick={() => startGame(hud.mode, hud.shiftPeriod)}
+                  onClick={startGame}
                 >
                   <RotateCcw size={15} />
                 </button>
@@ -872,7 +827,7 @@ export default function Minigame({
             <div className={`mg-banner ${hud.banner.tone}`}>{hud.banner.text}</div>
           )}
 
-          {/* Start Screen Overlay — simple, juicy, 3-second understanding */}
+          {/* Start Screen Overlay — one single shift, instant play! */}
           {hud.status === 'idle' && (
             <div className="mg-overlay">
               <div className="mg-overlay-card">
@@ -882,7 +837,7 @@ export default function Minigame({
                   </div>
                   <div>
                     <h2>Hora Pico en Mostrador</h2>
-                    <p>¡Atiende a todos antes de que se vacíe o ensucie la tienda!</p>
+                    <p>Turno de 2 min 30 s · ¡Saca nota S y lidera la sucursal!</p>
                   </div>
                 </div>
 
@@ -901,62 +856,7 @@ export default function Minigame({
                   </div>
                 </div>
 
-                <div className="mg-mode-grid">
-                  <button
-                    type="button"
-                    className={`mg-mode-card ${selectedMode === 'shift' ? 'active' : ''}`}
-                    onClick={() => {
-                      setSelectedMode('shift');
-                      setBoardMode('shift');
-                    }}
-                  >
-                    <div className="mg-mode-head">
-                      <Clock size={17} />
-                      <strong>Turno Completo</strong>
-                    </div>
-                    <small>2 min 30 s · Saca nota S en tu corte.</small>
-                  </button>
-                  <button
-                    type="button"
-                    className={`mg-mode-card ${selectedMode === 'endless' ? 'active' : ''}`}
-                    onClick={() => {
-                      setSelectedMode('endless');
-                      setBoardMode('endless');
-                    }}
-                  >
-                    <div className="mg-mode-head">
-                      <Flame size={17} />
-                      <strong>Hora Pico Infinita</strong>
-                    </div>
-                    <small>5 vidas · Oleadas sin fin por el #1.</small>
-                  </button>
-                </div>
-
-                {selectedMode === 'shift' && (
-                  <div className="mg-shift-toggle">
-                    <span>Turno:</span>
-                    <button
-                      type="button"
-                      className={shiftPeriod === 'morning' ? 'selected' : 'secondary'}
-                      onClick={() => setShiftPeriod('morning')}
-                    >
-                      ☀️ Mañana
-                    </button>
-                    <button
-                      type="button"
-                      className={shiftPeriod === 'afternoon' ? 'selected' : 'secondary'}
-                      onClick={() => setShiftPeriod('afternoon')}
-                    >
-                      🌙 Tarde
-                    </button>
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  className="primary mg-start-btn"
-                  onClick={() => startGame(selectedMode, shiftPeriod)}
-                >
+                <button type="button" className="primary mg-start-btn" onClick={startGame}>
                   <Play size={18} />
                   ¡Abrir la tienda!
                 </button>
@@ -975,11 +875,7 @@ export default function Minigame({
                     <Play size={16} />
                     Continuar
                   </button>
-                  <button
-                    type="button"
-                    className="secondary"
-                    onClick={() => startGame(hud.mode, hud.shiftPeriod)}
-                  >
+                  <button type="button" className="secondary" onClick={startGame}>
                     <RotateCcw size={16} />
                     Reiniciar
                   </button>
@@ -995,11 +891,7 @@ export default function Minigame({
                 <div className="mg-finish-head">
                   <div className={`mg-grade grade-${hud.grade.toLowerCase()}`}>{hud.grade}</div>
                   <div>
-                    <p className="mg-finish-kicker">
-                      {hud.mode === 'shift'
-                        ? 'Corte del turno'
-                        : `Fin de Hora Pico · Oleada ${hud.wave}`}
-                    </p>
+                    <p className="mg-finish-kicker">Corte del turno</p>
                     <h3>{hud.score.toLocaleString('es-MX')} puntos</h3>
                     <div className="mg-badges-row">
                       {saveState.kind === 'saved' && saveState.branchRecord && (
@@ -1073,26 +965,9 @@ export default function Minigame({
                 </div>
 
                 <div className="mg-overlay-actions">
-                  <button
-                    type="button"
-                    className="primary mg-replay-btn"
-                    onClick={() => startGame(hud.mode, hud.shiftPeriod)}
-                  >
+                  <button type="button" className="primary mg-replay-btn" onClick={startGame}>
                     <RotateCcw size={16} />
                     ¡Jugar otra vez!
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary"
-                    onClick={() => {
-                      const nextMode: GameMode = hud.mode === 'shift' ? 'endless' : 'shift';
-                      setSelectedMode(nextMode);
-                      setBoardMode(nextMode);
-                      gameRef.current = createInitialState(nextMode, shiftPeriod, 'idle');
-                      setHud(snapshotHud(gameRef.current));
-                    }}
-                  >
-                    Probar {hud.mode === 'shift' ? 'Infinito' : 'Turno'}
                   </button>
                 </div>
               </div>
@@ -1116,30 +991,9 @@ export default function Minigame({
             title="Actualizar tabla"
             aria-label="Actualizar tabla"
             disabled={boardLoading || !online}
-            onClick={() => loadBoard(boardMode)}
+            onClick={loadBoard}
           >
             <RefreshCw size={15} className={boardLoading ? 'spin' : ''} />
-          </button>
-        </div>
-
-        <div className="mg-lb-tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={boardMode === 'shift'}
-            className={boardMode === 'shift' ? 'active' : ''}
-            onClick={() => setBoardMode('shift')}
-          >
-            <Clock size={14} /> Turno Completo
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={boardMode === 'endless'}
-            className={boardMode === 'endless' ? 'active' : ''}
-            onClick={() => setBoardMode('endless')}
-          >
-            <Flame size={14} /> Infinito
           </button>
         </div>
 
@@ -1166,7 +1020,7 @@ export default function Minigame({
         {/* Personal best highlight */}
         <div className="mg-personal-box">
           <div>
-            <small>Tu mejor puntaje ({boardMode === 'shift' ? 'Turno' : 'Infinito'})</small>
+            <small>Tu mejor puntaje</small>
             <strong>
               {board?.personal
                 ? `${board.personal.score.toLocaleString('es-MX')} pts`
@@ -1218,7 +1072,7 @@ export default function Minigame({
           ) : (
             <div className="mg-lb-empty">
               <Crown size={24} />
-              <p>Todavía no hay puntajes en este modo. ¡Juega la primera partida y toma el #1!</p>
+              <p>Todavía no hay puntajes. ¡Juega la primera partida y toma el #1!</p>
             </div>
           )}
         </div>
