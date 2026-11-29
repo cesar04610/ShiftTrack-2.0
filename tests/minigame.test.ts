@@ -3,6 +3,7 @@ import { strict as a } from 'node:assert';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import {
+  CHARACTER_ROSTER,
   SHIFT_DURATION_SEC,
   SUPPLIER_SPOT,
   REGISTER_XS,
@@ -14,6 +15,7 @@ import {
   assignCashierTask,
   createInitialState,
   handleCanvasClick,
+  skillMultiplier,
   stepGame,
 } from '../apps/web/src/minigame-engine.js';
 
@@ -157,8 +159,8 @@ test('motor del minijuego: 3 cajeros atienden, rellenan, limpian y reciben prove
   a.equal(state.cashiers[1].task, 'restock');
   a.equal(state.cashiers[2].task, 'clean');
 
-  // Step 12 seconds so customers arrive, browse, queue, get served, shelves refill, mess gets cleaned
-  for (let i = 0; i < 240; i++) stepGame(state, 0.05, rng);
+  // Step 17 seconds so customers arrive, browse, queue, get served, shelves refill, mess gets cleaned
+  for (let i = 0; i < 340; i++) stepGame(state, 0.05, rng);
 
   a.ok(state.stock > 70, `Esperaba surtido recuperado, obtuvo ${state.stock}`);
   a.ok(state.messesCleaned >= 1, 'Valeria debe limpiar al menos una mancha');
@@ -196,7 +198,7 @@ test('motor del minijuego: modo Turno termina al cumplir tiempo y modo Infinito 
   // Shift mode ends at SHIFT_DURATION_SEC
   const shift = createInitialState('shift', 'afternoon', 'playing');
   shift.elapsed = SHIFT_DURATION_SEC - 0.1;
-  shift.score = 21500;
+  shift.score = 16500;
   shift.customersServed = 42;
   shift.customersLost = 2;
   shift.stockIntegral = 75 * shift.elapsed;
@@ -527,7 +529,9 @@ test('motor del minijuego: reacciones de clientes (sin producto, resbalón, asco
   // 4. Long wait at unattended register -> leaves angry ('wait', '¡Mucho tiempo!')
   const sWait = createInitialState('shift', 'morning', 'playing');
   sWait.spawnTimer = 999;
-  assignCashierTask(sWait, 0, 'restock');
+  sWait.shelfStocks[0] = 3;
+  sWait.stock = 88;
+  assignCashierTask(sWait, 0, 'restock', 0);
   sWait.customers.push({
     id: 704,
     kind: 'normal',
@@ -583,8 +587,12 @@ test('motor del minijuego: reacciones de clientes (sin producto, resbalón, asco
   // Verify cashier moves +35% faster while Café Express is active
   const baseState = createInitialState('shift', 'morning', 'playing');
   baseState.spawnTimer = 999;
+  baseState.shelfStocks[3] = 3;
+  baseState.stock = 88;
   const boostedState = createInitialState('shift', 'morning', 'playing');
   boostedState.spawnTimer = 999;
+  boostedState.shelfStocks[3] = 3;
+  boostedState.stock = 88;
   boostedState.boostTimeLeft = 10;
   assignCashierTask(baseState, 0, 'restock', 3);
   assignCashierTask(boostedState, 0, 'restock', 3);
@@ -602,6 +610,65 @@ test('motor del minijuego: reacciones de clientes (sin producto, resbalón, asco
     boostDist > baseDist * 1.25,
     `Con Café Express el cajero debe avanzar más rápido (${boostDist.toFixed(1)} vs ${baseDist.toFixed(1)})`,
   );
+});
+
+test('motor del minijuego: 6 personajes elegibles con habilidades distintas y Sofía como la mejor', () => {
+  a.deepEqual(
+    CHARACTER_ROSTER.map((c) => c.name),
+    ['Sofía', 'María', 'Mateo', 'Pedro', 'Juan', 'Tomás'],
+  );
+
+  // Sofía debe tener la suma más alta de habilidades
+  const totals = CHARACTER_ROSTER.map((c) => ({
+    id: c.id,
+    total: c.skills.restock + c.skills.clean + c.skills.checkout,
+  }));
+  const sofiaTotal = totals.find((t) => t.id === 'sofia')!.total;
+  for (const t of totals) {
+    if (t.id !== 'sofia') {
+      a.ok(sofiaTotal > t.total, `Sofía (${sofiaTotal}) debe superar a ${t.id} (${t.total})`);
+    }
+  }
+
+  // Seleccionar un equipo personalizado de 3 personajes (María, Juan, Tomás)
+  const custom = createInitialState('shift', 'morning', 'playing', ['maria', 'juan', 'tomas']);
+  a.deepEqual(
+    custom.cashiers.map((c) => c.name),
+    ['María', 'Juan', 'Tomás'],
+  );
+
+  // Mateo (limpieza 5/5) limpia más rápido que Pedro (limpieza 1/5)
+  const rng = () => 0.5;
+  const cleanTest = createInitialState('shift', 'morning', 'playing', ['sofia', 'pedro', 'mateo']);
+  cleanTest.spawnTimer = 999;
+  cleanTest.messes.push(
+    { id: 901, x: 240, y: 240, kind: 'wrapper', color: '#f59e0b', progress: 0, size: 12 },
+    { id: 902, x: 460, y: 240, kind: 'wrapper', color: '#f59e0b', progress: 0, size: 12 },
+  );
+  // Place Pedro directly on mess 901 and Mateo directly on mess 902
+  cleanTest.cashiers[1].x = 240;
+  cleanTest.cashiers[1].y = 240;
+  cleanTest.cashiers[1].task = 'clean';
+  cleanTest.cashiers[1].targetMessId = 901;
+  cleanTest.cashiers[1].targetX = 240;
+  cleanTest.cashiers[1].targetY = 240;
+  cleanTest.cashiers[2].x = 460;
+  cleanTest.cashiers[2].y = 240;
+  cleanTest.cashiers[2].task = 'clean';
+  cleanTest.cashiers[2].targetMessId = 902;
+  cleanTest.cashiers[2].targetX = 460;
+  cleanTest.cashiers[2].targetY = 240;
+
+  for (let i = 0; i < 12; i++) stepGame(cleanTest, 0.05, rng);
+  const mPedro = cleanTest.messes.find((m) => m.id === 901);
+  const mMateo = cleanTest.messes.find((m) => m.id === 902);
+  const progPedro = mPedro ? mPedro.progress : 1;
+  const progMateo = mMateo ? mMateo.progress : 1;
+  a.ok(
+    progMateo > progPedro + 0.2,
+    `Mateo (${progMateo.toFixed(2)}) debe limpiar mucho más rápido que Pedro (${progPedro.toFixed(2)})`,
+  );
+  a.ok(skillMultiplier(5) > skillMultiplier(3) && skillMultiplier(3) > skillMultiplier(1));
 });
 
 test('API del minijuego: todos los roles guardan puntajes, ven el ranking e idempotencia', async () => {

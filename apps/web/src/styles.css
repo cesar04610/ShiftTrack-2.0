@@ -4754,6 +4754,148 @@ main > * {
   border-color: #f59e0b;
   color: #9a3412;
 }
+.mg-roster-card {
+  width: min(620px, 100%);
+  padding: 15px 17px;
+  gap: 10px;
+}
+.mg-title-meta {
+  flex: 1;
+  min-width: 0;
+}
+.mg-team-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.mg-team-count.ready {
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+  border: 1px solid var(--accent-line);
+}
+.mg-team-count.pending {
+  background: #fff7ed;
+  color: #c2410c;
+  border: 1px solid #fdba74;
+}
+.mg-roster-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.mg-char-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+  padding: 8px 9px;
+  border-radius: 13px;
+  border: 2px solid var(--line);
+  background: var(--bg);
+  color: #0f172a;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    transform 0.1s ease,
+    border-color 0.14s ease,
+    background 0.14s ease,
+    box-shadow 0.14s ease;
+}
+.mg-char-card:hover {
+  background: #ffffff;
+  border-color: #cbd5e1;
+}
+.mg-char-card:active {
+  transform: scale(0.97);
+}
+.mg-char-card.picked {
+  background: #ffffff;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.09);
+}
+.mg-char-card.star:not(.picked) {
+  background: linear-gradient(180deg, #fffbeb, #ffffff);
+  border-color: #fde68a;
+}
+.mg-char-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mg-char-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.mg-char-name {
+  flex: 1;
+  min-width: 0;
+}
+.mg-char-name strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  color: #0f172a;
+}
+.mg-star-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #b45309;
+}
+.mg-char-check {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.mg-char-skills {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.mg-char-skills > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #475569;
+}
+.mg-skill-bars {
+  display: inline-flex;
+  gap: 2.5px;
+}
+.mg-skill-bars i {
+  display: block;
+  width: 11px;
+  height: 5px;
+  border-radius: 2px;
+  background: #e2e8f0;
+}
 .mg-howto {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -4997,6 +5139,13 @@ main > * {
   .mg-howto {
     grid-template-columns: 1fr;
     gap: 6px;
+  }
+  .mg-roster-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+  .mg-char-card {
+    padding: 8px;
   }
   .mg-mode-grid {
     grid-template-columns: 1fr 1fr;

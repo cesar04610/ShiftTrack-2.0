@@ -1439,7 +1439,7 @@ function drawCashier(ctx: CanvasRenderingContext2D, c: Cashier, state: GameState
   const walkCycle = c.moving ? Math.sin(c.workAnim * 1.3) : 0;
   const bob = c.moving ? Math.abs(walkCycle) * -3 : Math.sin(c.workAnim * 0.5) * 0.8;
   const blinking = (state.elapsed + c.id * 1.4) % 4.6 < 0.13;
-  const skin = c.id === 1 ? '#f6cfa6' : c.id === 2 ? '#e8b48a' : '#fde6c4';
+  const skin = c.skin || '#f6cfa6';
 
   ctx.save();
   ctx.translate(c.x, c.y);
@@ -1577,9 +1577,9 @@ function drawCashier(ctx: CanvasRenderingContext2D, c: Cashier, state: GameState
   ctx.lineWidth = 1;
   ctx.stroke();
 
-  // Distinct charming hairstyles & uniform caps
-  if (c.id === 0) {
-    // Sofía: dark hair + side ponytail + teal store visor cap
+  // Distinct charming hairstyles & uniform accessories for all 6 characters!
+  if (c.characterId === 'sofia') {
+    // Sofía: dark hair + side ponytail + signature teal visor cap with star pin
     ctx.fillStyle = '#1e293b';
     ctx.beginPath();
     ctx.arc(10, headY - 2, 4.5, 0, Math.PI * 2);
@@ -1590,8 +1590,25 @@ function drawCashier(ctx: CanvasRenderingContext2D, c: Cashier, state: GameState
     roundRect(ctx, -10.5, headY - 10.5, 21, 5, 2.5);
     ctx.fillStyle = c.color;
     ctx.fill();
-  } else if (c.id === 1) {
-    // Mateo: warm brown tousled hair + energetic headband
+    // Tiny golden star pin on visor
+    ctx.fillStyle = '#facc15';
+    ctx.beginPath();
+    ctx.arc(6.5, headY - 8, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (c.characterId === 'maria') {
+    // María: dark chestnut hair + high bun + pink bow clip
+    ctx.fillStyle = '#3b1d0a';
+    ctx.beginPath();
+    ctx.arc(0, headY - 13, 5.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(0, headY - 2.5, 11, Math.PI * 0.92, Math.PI * 2.08);
+    ctx.fill();
+    roundRect(ctx, -5, headY - 10.8, 10, 3.2, 1.6);
+    ctx.fillStyle = '#f472b6';
+    ctx.fill();
+  } else if (c.characterId === 'mateo') {
+    // Mateo: warm brown tousled hair + energetic amber headband
     ctx.fillStyle = '#451a03';
     ctx.beginPath();
     ctx.arc(0, headY - 3, 11.2, Math.PI * 0.92, Math.PI * 2.08);
@@ -1602,17 +1619,51 @@ function drawCashier(ctx: CanvasRenderingContext2D, c: Cashier, state: GameState
     ctx.fill();
     ctx.fillStyle = c.color;
     ctx.fillRect(-10, headY - 7.5, 20, 3);
-  } else {
-    // Valeria: sleek dark hair + top bun with blue hair clip
+  } else if (c.characterId === 'pedro') {
+    // Pedro: sporty backwards royal-blue cap + short neat hair
+    ctx.fillStyle = '#1e293b';
+    ctx.beginPath();
+    ctx.arc(0, headY - 2.5, 10.8, Math.PI * 0.95, Math.PI * 2.05);
+    ctx.fill();
+    ctx.fillStyle = c.color;
+    ctx.beginPath();
+    ctx.arc(0, headY - 4.5, 10.6, Math.PI, Math.PI * 2);
+    ctx.fill();
+    // Cap brim sticking playfully to the right
+    roundRect(ctx, 5, headY - 7.5, 9, 3.5, 1.7);
+    ctx.fillStyle = '#1d4ed8';
+    ctx.fill();
+  } else if (c.characterId === 'juan') {
+    // Juan: curly dark hair + stylish glasses
     ctx.fillStyle = '#0f172a';
     ctx.beginPath();
-    ctx.arc(0, headY - 13, 5, 0, Math.PI * 2);
+    ctx.arc(-6, headY - 9, 4.5, 0, Math.PI * 2);
+    ctx.arc(0, headY - 11, 5, 0, Math.PI * 2);
+    ctx.arc(6, headY - 9, 4.5, 0, Math.PI * 2);
     ctx.fill();
     ctx.beginPath();
-    ctx.arc(0, headY - 2.5, 11, Math.PI * 0.95, Math.PI * 2.05);
+    ctx.arc(0, headY - 3, 10.5, Math.PI, Math.PI * 2);
     ctx.fill();
-    roundRect(ctx, 3, headY - 10.5, 5.5, 2.5, 1.2);
-    ctx.fillStyle = '#60a5fa';
+    // Stylish glasses
+    ctx.strokeStyle = '#312e81';
+    ctx.lineWidth = 1.3;
+    ctx.strokeRect(-6.5, headY - 1.5, 5, 4.2);
+    ctx.strokeRect(1.5, headY - 1.5, 5, 4.2);
+    ctx.beginPath();
+    ctx.moveTo(-1.5, headY + 0.5);
+    ctx.lineTo(1.5, headY + 0.5);
+    ctx.stroke();
+  } else {
+    // Tomás: light golden-brown swept hair + emerald bandana
+    ctx.fillStyle = '#92400e';
+    ctx.beginPath();
+    ctx.arc(0, headY - 3, 11.1, Math.PI * 0.92, Math.PI * 2.08);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(2, headY - 11.5, 7, 3.5, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+    roundRect(ctx, -10.5, headY - 7.5, 21, 3.2, 1.6);
+    ctx.fillStyle = '#10b981';
     ctx.fill();
   }
 
