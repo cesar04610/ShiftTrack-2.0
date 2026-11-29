@@ -1444,6 +1444,20 @@ function drawCashier(ctx: CanvasRenderingContext2D, c: Cashier, state: GameState
   ctx.save();
   ctx.translate(c.x, c.y);
 
+  // Café Express turbo aura under cashier's feet!
+  if (state.boostTimeLeft > 0) {
+    ctx.beginPath();
+    ctx.ellipse(0, 12, 26 + pulse * 3, 12 + pulse * 1.4, 0, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(245, 158, 11, ${0.18 + pulse * 0.14})`;
+    ctx.fill();
+    ctx.strokeStyle = `rgba(245, 158, 11, ${0.65 + pulse * 0.3})`;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.font = '700 10.5px "DM Sans", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('☕', 17, -20 - pulse * 2.5);
+  }
+
   // Selection ring on floor
   if (selected) {
     ctx.beginPath();
@@ -1934,10 +1948,14 @@ export function drawStore(
     }
   }
 
-  // 9. Rush hour warm glow border
+  // 9. Rush hour or Café Express glow border
   if (state.rushTimeLeft > 0) {
     ctx.strokeStyle = `rgba(249, 115, 22, ${0.4 + pulse * 0.45})`;
     ctx.lineWidth = 9;
     ctx.strokeRect(4.5, 4.5, WORLD_W - 9, WORLD_H - 9);
+  } else if (state.boostTimeLeft > 0) {
+    ctx.strokeStyle = `rgba(245, 158, 11, ${0.32 + pulse * 0.35})`;
+    ctx.lineWidth = 8;
+    ctx.strokeRect(4, 4, WORLD_W - 8, WORLD_H - 8);
   }
 }

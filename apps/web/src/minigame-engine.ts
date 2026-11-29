@@ -13,6 +13,7 @@ export type SoundCue =
   | 'supplier_arrive'
   | 'supplier_done'
   | 'rush'
+  | 'boost'
   | 'slip'
   | 'angry'
   | 'finish';
@@ -166,6 +167,9 @@ export type GameState = {
   wave: number;
   rushTimeLeft: number;
   nextRushAt: number;
+  boostTimeLeft: number;
+  boostsTriggered: number;
+  comboBoostCooldown: number;
   score: number;
   salesCents: number;
   customersServed: number;
@@ -284,6 +288,9 @@ export function createInitialState(
     wave: 1,
     rushTimeLeft: 0,
     nextRushAt: mode === 'shift' ? 42 : 48,
+    boostTimeLeft: 0,
+    boostsTriggered: 0,
+    comboBoostCooldown: 0,
     score: 0,
     salesCents: 0,
     customersServed: 0,
@@ -818,6 +825,20 @@ function trySlipOnSpill(state: GameState, cust: Customer, rng: () => number): bo
   return false;
 }
 
+function triggerCoffeeBoost(state: GameState, reasonLabel: string, rng: () => number) {
+  state.boostTimeLeft = Math.max(state.boostTimeLeft, 10);
+  state.boostsTriggered += 1;
+  state.banner = {
+    text: `☕ ¡CAFÉ EXPRESS! ${reasonLabel} · Equipo +35% velocidad (10 s)`,
+    tone: 'good',
+    timeLeft: 3.4,
+  };
+  state.soundQueue.push('boost');
+  for (const c of state.cashiers) {
+    spawnSparkles(state, c.x, c.y - 14, '#f59e0b', 7, rng);
+  }
+}
+
 export function formatShiftClock(state: GameState): string {
   const progress = clamp(state.elapsed / SHIFT_DURATION_SEC, 0, 1);
   // Mañana: 07:30 -> 15:00 (450 min). Tarde: 15:00 -> 21:30 (390 min).
@@ -860,7 +881,14 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
     state.wave = 1 + Math.floor(state.elapsed / 25);
   }
 
-  // Rush hour event trigger
+  // Rush hour & Café Express boost timers
+  if (state.boostTimeLeft > 0) {
+    state.boostTimeLeft = Math.max(0, state.boostTimeLeft - dt);
+  }
+  if (state.comboBoostCooldown > 0) {
+    state.comboBoostCooldown = Math.max(0, state.comboBoostCooldown - dt);
+  }
+
   if (state.rushTimeLeft > 0) {
     state.rushTimeLeft = Math.max(0, state.rushTimeLeft - dt);
   } else if (state.elapsed >= state.nextRushAt) {
@@ -925,8 +953,9 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
   // Keep shelfStocks synchronized if state.stock was externally adjusted (e.g. in tests)
   syncShelvesFromPercentIfNeeded(state);
 
-  // Move & work cashiers
-  const cashierSpeed = 245;
+  // Move & work cashiers (accelerated +35% during Café Express!)
+  const boostMult = state.boostTimeLeft > 0 ? 1.35 : 1;
+  const cashierSpeed = 245 * boostMult;
   for (const c of state.cashiers) {
     if (c.task === 'clean') {
       const currentMess =
@@ -967,18 +996,18 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
       const step = Math.min(dist, cashierSpeed * dt);
       c.x += (dx / dist) * step;
       c.y += (dy / dist) * step;
-      c.workAnim += dt * 10;
+      c.workAnim += dt * 10 * boostMult;
     } else {
       c.x = c.targetX;
       c.y = c.targetY;
       c.moving = false;
-      c.workAnim += dt * 6;
+      c.workAnim += dt * 6 * boostMult;
 
       // Perform assigned work
       if (c.task === 'restock' && c.targetShelf !== null) {
         const shelfIdx = c.targetShelf;
         if (state.shelfStocks[shelfIdx] < SHELF_CAPACITY) {
-          const mult = c.specialty === 'restock' ? 1.28 : 1;
+          const mult = (c.specialty === 'restock' ? 1.28 : 1) * boostMult;
           c.restockTimer += dt * mult;
           if (c.restockTimer >= 0.56) {
             c.restockTimer -= 0.56;
@@ -1016,7 +1045,7 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
           }
         }
       } else if (c.task === 'clean') {
-        const mult = c.specialty === 'clean' ? 1.28 : 1;
+        const mult = (c.specialty === 'clean' ? 1.28 : 1) * boostMult;
         const mess =
           c.targetMessId !== null ? state.messes.find((m) => m.id === c.targetMessId) : undefined;
         if (mess) {
@@ -1042,7 +1071,7 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
           }
         }
       } else if (c.task === 'supplier' && state.supplier.active) {
-        const mult = c.specialty === 'restock' ? 1.22 : 1;
+        const mult = (c.specialty === 'restock' ? 1.22 : 1) * boostMult;
         state.supplier.progress += (dt * mult) / state.supplier.duration;
         if (state.supplier.progress >= 1) {
           state.supplier.active = false;
@@ -1090,12 +1119,18 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
             '#059669',
           );
           spawnSparkles(state, SUPPLIER_SPOT.x, SUPPLIER_SPOT.y, '#f59e0b', 12, rng);
-          state.banner = {
-            text: `¡Pedido recibido! +${added} productos y +${bonus} pts`,
-            tone: 'good',
-            timeLeft: 3.2,
-          };
           state.soundQueue.push('supplier_done');
+
+          // Every 2 suppliers received activates Café Express boost!
+          if (state.suppliersReceived % 2 === 0) {
+            triggerCoffeeBoost(state, `${state.suppliersReceived} proveedores`, rng);
+          } else {
+            state.banner = {
+              text: `¡Pedido recibido! +${added} productos y +${bonus} pts`,
+              tone: 'good',
+              timeLeft: 3.2,
+            };
+          }
           for (const other of state.cashiers) {
             if (other.task === 'supplier') assignCashierTask(state, other.id, 'register');
           }
@@ -1290,7 +1325,7 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
       // Front customer gets checked out if cashier is ready at counter
       const atFront = idx === 0 && dist < 16;
       if (atFront && cashierReady && cashier) {
-        const speedMult = cashier.specialty === 'checkout' ? 1.28 : 1;
+        const speedMult = (cashier.specialty === 'checkout' ? 1.28 : 1) * boostMult;
         // Very low stock slows checkout slightly ("checking if we have it")
         const stockSlow = state.stock <= 15 ? 0.72 : 1;
         cust.checkoutProgress += (dt * speedMult * stockSlow) / cust.checkoutDuration;
@@ -1321,6 +1356,10 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
               '#d97706',
             );
             spawnSparkles(state, REGISTER_XS[reg], COUNTER_Y - 26, '#f59e0b', 10, rng);
+            if (newCombo >= 4 && state.comboBoostCooldown <= 0) {
+              state.comboBoostCooldown = 18;
+              triggerCoffeeBoost(state, `Racha x${newCombo}`, rng);
+            }
           }
 
           // Endless comeback reward: every 18 happy customers with a healthy store restores 1 heart!

@@ -2,14 +2,18 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Award,
   Clock,
+  Coffee,
   Crown,
   Flame,
   Gamepad2,
+  Maximize2,
+  Minimize2,
   Package,
   Pause,
   Play,
   RefreshCw,
   RotateCcw,
+  Smartphone,
   Sparkles,
   Store,
   Trophy,
@@ -110,6 +114,8 @@ type HudSnapshot = {
   shiftClock: string;
   rushActive: boolean;
   rushSecondsLeft: number;
+  boostActive: boolean;
+  boostSecondsLeft: number;
   supplierActive: boolean;
   supplierCompany: string;
   supplierTimeLeft: number;
@@ -214,6 +220,8 @@ function snapshotHud(s: GameState): HudSnapshot {
     shiftClock: formatShiftClock(s),
     rushActive: s.rushTimeLeft > 0,
     rushSecondsLeft: Math.ceil(s.rushTimeLeft),
+    boostActive: s.boostTimeLeft > 0,
+    boostSecondsLeft: Math.ceil(s.boostTimeLeft),
     supplierActive: s.supplier.active,
     supplierCompany: s.supplier.company,
     supplierTimeLeft: Math.ceil(s.supplier.timeLeft),
@@ -296,6 +304,12 @@ class SoundPlayer {
         this.tone(440, 0.1, 'sawtooth', 0.045, 0);
         this.tone(554, 0.1, 'sawtooth', 0.045, 0.1);
         this.tone(659, 0.16, 'sawtooth', 0.045, 0.2);
+      } else if (cue === 'boost') {
+        this.tone(523, 0.07, 'triangle', 0.075, 0);
+        this.tone(659, 0.07, 'triangle', 0.075, 0.055);
+        this.tone(784, 0.08, 'triangle', 0.075, 0.11);
+        this.tone(1046, 0.1, 'sine', 0.085, 0.165);
+        this.tone(1318, 0.18, 'sine', 0.085, 0.22);
       } else if (cue === 'slip') {
         this.tone(720, 0.08, 'sine', 0.065, 0);
         this.tone(420, 0.09, 'sine', 0.065, 0.06);
@@ -329,10 +343,12 @@ export default function Minigame({
   const branchNameRef = useRef(branchName);
   branchNameRef.current = branchName;
   const [muted, setMuted] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   const gameRef = useRef<GameState>(createInitialState('shift', 'morning', 'idle'));
   const [hud, setHud] = useState<HudSnapshot>(() => snapshotHud(gameRef.current));
 
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const interactionRef = useRef<CanvasInteraction>({ drag: null, ripple: null });
   const dragOriginRef = useRef<{
@@ -566,10 +582,66 @@ export default function Minigame({
     setHud(snapshotHud(gameRef.current));
   }, []);
 
+  const toggleFullscreen = useCallback(async () => {
+    const el = stageRef.current;
+    if (!el) return;
+    const entering = !isFullscreen;
+    if (entering) {
+      setIsFullscreen(true);
+      try {
+        if (typeof el.requestFullscreen === 'function' && !document.fullscreenElement) {
+          await el.requestFullscreen();
+        }
+        const orient = screen.orientation as
+          (ScreenOrientation & { lock?: (mode: string) => Promise<void> }) | undefined;
+        if (orient?.lock && window.matchMedia?.('(pointer: coarse)').matches) {
+          await orient.lock('landscape').catch(() => undefined);
+        }
+      } catch {
+        /* Fallback to CSS fixed fullscreen on browsers like iOS Safari */
+      }
+    } else {
+      setIsFullscreen(false);
+      try {
+        if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+          await document.exitFullscreen();
+        }
+        const orient = screen.orientation as
+          (ScreenOrientation & { unlock?: () => void }) | undefined;
+        orient?.unlock?.();
+      } catch {
+        /* Ignore exit errors */
+      }
+    }
+  }, [isFullscreen]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement) {
+        setIsFullscreen((prev) => (prev ? false : prev));
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isFullscreen]);
+
   // Optional keyboard shortcuts on desktop
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.key === 'Escape' && isFullscreen && !document.fullscreenElement) {
+        setIsFullscreen(false);
+        return;
+      }
       const state = gameRef.current;
       if (e.code === 'Space' && (state.status === 'playing' || state.status === 'paused')) {
         e.preventDefault();
@@ -588,7 +660,7 @@ export default function Minigame({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectCashier, sendCashier, togglePause]);
+  }, [isFullscreen, selectCashier, sendCashier, togglePause]);
 
   function pointerToWorld(e: React.PointerEvent<HTMLCanvasElement>) {
     const canvas = canvasRef.current;
@@ -698,10 +770,10 @@ export default function Minigame({
 
   return (
     <div className="minigame-layout">
-      <div className="minigame-stage">
+      <div ref={stageRef} className={`minigame-stage ${isFullscreen ? 'is-fullscreen' : ''}`}>
         {/* Compact Arcade HUD bar (fixed single row on desktop, 2 compact rows on mobile) */}
         <div
-          className={`mg-hud ${hud.rushActive ? 'rush-active' : ''} ${hud.supplierActive ? 'supplier-active' : ''}`}
+          className={`mg-hud ${hud.rushActive ? 'rush-active' : ''} ${hud.supplierActive ? 'supplier-active' : ''} ${hud.boostActive ? 'boost-active' : ''}`}
         >
           <div className="mg-hud-group">
             <div className={`mg-pill ${hud.rushActive ? 'rush' : ''}`}>
@@ -787,6 +859,15 @@ export default function Minigame({
                 </button>
               </>
             )}
+            <button
+              type="button"
+              className="secondary mg-icon-btn"
+              title={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}
+              aria-label={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}
+              onClick={toggleFullscreen}
+            >
+              {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+            </button>
           </div>
         </div>
 
@@ -803,25 +884,31 @@ export default function Minigame({
           />
 
           {/* Floating live event chips (never shift HUD or canvas layout!) */}
-          {hud.status === 'playing' && (hud.rushActive || hud.supplierActive) && (
-            <div className="mg-live-chips">
-              {hud.rushActive && (
-                <span className="mg-live-chip rush">
-                  <Flame size={12} /> Hora Pico {hud.rushSecondsLeft}s
-                </span>
-              )}
-              {hud.supplierActive && (
-                <button
-                  type="button"
-                  className="mg-live-chip supplier"
-                  onClick={() => sendCashier(hud.selectedCashier, 'supplier')}
-                  title={`Enviar a ${hud.cashiers[hud.selectedCashier]?.name ?? 'cajero'} a recibir proveedor`}
-                >
-                  <Truck size={12} /> Proveedor {hud.supplierTimeLeft}s · ¡Recibir!
-                </button>
-              )}
-            </div>
-          )}
+          {hud.status === 'playing' &&
+            (hud.boostActive || hud.rushActive || hud.supplierActive) && (
+              <div className="mg-live-chips">
+                {hud.boostActive && (
+                  <span className="mg-live-chip boost">
+                    <Coffee size={12} /> Café Express {hud.boostSecondsLeft}s
+                  </span>
+                )}
+                {hud.rushActive && (
+                  <span className="mg-live-chip rush">
+                    <Flame size={12} /> Hora Pico {hud.rushSecondsLeft}s
+                  </span>
+                )}
+                {hud.supplierActive && (
+                  <button
+                    type="button"
+                    className="mg-live-chip supplier"
+                    onClick={() => sendCashier(hud.selectedCashier, 'supplier')}
+                    title={`Enviar a ${hud.cashiers[hud.selectedCashier]?.name ?? 'cajero'} a recibir proveedor`}
+                  >
+                    <Truck size={12} /> Proveedor {hud.supplierTimeLeft}s · ¡Recibir!
+                  </button>
+                )}
+              </div>
+            )}
 
           {hud.banner && hud.status === 'playing' && (
             <div className={`mg-banner ${hud.banner.tone}`}>{hud.banner.text}</div>
@@ -851,8 +938,8 @@ export default function Minigame({
                     <span>Cajas, anaqueles, manchas o proveedores</span>
                   </div>
                   <div>
-                    <strong>3. Mantén la racha</strong>
-                    <span>Surtido y limpieza ≥ 60% dan hasta x5</span>
+                    <strong>3. Racha y Café Express</strong>
+                    <span>Racha x4/x5 o 2 proveedores activan turbo ☕</span>
                   </div>
                 </div>
 
@@ -974,6 +1061,13 @@ export default function Minigame({
             </div>
           )}
         </div>
+
+        {isFullscreen && (
+          <div className="mg-rotate-hint" aria-live="polite">
+            <Smartphone size={14} className="mg-rotate-icon" />
+            <span>Gira tu celular en horizontal para aprovechar toda la pantalla</span>
+          </div>
+        )}
       </div>
 
       {/* Branch Leaderboard Sidebar */}
