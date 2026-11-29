@@ -308,6 +308,10 @@ class SoundPlayer {
         this.tone(440, 0.1, 'sawtooth', 0.045, 0);
         this.tone(554, 0.1, 'sawtooth', 0.045, 0.1);
         this.tone(659, 0.16, 'sawtooth', 0.045, 0.2);
+      } else if (cue === 'slip') {
+        this.tone(720, 0.08, 'sine', 0.065, 0);
+        this.tone(420, 0.09, 'sine', 0.065, 0.06);
+        this.tone(150, 0.14, 'triangle', 0.08, 0.13);
       } else if (cue === 'angry') {
         this.tone(240, 0.14, 'sawtooth', 0.06, 0);
         this.tone(175, 0.2, 'sawtooth', 0.06, 0.11);

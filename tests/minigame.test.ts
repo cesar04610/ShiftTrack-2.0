@@ -400,6 +400,167 @@ test('motor del minijuego: clientes toman productos de cada estante y cajero rel
   );
 });
 
+test('motor del minijuego: reacciones de clientes (sin producto, resbalón, asco y espera)', () => {
+  const rng = () => 0.1; // deterministic low roll so slip & disgust trigger reliably
+
+  // 1. Empty shelf -> customer immediately storms out angry naming the missing shelf
+  const sStock = createInitialState('shift', 'morning', 'playing');
+  sStock.spawnTimer = 999;
+  sStock.shelfStocks = [0, 6, 6, 6];
+  sStock.stock = 75;
+  sStock.customers.push({
+    id: 701,
+    kind: 'rushed',
+    shirtColor: '#ef4444',
+    x: SHELF_CENTERS[0],
+    y: SHOP_Y,
+    targetX: SHELF_CENTERS[0],
+    targetY: SHOP_Y,
+    state: 'browsing',
+    registerIndex: 0,
+    shoppingList: [0],
+    shoppingIndex: 0,
+    carriedItems: [],
+    missedItems: 0,
+    browseTimer: 0.45,
+    browseDuration: 0.5,
+    checkoutProgress: 0,
+    checkoutDuration: 1.5,
+    patience: 15,
+    maxPatience: 15,
+    stockDrain: 1,
+    dirtAmount: 2,
+    saleCents: 8000,
+    baseScore: 135,
+    hopCooldown: 5,
+  });
+  stepGame(sStock, 0.08, rng);
+  const cStock = sStock.customers.find((c) => c.id === 701)!;
+  a.equal(cStock.state, 'leaving_angry');
+  a.equal(cStock.reason, 'stock');
+  a.equal(cStock.reactionText, '¡No hay Abarrotes!');
+  a.equal(sStock.customersLost, 1);
+
+  // 2. Slipping on a spill -> falls ('slipping'), plays 'slip', then gets up furious ('slip')
+  const sSlip = createInitialState('shift', 'morning', 'playing');
+  sSlip.spawnTimer = 999;
+  sSlip.messes.push({
+    id: 801,
+    x: 240,
+    y: 220,
+    kind: 'spill',
+    color: '#f97316',
+    progress: 0,
+    size: 16,
+  });
+  sSlip.customers.push({
+    id: 702,
+    kind: 'normal',
+    shirtColor: '#3b82f6',
+    x: 220,
+    y: 220,
+    targetX: 300,
+    targetY: 220,
+    state: 'browsing',
+    registerIndex: 0,
+    shoppingList: [1],
+    shoppingIndex: 0,
+    carriedItems: [],
+    missedItems: 0,
+    browseTimer: 0,
+    browseDuration: 0.5,
+    checkoutProgress: 0,
+    checkoutDuration: 2,
+    patience: 20,
+    maxPatience: 20,
+    stockDrain: 1,
+    dirtAmount: 2,
+    saleCents: 8000,
+    baseScore: 100,
+    hopCooldown: 5,
+  });
+  stepGame(sSlip, 0.05, rng);
+  const cSlip = sSlip.customers.find((c) => c.id === 702)!;
+  a.equal(cSlip.state, 'slipping', 'Debe caerse al pisar un charco');
+  a.ok(sSlip.soundQueue.includes('slip'), 'Debe disparar sonido de resbalón');
+  for (let i = 0; i < 22; i++) stepGame(sSlip, 0.05, rng);
+  a.equal(cSlip.state, 'leaving_angry', 'Tras caerse debe levantarse e irse enojado');
+  a.equal(cSlip.reason, 'slip');
+  a.equal(sSlip.customersLost, 1);
+
+  // 3. Filthy floor -> customer leaves disgusted ('dirt', '¡Qué asco!')
+  const sDirt = createInitialState('shift', 'morning', 'playing');
+  sDirt.spawnTimer = 999;
+  sDirt.cleanliness = 10;
+  sDirt.customers.push({
+    id: 703,
+    kind: 'normal',
+    shirtColor: '#10b981',
+    x: SHELF_CENTERS[1],
+    y: SHOP_Y,
+    targetX: SHELF_CENTERS[1],
+    targetY: SHOP_Y,
+    state: 'browsing',
+    registerIndex: 0,
+    shoppingList: [1],
+    shoppingIndex: 0,
+    carriedItems: [],
+    missedItems: 0,
+    browseTimer: 0.45,
+    browseDuration: 0.5,
+    checkoutProgress: 0,
+    checkoutDuration: 2,
+    patience: 20,
+    maxPatience: 20,
+    stockDrain: 1,
+    dirtAmount: 2,
+    saleCents: 8000,
+    baseScore: 100,
+    hopCooldown: 5,
+  });
+  stepGame(sDirt, 0.08, rng);
+  const cDirt = sDirt.customers.find((c) => c.id === 703)!;
+  a.equal(cDirt.state, 'leaving_angry');
+  a.equal(cDirt.reason, 'dirt');
+  a.equal(cDirt.reactionText, '¡Qué asco!');
+
+  // 4. Long wait at unattended register -> leaves angry ('wait', '¡Mucho tiempo!')
+  const sWait = createInitialState('shift', 'morning', 'playing');
+  sWait.spawnTimer = 999;
+  assignCashierTask(sWait, 0, 'restock');
+  sWait.customers.push({
+    id: 704,
+    kind: 'normal',
+    shirtColor: '#8b5cf6',
+    x: REGISTER_XS[0],
+    y: 344,
+    targetX: REGISTER_XS[0],
+    targetY: 344,
+    state: 'queueing',
+    registerIndex: 0,
+    shoppingList: [0],
+    shoppingIndex: 1,
+    carriedItems: [{ shelfIndex: 0, color: '#ef4444' }],
+    missedItems: 0,
+    browseTimer: 1,
+    browseDuration: 1,
+    checkoutProgress: 0,
+    checkoutDuration: 2,
+    patience: 0.03,
+    maxPatience: 15,
+    stockDrain: 1,
+    dirtAmount: 2,
+    saleCents: 8000,
+    baseScore: 100,
+    hopCooldown: 5,
+  });
+  stepGame(sWait, 0.08, rng);
+  const cWait = sWait.customers.find((c) => c.id === 704)!;
+  a.equal(cWait.state, 'leaving_angry');
+  a.equal(cWait.reason, 'wait');
+  a.equal(cWait.reactionText, '¡Mucho tiempo!');
+});
+
 test('API del minijuego: todos los roles guardan puntajes, ven el ranking e idempotencia', async () => {
   // 1. Employee 1 submits a Shift score -> becomes #1
   const match1 = randomUUID();
