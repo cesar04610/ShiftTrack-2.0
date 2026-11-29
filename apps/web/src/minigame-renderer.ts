@@ -927,24 +927,50 @@ function drawCheckoutCounter(
   }
 }
 
-type FaceMood = 'happy' | 'calm' | 'worried' | 'angry';
+type FaceMood = 'happy' | 'calm' | 'worried' | 'angry' | 'disgusted' | 'dizzy';
 
 function drawFace(ctx: CanvasRenderingContext2D, mood: FaceMood, blinking: boolean, headY: number) {
-  // Subtle blush when happy or angry
-  if (mood === 'happy' || mood === 'angry') {
-    ctx.fillStyle = mood === 'angry' ? 'rgba(239, 68, 68, 0.32)' : 'rgba(251, 113, 133, 0.28)';
+  // Subtle blush when happy/angry, or sickly green nausea tint when disgusted
+  if (mood === 'disgusted') {
+    ctx.fillStyle = 'rgba(134, 239, 172, 0.52)';
+    ctx.beginPath();
+    ctx.arc(0, headY - 1, 9.8, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (mood === 'happy' || mood === 'angry') {
+    ctx.fillStyle = mood === 'angry' ? 'rgba(239, 68, 68, 0.36)' : 'rgba(251, 113, 133, 0.28)';
     ctx.beginPath();
     ctx.arc(-5.2, headY + 2.5, 2.2, 0, Math.PI * 2);
     ctx.arc(5.2, headY + 2.5, 2.2, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Eyes (blinking or expressive)
+  // Eyes (dizzy X, disgusted squint, blinking, or expressive)
   ctx.strokeStyle = '#0f172a';
   ctx.fillStyle = '#0f172a';
   ctx.lineWidth = 1.4;
   ctx.lineCap = 'round';
-  if (blinking) {
+  if (mood === 'dizzy') {
+    ctx.beginPath();
+    ctx.moveTo(-5, headY - 1.5);
+    ctx.lineTo(-2, headY + 1.5);
+    ctx.moveTo(-2, headY - 1.5);
+    ctx.lineTo(-5, headY + 1.5);
+    ctx.moveTo(2, headY - 1.5);
+    ctx.lineTo(5, headY + 1.5);
+    ctx.moveTo(5, headY - 1.5);
+    ctx.lineTo(2, headY + 1.5);
+    ctx.stroke();
+  } else if (mood === 'disgusted') {
+    // Tight "> <" disgusted squint eyes
+    ctx.beginPath();
+    ctx.moveTo(-5.2, headY - 1.5);
+    ctx.lineTo(-2.2, headY);
+    ctx.lineTo(-5.2, headY + 1.5);
+    ctx.moveTo(5.2, headY - 1.5);
+    ctx.lineTo(2.2, headY);
+    ctx.lineTo(5.2, headY + 1.5);
+    ctx.stroke();
+  } else if (blinking) {
     ctx.beginPath();
     ctx.moveTo(-4.8, headY);
     ctx.lineTo(-2.2, headY);
@@ -986,7 +1012,7 @@ function drawFace(ctx: CanvasRenderingContext2D, mood: FaceMood, blinking: boole
   }
 
   // Mouth
-  ctx.strokeStyle = '#0f172a';
+  ctx.strokeStyle = mood === 'disgusted' ? '#365314' : '#0f172a';
   ctx.lineWidth = 1.4;
   ctx.beginPath();
   if (mood === 'happy') {
@@ -996,10 +1022,62 @@ function drawFace(ctx: CanvasRenderingContext2D, mood: FaceMood, blinking: boole
   } else if (mood === 'worried') {
     ctx.moveTo(-2.6, headY + 4.4);
     ctx.lineTo(2.6, headY + 4.4);
+  } else if (mood === 'dizzy') {
+    ctx.arc(0, headY + 4.6, 2.2, 0, Math.PI * 2);
+  } else if (mood === 'disgusted') {
+    // Wavy nauseated mouth
+    ctx.moveTo(-3.5, headY + 4.8);
+    ctx.quadraticCurveTo(-1.8, headY + 2.8, 0, headY + 4.6);
+    ctx.quadraticCurveTo(1.8, headY + 6.4, 3.5, headY + 4.4);
   } else {
     ctx.arc(0, headY + 6.5, 3, 1.2 * Math.PI, 1.8 * Math.PI);
   }
   ctx.stroke();
+}
+
+function drawSpeechBubble(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  text: string,
+  tone: 'angry' | 'disgusted' | 'slip',
+  alpha: number,
+) {
+  ctx.save();
+  ctx.globalAlpha = clamp01(alpha);
+  ctx.font = '800 9.5px "DM Sans", system-ui, sans-serif';
+  const textW = ctx.measureText(text).width;
+  const w = Math.max(54, textW + 14);
+  const h = 19;
+  const bx = Math.max(12, Math.min(WORLD_W - w - 12, x - w / 2));
+  const by = Math.max(18, y - h);
+  const border = tone === 'disgusted' ? '#65a30d' : tone === 'slip' ? '#ea580c' : '#dc2626';
+  const textCol = tone === 'disgusted' ? '#365314' : tone === 'slip' ? '#9a3412' : '#b91c1c';
+
+  roundRect(ctx, bx, by, w, h, 9.5);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+  ctx.fill();
+  ctx.strokeStyle = border;
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  // Tiny speech tail pointing toward customer head
+  const tailX = Math.max(bx + 10, Math.min(bx + w - 10, x));
+  ctx.beginPath();
+  ctx.moveTo(tailX - 3.5, by + h - 0.5);
+  ctx.lineTo(tailX, by + h + 4.5);
+  ctx.lineTo(tailX + 3.5, by + h - 0.5);
+  ctx.closePath();
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.strokeStyle = border;
+  ctx.lineWidth = 1.3;
+  ctx.stroke();
+
+  ctx.fillStyle = textCol;
+  ctx.textAlign = 'center';
+  ctx.fillText(text, bx + w / 2, by + 13);
+  ctx.restore();
 }
 
 function drawCustomer(
@@ -1009,16 +1087,30 @@ function drawCustomer(
   accentColor: string,
 ) {
   const pRatio = clamp01(cust.patience / cust.maxPatience);
+  const slipping = cust.state === 'slipping';
   const walking =
     cust.state === 'browsing' || cust.state === 'leaving_happy' || cust.state === 'leaving_angry';
-  const walkCycle = walking ? Math.sin(state.elapsed * 13 + cust.id * 1.7) : 0;
-  const bob = walking ? Math.abs(walkCycle) * -2.6 : Math.sin(state.elapsed * 3.5 + cust.id) * 0.7;
+  const walkCycle = slipping
+    ? Math.sin(state.elapsed * 26 + cust.id) * 1.3
+    : walking
+      ? Math.sin(state.elapsed * 13 + cust.id * 1.7)
+      : 0;
+  const bob = slipping
+    ? 0
+    : walking
+      ? Math.abs(walkCycle) * -2.6
+      : Math.sin(state.elapsed * 3.5 + cust.id) * 0.7;
   const shake =
-    cust.state === 'queueing' && pRatio < 0.28 ? Math.sin(state.elapsed * 38 + cust.id) * 1.9 : 0;
-  const blinking = (state.elapsed + cust.id * 0.9) % 4.3 < 0.13;
+    (cust.state === 'queueing' && pRatio < 0.28) ||
+    (cust.state === 'leaving_angry' && cust.reason !== 'dirt')
+      ? Math.sin(state.elapsed * 38 + cust.id) * 1.7
+      : 0;
+  const blinking = !slipping && (state.elapsed + cust.id * 0.9) % 4.3 < 0.13;
 
   let mood: FaceMood = 'calm';
-  if (cust.state === 'leaving_happy') mood = 'happy';
+  if (slipping) mood = 'dizzy';
+  else if (cust.state === 'leaving_happy') mood = 'happy';
+  else if (cust.state === 'leaving_angry' && cust.reason === 'dirt') mood = 'disgusted';
   else if (cust.state === 'leaving_angry' || (cust.state === 'queueing' && pRatio < 0.3))
     mood = 'angry';
   else if (cust.state === 'queueing' && pRatio < 0.58) mood = 'worried';
@@ -1029,11 +1121,18 @@ function drawCustomer(
   ctx.save();
   ctx.translate(cust.x + shake, cust.y);
 
-  // Ground contact shadow
+  // Ground contact shadow (wider when fallen on the floor!)
   ctx.beginPath();
-  ctx.ellipse(0, 14, 14, 5.5, 0, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.14)';
+  ctx.ellipse(0, 14, slipping ? 20 : 14, slipping ? 7 : 5.5, 0, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.16)';
   ctx.fill();
+
+  // Comic fall rotation while slipping on a spill!
+  if (slipping) {
+    const dir = cust.id % 2 === 0 ? 1 : -1;
+    ctx.translate(0, 8);
+    ctx.rotate(dir * 1.28);
+  }
 
   // Animated 3/4 legs & shoes
   const legL = walkCycle * 4;
@@ -1206,23 +1305,62 @@ function drawCustomer(
   // Expressive Face!
   drawFace(ctx, mood, blinking, headY + 1);
 
-  // Archetype floating cue
-  if (cust.kind === 'rushed') {
-    ctx.font = '700 11px "DM Sans", system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('⚡', 15, headY - 7);
-  } else if (cust.kind === 'messy') {
-    ctx.font = '700 10.5px "DM Sans", system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('💧', 15, headY - 7);
+  // Archetype floating cue (when upright and calm/browsing/queueing)
+  if (!slipping && cust.state !== 'leaving_angry') {
+    if (cust.kind === 'rushed') {
+      ctx.font = '700 11px "DM Sans", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('⚡', 15, headY - 7);
+    } else if (cust.kind === 'messy') {
+      ctx.font = '700 10.5px "DM Sans", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('💧', 15, headY - 7);
+    }
   }
 
-  // Sweat drop when worried or angry
+  // Angry steam puffs & comic 💢 or green nausea puffs when storming out!
+  if (cust.state === 'leaving_angry') {
+    if (cust.reason === 'dirt') {
+      // Green disgust/nausea wavy puffs rising from head
+      for (let p = 0; p < 2; p++) {
+        const rise = (state.elapsed * 22 + p * 8) % 14;
+        ctx.fillStyle = `rgba(132, 204, 22, ${0.82 - rise / 18})`;
+        ctx.beginPath();
+        ctx.arc(
+          -8 + p * 16 + Math.sin(state.elapsed * 8 + p) * 2,
+          headY - 8 - rise,
+          3,
+          0,
+          Math.PI * 2,
+        );
+        ctx.fill();
+      }
+    } else {
+      // Red anger puffs + 💢
+      ctx.font = '800 11px "DM Sans", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('💢', 13, headY - 8);
+      for (let p = 0; p < 2; p++) {
+        const rise = (state.elapsed * 26 + p * 7) % 14;
+        ctx.fillStyle = `rgba(239, 68, 68, ${0.75 - rise / 18})`;
+        ctx.beginPath();
+        ctx.arc(-9 + p * 6, headY - 10 - rise, 2.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  // Sweat drop + impatient clock when waiting too long in line
   if (cust.state === 'queueing' && pRatio < 0.5) {
     ctx.fillStyle = '#38bdf8';
     ctx.beginPath();
     ctx.arc(-11, headY - 4 + ((state.elapsed * 12) % 4), 2.2, 0, Math.PI * 2);
     ctx.fill();
+    if (pRatio < 0.32) {
+      ctx.font = '700 11px "DM Sans", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('⏰', 16, headY - 10);
+    }
   }
 
   // Patience bar + reason badge when queueing
@@ -1251,6 +1389,31 @@ function drawCustomer(
   }
 
   ctx.restore();
+
+  // Upright overlays above the customer (orbiting stars while slipping + comic speech bubble!)
+  if (slipping) {
+    ctx.save();
+    for (let s = 0; s < 3; s++) {
+      const ang = state.elapsed * 8.5 + s * ((Math.PI * 2) / 3);
+      const sx = cust.x + Math.cos(ang) * 16;
+      const sy = cust.y - 16 + Math.sin(ang) * 5.5;
+      ctx.fillStyle = '#facc15';
+      ctx.strokeStyle = '#ca8a04';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  if (cust.reactionText && (cust.reactionTimer ?? 0) > 0) {
+    const tone = cust.reason === 'dirt' ? 'disgusted' : cust.reason === 'slip' ? 'slip' : 'angry';
+    const alpha = Math.min(1, (cust.reactionTimer ?? 0) / 0.45);
+    const bubbleY = slipping ? cust.y - 24 : cust.y - 36;
+    drawSpeechBubble(ctx, cust.x, bubbleY, cust.reactionText, tone, alpha);
+  }
 }
 
 function drawCashier(ctx: CanvasRenderingContext2D, c: Cashier, state: GameState, pulse: number) {

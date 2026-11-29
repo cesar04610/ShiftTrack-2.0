@@ -13,6 +13,7 @@ export type SoundCue =
   | 'supplier_arrive'
   | 'supplier_done'
   | 'rush'
+  | 'slip'
   | 'angry'
   | 'finish';
 
@@ -88,7 +89,7 @@ export type Customer = {
   y: number;
   targetX: number;
   targetY: number;
-  state: 'browsing' | 'queueing' | 'leaving_happy' | 'leaving_angry';
+  state: 'browsing' | 'slipping' | 'queueing' | 'leaving_happy' | 'leaving_angry';
   registerIndex: number;
   shoppingList: number[];
   shoppingIndex: number;
@@ -105,7 +106,12 @@ export type Customer = {
   saleCents: number;
   baseScore: number;
   hopCooldown: number;
-  reason?: 'stock' | 'dirt' | 'wait';
+  reason?: 'stock' | 'dirt' | 'slip' | 'wait';
+  slipTimer?: number;
+  slippedMessId?: number;
+  missingShelf?: string;
+  reactionText?: string;
+  reactionTimer?: number;
 };
 
 export type Mess = {
@@ -116,6 +122,7 @@ export type Mess = {
   color: string;
   progress: number; // 0..1 when being cleaned
   size: number;
+  age?: number;
 };
 
 export type SupplierEvent = {
@@ -600,13 +607,19 @@ function pickMessForCashier(state: GameState, cashier: Cashier): Mess | undefine
   return nearest;
 }
 
-function spawnMess(state: GameState, x: number, y: number, big: boolean, rng: () => number) {
-  if (state.messes.length >= 10) return;
+function spawnMess(
+  state: GameState,
+  x: number,
+  y: number,
+  big: boolean,
+  rng: () => number,
+): Mess | undefined {
+  if (state.messes.length >= 10) return undefined;
   const clampedX = clamp(x + (rng() - 0.5) * 44, 110, 620);
   const clampedY = clamp(y + (rng() - 0.5) * 36, 178, 295);
   const kinds: Mess['kind'][] = big ? ['spill'] : ['spill', 'tracks', 'wrapper'];
   const kind = kinds[Math.floor(rng() * kinds.length)];
-  state.messes.push({
+  const mess: Mess = {
     id: state.nextEntityId++,
     x: clampedX,
     y: clampedY,
@@ -614,7 +627,10 @@ function spawnMess(state: GameState, x: number, y: number, big: boolean, rng: ()
     color: MESS_COLORS[Math.floor(rng() * MESS_COLORS.length)],
     progress: 0,
     size: big ? 17 : 12 + rng() * 4,
-  });
+    age: 0,
+  };
+  state.messes.push(mess);
+  return mess;
 }
 
 function pickCustomerRegister(state: GameState): number {
@@ -749,18 +765,19 @@ export function computeGrade(state: GameState): 'S' | 'A' | 'B' | 'C' | 'D' {
 function loseCustomer(
   state: GameState,
   cust: Customer,
-  reason: 'stock' | 'dirt' | 'wait',
+  reason: 'stock' | 'dirt' | 'slip' | 'wait',
   msg: string,
 ) {
   cust.state = 'leaving_angry';
   cust.targetX = ENTRANCE_POS.x - 30;
   cust.targetY = ENTRANCE_POS.y;
   cust.reason = reason;
+  cust.reactionText = msg;
+  cust.reactionTimer = 2.6;
   state.customersLost += 1;
   state.streak = 0;
   state.combo = 1;
   state.perfectBonusCounter = 0;
-  addFloatingText(state, cust.x, cust.y - 24, msg, '#dc2626');
   state.soundQueue.push('angry');
 
   if (state.mode === 'endless' && state.status === 'playing') {
@@ -771,6 +788,34 @@ function loseCustomer(
       state.soundQueue.push('finish');
     }
   }
+}
+
+function trySlipOnSpill(state: GameState, cust: Customer, rng: () => number): boolean {
+  for (const m of state.messes) {
+    if (
+      m.kind !== 'spill' ||
+      m.progress >= 0.35 ||
+      (m.age ?? 2) < 1.6 ||
+      m.id === cust.slippedMessId
+    )
+      continue;
+    const d = Math.hypot(cust.x - m.x, cust.y - m.y);
+    if (d <= m.size + 9) {
+      cust.slippedMessId = m.id;
+      const slipChance = state.messes.length >= 4 ? 0.52 : state.messes.length >= 2 ? 0.28 : 0.16;
+      if (rng() < slipChance) {
+        cust.state = 'slipping';
+        cust.slipTimer = 0.95;
+        cust.reason = 'slip';
+        cust.reactionText = '¡Ay! ¡Me resbalé!';
+        cust.reactionTimer = 2.4;
+        spawnSparkles(state, cust.x, cust.y - 8, '#facc15', 8, rng);
+        state.soundQueue.push('slip');
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function formatShiftClock(state: GameState): string {
@@ -791,6 +836,9 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
   state.elapsed += dt;
   state.stockIntegral += state.stock * dt;
   state.cleanIntegral += state.cleanliness * dt;
+  for (const m of state.messes) {
+    m.age = (m.age ?? 2) + dt;
+  }
 
   // Update banner timer
   if (state.banner) {
@@ -1056,9 +1104,21 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
     }
   }
 
-  // Update browsing customers -> walk shelf-by-shelf grabbing real items, then queue!
+  // Update browsing, slipping & leaving customers
   const custSpeed = 152;
   for (const cust of state.customers) {
+    if (cust.reactionTimer && cust.reactionTimer > 0) {
+      cust.reactionTimer = Math.max(0, cust.reactionTimer - dt);
+    }
+
+    if (cust.state === 'slipping') {
+      cust.slipTimer = (cust.slipTimer ?? 0) - dt;
+      if (cust.slipTimer <= 0) {
+        loseCustomer(state, cust, 'slip', '¡Me resbalé!');
+      }
+      continue;
+    }
+
     if (cust.state === 'browsing') {
       const dx = cust.targetX - cust.x;
       const dy = cust.targetY - cust.y;
@@ -1067,6 +1127,8 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
         const step = Math.min(dist, custSpeed * dt);
         cust.x += (dx / dist) * step;
         cust.y += (dy / dist) * step;
+        // Walking over an uncleaned spill can make the customer slip & fall!
+        if (trySlipOnSpill(state, cust, rng)) continue;
       } else {
         cust.browseTimer += dt;
         if (cust.browseTimer >= cust.browseDuration) {
@@ -1091,15 +1153,18 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
             );
             cust.carriedItems.push({ shelfIndex: shelfIdx, color: itemColor });
           } else {
+            const missingName = SHELF_NAMES[shelfIdx];
             cust.missedItems += 1;
+            cust.missingShelf = missingName;
             cust.patience = Math.max(2, cust.patience - 3.2);
-            addFloatingText(
-              state,
-              SHELF_CENTERS[shelfIdx],
-              136,
-              `¡Sin ${SHELF_NAMES[shelfIdx]}!`,
-              '#dc2626',
-            );
+            cust.reactionText = `¿Sin ${missingName}?`;
+            cust.reactionTimer = 1.25;
+            addFloatingText(state, SHELF_CENTERS[shelfIdx], 136, `¡Sin ${missingName}!`, '#dc2626');
+            // If they only came for 1 item and it's out of stock, storm out angry immediately!
+            if (cust.shoppingList.length === 1) {
+              loseCustomer(state, cust, 'stock', `¡No hay ${missingName}!`);
+              continue;
+            }
           }
 
           cust.shoppingIndex += 1;
@@ -1108,7 +1173,8 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
           if (cust.shoppingIndex < cust.shoppingList.length) {
             // Messy customers can drop a spill while strolling between shelves!
             if (cust.kind === 'messy' && cust.shoppingIndex === 1) {
-              spawnMess(state, cust.x, cust.y + 34, true, rng);
+              const dropped = spawnMess(state, cust.x, cust.y + 34, true, rng);
+              if (dropped) cust.slippedMessId = dropped.id;
             }
             const nextShelf = cust.shoppingList[cust.shoppingIndex];
             cust.targetX = SHELF_CENTERS[nextShelf] + (rng() - 0.5) * 32;
@@ -1118,25 +1184,33 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
           }
 
           // Finished visiting all shelves on their list!
-          // Leave angry if they couldn't find anything or missed 2+ items
-          if (cust.carriedItems.length === 0 || cust.missedItems >= 2) {
-            loseCustomer(state, cust, 'stock', '¡Estante vacío!');
+          // Leave angry if they couldn't find what they came for
+          if (
+            cust.carriedItems.length === 0 ||
+            cust.missedItems >= 2 ||
+            (cust.shoppingList.length === 2 && cust.missedItems >= 1 && rng() < 0.55)
+          ) {
+            const missingMsg = cust.missingShelf
+              ? `¡No hay ${cust.missingShelf}!`
+              : '¡Estante vacío!';
+            loseCustomer(state, cust, 'stock', missingMsg);
             continue;
           }
 
           // Leave disgusted if the store floor is filthy!
           if (
-            state.cleanliness <= 12 ||
-            (state.cleanliness < 28 && state.messes.length >= 5 && rng() < 0.48)
+            state.cleanliness <= 18 ||
+            (state.cleanliness < 40 && state.messes.length >= 5 && rng() < 0.52)
           ) {
-            loseCustomer(state, cust, 'dirt', '¡Piso muy sucio!');
+            loseCustomer(state, cust, 'dirt', '¡Qué asco!');
             continue;
           }
 
           // Dirty the floor a bit as they head toward checkout
           state.cleanliness = clamp(state.cleanliness - cust.dirtAmount, 0, 100);
           if (cust.kind === 'messy' || rng() < 0.5) {
-            spawnMess(state, cust.x, cust.y + 42, cust.kind === 'messy', rng);
+            const dropped = spawnMess(state, cust.x, cust.y + 42, cust.kind === 'messy', rng);
+            if (dropped) cust.slippedMessId = dropped.id;
           }
 
           // Scale checkout time, sales, and points to the ACTUAL items in their basket/cart!
@@ -1188,6 +1262,8 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
         const step = Math.min(dist, custSpeed * 1.15 * dt);
         cust.x += (dx / dist) * step;
         cust.y += (dy / dist) * step;
+        // Can also slip on a spill while walking across the aisle toward the register!
+        if (dist > 28 && trySlipOnSpill(state, cust, rng)) return;
       } else {
         cust.x = slotX;
         cust.y = slotY;
@@ -1298,8 +1374,8 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
           reason === 'stock'
             ? '¡Sin surtido!'
             : reason === 'dirt'
-              ? '¡Muy sucio!'
-              : '¡Mucha espera!';
+              ? '¡Qué asco!'
+              : '¡Mucho tiempo!';
         loseCustomer(state, cust, reason, msg);
       }
     });
@@ -1309,6 +1385,7 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
   state.customers = state.customers.filter(
     (c) =>
       c.state === 'browsing' ||
+      c.state === 'slipping' ||
       c.state === 'queueing' ||
       (c.x > -24 && c.x < WORLD_W + 24 && c.y < WORLD_H + 24),
   );
