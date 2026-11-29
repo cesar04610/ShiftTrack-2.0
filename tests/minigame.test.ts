@@ -559,6 +559,49 @@ test('motor del minijuego: reacciones de clientes (sin producto, resbalón, asco
   a.equal(cWait.state, 'leaving_angry');
   a.equal(cWait.reason, 'wait');
   a.equal(cWait.reactionText, '¡Mucho tiempo!');
+
+  // 5. Café Express boost triggers on 2nd supplier received and accelerates cashier movement
+  const sBoost = createInitialState('shift', 'morning', 'playing');
+  sBoost.spawnTimer = 999;
+  sBoost.suppliersReceived = 1;
+  sBoost.supplier = {
+    active: true,
+    timeLeft: 18,
+    maxTime: 18,
+    progress: 0.96,
+    duration: 2.0,
+    company: 'Botanas Express',
+  };
+  sBoost.cashiers[1].x = SUPPLIER_SPOT.x;
+  sBoost.cashiers[1].y = SUPPLIER_SPOT.y;
+  assignCashierTask(sBoost, 1, 'supplier');
+  stepGame(sBoost, 0.1, rng);
+  a.equal(sBoost.suppliersReceived, 2);
+  a.ok(sBoost.boostTimeLeft > 9, 'Al recibir el 2.º proveedor debe activarse Café Express (10 s)');
+  a.ok(sBoost.soundQueue.includes('boost'), 'Debe disparar sonido de Café Express');
+
+  // Verify cashier moves +35% faster while Café Express is active
+  const baseState = createInitialState('shift', 'morning', 'playing');
+  baseState.spawnTimer = 999;
+  const boostedState = createInitialState('shift', 'morning', 'playing');
+  boostedState.spawnTimer = 999;
+  boostedState.boostTimeLeft = 10;
+  assignCashierTask(baseState, 0, 'restock', 3);
+  assignCashierTask(boostedState, 0, 'restock', 3);
+  stepGame(baseState, 0.1, rng);
+  stepGame(boostedState, 0.1, rng);
+  const baseDist = Math.hypot(
+    baseState.cashiers[0].x - REGISTER_XS[0],
+    baseState.cashiers[0].y - 448,
+  );
+  const boostDist = Math.hypot(
+    boostedState.cashiers[0].x - REGISTER_XS[0],
+    boostedState.cashiers[0].y - 448,
+  );
+  a.ok(
+    boostDist > baseDist * 1.25,
+    `Con Café Express el cajero debe avanzar más rápido (${boostDist.toFixed(1)} vs ${baseDist.toFixed(1)})`,
+  );
 });
 
 test('API del minijuego: todos los roles guardan puntajes, ven el ranking e idempotencia', async () => {

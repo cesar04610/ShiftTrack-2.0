@@ -4602,6 +4602,12 @@ main > * {
 .mg-hud.supplier-active {
   border-color: #f59e0b;
 }
+.mg-hud.boost-active {
+  border-color: #f59e0b;
+  box-shadow:
+    0 0 0 3px rgba(245, 158, 11, 0.2),
+    var(--shadow);
+}
 .mg-live-chips {
   position: absolute;
   top: 7px;
@@ -4625,6 +4631,10 @@ main > * {
   white-space: nowrap;
   animation: mg-pulse 0.95s ease-in-out infinite;
 }
+.mg-live-chip.boost {
+  background: linear-gradient(90deg, #b45309, #f59e0b);
+  border: 1.5px solid #fef3c7;
+}
 .mg-live-chip.rush {
   background: linear-gradient(90deg, #ea580c, #dc2626);
 }
@@ -4636,6 +4646,108 @@ main > * {
 }
 .mg-live-chip.supplier:active {
   transform: scale(0.95);
+}
+
+/* Fullscreen & landscape mobile mode */
+.minigame-stage.is-fullscreen,
+.minigame-stage:fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: #0f172a;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  overflow: hidden;
+  width: 100vw;
+  height: 100dvh;
+}
+.minigame-stage.is-fullscreen .mg-hud,
+.minigame-stage:fullscreen .mg-hud {
+  width: 100%;
+  max-width: min(1160px, calc((100dvh - 82px) * 1.6));
+  flex-shrink: 0;
+}
+.minigame-stage.is-fullscreen .mg-canvas-wrap,
+.minigame-stage:fullscreen .mg-canvas-wrap {
+  width: 100%;
+  max-width: min(1160px, calc((100dvh - 82px) * 1.6));
+  max-height: calc(100dvh - 82px);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+.mg-rotate-hint {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+}
+.mg-rotate-icon {
+  transform: rotate(90deg);
+}
+@media (max-width: 720px) and (orientation: portrait) {
+  .minigame-stage.is-fullscreen .mg-rotate-hint,
+  .minigame-stage:fullscreen .mg-rotate-hint {
+    display: inline-flex;
+  }
+  .minigame-stage.is-fullscreen .mg-hud,
+  .minigame-stage:fullscreen .mg-hud,
+  .minigame-stage.is-fullscreen .mg-canvas-wrap,
+  .minigame-stage:fullscreen .mg-canvas-wrap {
+    max-width: 100%;
+  }
+}
+@media (max-height: 520px) and (orientation: landscape) {
+  .minigame-stage.is-fullscreen,
+  .minigame-stage:fullscreen {
+    padding: 5px 10px;
+    gap: 5px;
+  }
+  .minigame-stage.is-fullscreen .mg-hud,
+  .minigame-stage:fullscreen .mg-hud {
+    padding: 5px 10px;
+    border-radius: 12px;
+    flex-wrap: nowrap;
+    max-width: min(1160px, calc((100dvh - 54px) * 1.6));
+  }
+  .minigame-stage.is-fullscreen .mg-hud-group,
+  .minigame-stage:fullscreen .mg-hud-group {
+    order: 0;
+  }
+  .minigame-stage.is-fullscreen .mg-meters,
+  .minigame-stage:fullscreen .mg-meters {
+    order: 0;
+    flex-basis: 160px;
+    max-width: 240px;
+  }
+  .minigame-stage.is-fullscreen .mg-hud-actions,
+  .minigame-stage:fullscreen .mg-hud-actions {
+    order: 0;
+    margin-left: 0;
+  }
+  .minigame-stage.is-fullscreen .mg-pill,
+  .minigame-stage:fullscreen .mg-pill {
+    padding: 3px 8px;
+    font-size: 11.5px;
+  }
+  .minigame-stage.is-fullscreen .mg-icon-btn,
+  .minigame-stage:fullscreen .mg-icon-btn {
+    padding: 4px 6px;
+  }
+  .minigame-stage.is-fullscreen .mg-canvas-wrap,
+  .minigame-stage:fullscreen .mg-canvas-wrap {
+    max-width: min(1160px, calc((100dvh - 54px) * 1.6));
+    max-height: calc(100dvh - 54px);
+    border-radius: 12px;
+  }
 }
 .mg-pill.score.hot {
   background: linear-gradient(135deg, #fef3c7, #ffedd5);
