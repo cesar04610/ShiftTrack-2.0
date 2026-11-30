@@ -1579,7 +1579,18 @@ function drawCashier(ctx: CanvasRenderingContext2D, c: Cashier, state: GameState
 
   // Distinct charming hairstyles & uniform accessories matching the 6 character portraits!
   if (c.characterId === 'sofia') {
-    // Sofía: wavy dark brown hair + signature red bow on the side
+    // Sofía: straight jet-black shoulder hair + cute pink hair clip
+    ctx.fillStyle = '#111827';
+    ctx.beginPath();
+    ctx.arc(-9.2, headY + 2, 3.8, 0, Math.PI * 2);
+    ctx.arc(9.2, headY + 2, 3.8, 0, Math.PI * 2);
+    ctx.arc(0, headY - 2.8, 11.2, Math.PI * 0.9, Math.PI * 2.1);
+    ctx.fill();
+    roundRect(ctx, -9.5, headY - 6.5, 5.2, 2.6, 1.3);
+    ctx.fillStyle = '#f472b6';
+    ctx.fill();
+  } else if (c.characterId === 'maria') {
+    // María: wavy dark brown hair + signature red bow on the side + gold hoop
     ctx.fillStyle = '#dc2626';
     ctx.beginPath();
     ctx.ellipse(-11.5, headY - 3, 4.4, 2.8, -0.4, 0, Math.PI * 2);
@@ -1591,21 +1602,9 @@ function drawCashier(ctx: CanvasRenderingContext2D, c: Cashier, state: GameState
     ctx.arc(9.5, headY + 2, 4.2, 0, Math.PI * 2);
     ctx.arc(0, headY - 3, 11.4, Math.PI * 0.9, Math.PI * 2.1);
     ctx.fill();
-    // Gold hoop glint
     ctx.fillStyle = '#facc15';
     ctx.beginPath();
     ctx.arc(-9.8, headY + 4.5, 1.5, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (c.characterId === 'maria') {
-    // María: straight jet-black shoulder hair + cute pink hair clip
-    ctx.fillStyle = '#111827';
-    ctx.beginPath();
-    ctx.arc(-9.2, headY + 2, 3.8, 0, Math.PI * 2);
-    ctx.arc(9.2, headY + 2, 3.8, 0, Math.PI * 2);
-    ctx.arc(0, headY - 2.8, 11.2, Math.PI * 0.9, Math.PI * 2.1);
-    ctx.fill();
-    roundRect(ctx, -9.5, headY - 6.5, 5.2, 2.6, 1.3);
-    ctx.fillStyle = '#f472b6';
     ctx.fill();
   } else if (c.characterId === 'mateo') {
     // Mateo: spiky dark brown hair + bright orange headband

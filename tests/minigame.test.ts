@@ -14,6 +14,7 @@ import {
   RESTOCK_Y,
   assignCashierTask,
   createInitialState,
+  getShiftSpawnInterval,
   handleCanvasClick,
   skillMultiplier,
   stepGame,
@@ -443,23 +444,27 @@ test('motor del minijuego: reacciones de clientes (sin producto, resbalón, asco
   a.equal(cStock.reactionText, '¡No hay Abarrotes!');
   a.equal(sStock.customersLost, 1);
 
-  // 2. Slipping on a spill -> falls ('slipping'), plays 'slip', then gets up furious ('slip')
-  const sSlip = createInitialState('shift', 'morning', 'playing');
-  sSlip.spawnTimer = 999;
-  sSlip.messes.push({
-    id: 801,
-    x: 240,
-    y: 220,
-    kind: 'spill',
-    color: '#f97316',
-    progress: 0,
-    size: 16,
-  });
-  sSlip.customers.push({
-    id: 702,
+  // 2a. With cleanliness >= 30%, customer walks right over a spill with NO slip or complaint!
+  const sSafeSlip = createInitialState('shift', 'morning', 'playing');
+  sSafeSlip.spawnTimer = 999;
+  sSafeSlip.cleanliness = 45;
+  sSafeSlip.messes = [
+    {
+      id: 800,
+      x: 240,
+      y: 220,
+      kind: 'spill',
+      color: '#f97316',
+      progress: 0,
+      size: 16,
+      age: 3,
+    },
+  ];
+  sSafeSlip.customers.push({
+    id: 7020,
     kind: 'normal',
     shirtColor: '#3b82f6',
-    x: 220,
+    x: 228,
     y: 220,
     targetX: 300,
     targetY: 220,
@@ -481,16 +486,88 @@ test('motor del minijuego: reacciones de clientes (sin producto, resbalón, asco
     baseScore: 100,
     hopCooldown: 5,
   });
-  stepGame(sSlip, 0.05, rng);
+  stepGame(sSafeSlip, 0.1, rng);
+  a.equal(
+    sSafeSlip.customers.find((c) => c.id === 7020)!.state,
+    'browsing',
+    'Con limpieza >= 30% ningún cliente debe tropezar ni molestarse con la basura',
+  );
+
+  // 2b. With cleanliness < 30%, slipping on a spill -> falls ('slipping'), plays 'slip', leaves furious
+  const sSlip = createInitialState('shift', 'morning', 'playing');
+  sSlip.spawnTimer = 999;
+  sSlip.cleanliness = 20;
+  sSlip.messes = [
+    {
+      id: 801,
+      x: 240,
+      y: 220,
+      kind: 'spill',
+      color: '#f97316',
+      progress: 0,
+      size: 16,
+      age: 3,
+    },
+  ];
+  sSlip.customers.push({
+    id: 702,
+    kind: 'normal',
+    shirtColor: '#3b82f6',
+    x: 224,
+    y: 220,
+    targetX: 300,
+    targetY: 220,
+    state: 'browsing',
+    registerIndex: 0,
+    shoppingList: [1],
+    shoppingIndex: 0,
+    carriedItems: [],
+    missedItems: 0,
+    browseTimer: 0,
+    browseDuration: 0.5,
+    checkoutProgress: 0,
+    checkoutDuration: 2,
+    patience: 20,
+    maxPatience: 20,
+    stockDrain: 1,
+    dirtAmount: 2,
+    saleCents: 8000,
+    baseScore: 100,
+    hopCooldown: 5,
+  });
+  stepGame(sSlip, 0.08, rng);
   const cSlip = sSlip.customers.find((c) => c.id === 702)!;
-  a.equal(cSlip.state, 'slipping', 'Debe caerse al pisar un charco');
+  a.equal(cSlip.state, 'slipping', 'Debe caerse al pisar un charco cuando limpieza < 30%');
   a.ok(sSlip.soundQueue.includes('slip'), 'Debe disparar sonido de resbalón');
   for (let i = 0; i < 22; i++) stepGame(sSlip, 0.05, rng);
   a.equal(cSlip.state, 'leaving_angry', 'Tras caerse debe levantarse e irse enojado');
   a.equal(cSlip.reason, 'slip');
   a.equal(sSlip.customersLost, 1);
 
-  // 3. Filthy floor -> customer leaves disgusted ('dirt', '¡Qué asco!')
+  // 2c. Verify randomized partial initial store (never 100%) and ebb-and-flow customer waves
+  for (const seedVal of [0.05, 0.45, 0.92]) {
+    const init = createInitialState('shift', 'morning', 'playing', undefined, () => seedVal);
+    a.ok(
+      init.stock >= 40 && init.stock <= 75,
+      `Surtido inicial debe estar entre 40% y 75% (${init.stock}%)`,
+    );
+    a.ok(init.stock < 100, 'Surtido inicial nunca debe empezar en 100%');
+    a.ok(
+      init.cleanliness >= 40 && init.cleanliness <= 72,
+      `Limpieza inicial debe estar entre 40% y 72% (${init.cleanliness}%)`,
+    );
+    a.ok(init.messes.length >= 2, 'La tienda debe iniciar con algo de suciedad visible en el piso');
+  }
+  const openRate = getShiftSpawnInterval(2, 0);
+  const peakRate = getShiftSpawnInterval(52, 12);
+  const lullRate = getShiftSpawnInterval(76, 0);
+  a.ok(openRate > peakRate * 2, 'El inicio debe ser mucho más tranquilo que el pico');
+  a.ok(
+    lullRate > peakRate * 2,
+    'Después del pico debe bajar la intensidad para rellenar y limpiar',
+  );
+
+  // 3. Filthy floor (< 30%) -> customer leaves disgusted ('dirt', '¡Qué asco!')
   const sDirt = createInitialState('shift', 'morning', 'playing');
   sDirt.spawnTimer = 999;
   sDirt.cleanliness = 10;

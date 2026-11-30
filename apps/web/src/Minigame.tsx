@@ -930,9 +930,7 @@ export default function Minigame({
               </div>
             </div>
 
-            <div
-              className={`mg-meter ${hud.cleanliness < 45 || hud.messCount >= 6 ? 'danger' : ''}`}
-            >
+            <div className={`mg-meter ${hud.cleanliness < 30 ? 'danger' : ''}`}>
               <div className="mg-meter-label">
                 <Sparkles size={13} />
                 <span>Limpieza</span>
