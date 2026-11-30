@@ -1041,7 +1041,10 @@ export default function Minigame({
                   </div>
                   <div className="mg-title-meta">
                     <h2>Hora Pico en Mostrador</h2>
-                    <p>Elige 3 personajes para tu turno · Toca o arrastra para moverlos</p>
+                    <p>
+                      Elige 3 personajes · Atender da más puntos; surte y limpia para no perder
+                      clientes
+                    </p>
                   </div>
                   <span
                     className={`mg-team-count ${selectedTeam.length === 3 ? 'ready' : 'pending'}`}

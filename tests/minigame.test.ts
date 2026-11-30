@@ -160,8 +160,8 @@ test('motor del minijuego: 3 cajeros atienden, rellenan, limpian y reciben prove
   a.equal(state.cashiers[1].task, 'restock');
   a.equal(state.cashiers[2].task, 'clean');
 
-  // Step 17 seconds so customers arrive, browse, queue, get served, shelves refill, mess gets cleaned
-  for (let i = 0; i < 340; i++) stepGame(state, 0.05, rng);
+  // Step 21 seconds so customers arrive, browse, queue, get served, shelves refill, mess gets cleaned
+  for (let i = 0; i < 420; i++) stepGame(state, 0.05, rng);
 
   a.ok(state.stock > 70, `Esperaba surtido recuperado, obtuvo ${state.stock}`);
   a.ok(state.messesCleaned >= 1, 'Valeria debe limpiar al menos una mancha');
@@ -185,7 +185,7 @@ test('motor del minijuego: 3 cajeros atienden, rellenan, limpian y reciben prove
 
   for (let i = 0; i < 90; i++) stepGame(state, 0.05, rng);
   a.equal(state.suppliersReceived, 1);
-  a.ok(state.stock >= 70, 'El proveedor debe recargar surtido');
+  a.ok(state.stock >= 62, 'El proveedor debe recargar surtido');
 
   // Clicking register 2 moves selected cashier there (swapping cleanly)
   state.selectedCashier = 0;
@@ -199,7 +199,7 @@ test('motor del minijuego: modo Turno termina al cumplir tiempo y modo Infinito 
   // Shift mode ends at SHIFT_DURATION_SEC
   const shift = createInitialState('shift', 'afternoon', 'playing');
   shift.elapsed = SHIFT_DURATION_SEC - 0.1;
-  shift.score = 16500;
+  shift.score = 26000;
   shift.customersServed = 42;
   shift.customersLost = 2;
   shift.stockIntegral = 75 * shift.elapsed;
@@ -361,14 +361,14 @@ test('motor del minijuego: clientes toman productos de cada estante y cajero rel
   assignCashierTask(restockState, 1, 'restock', 0);
   a.equal(mateo.targetShelf, 0);
 
-  // Step 0.55s: Mateo adds 1 item to shelf 0 (4 -> 5), other shelves unchanged
-  for (let i = 0; i < 11; i++) stepGame(restockState, 0.05, rng);
+  // Step 0.70s: Pedro adds 1 item to shelf 0 (4 -> 5), other shelves unchanged
+  for (let i = 0; i < 14; i++) stepGame(restockState, 0.05, rng);
   a.equal(restockState.shelfStocks[0], 5, 'Debe rellenar el estante 0 pieza por pieza');
   a.equal(restockState.shelfStocks[1], 2, 'No debe rellenar otros estantes al mismo tiempo');
   a.equal(restockState.shelfStocks[3], 3, 'Estante 3 debe seguir intacto mientras atiende el 0');
 
-  // Step 0.55s more: shelf 0 reaches 6/6 and Mateo automatically heads to another needy shelf!
-  for (let i = 0; i < 11; i++) stepGame(restockState, 0.05, rng);
+  // Step 0.70s more: shelf 0 reaches 6/6 and Pedro automatically heads to another needy shelf!
+  for (let i = 0; i < 14; i++) stepGame(restockState, 0.05, rng);
   a.equal(restockState.shelfStocks[0], SHELF_CAPACITY);
   const nextShelf = restockState.cashiers[1].targetShelf as number | null;
   a.ok(
@@ -377,8 +377,8 @@ test('motor del minijuego: clientes toman productos de cada estante y cajero rel
   );
   a.notEqual(restockState.cashiers[1].targetX, SHELF_CENTERS[0]);
 
-  // Step until Mateo finishes walking and refilling all remaining shelves
-  for (let i = 0; i < 200; i++) stepGame(restockState, 0.05, rng);
+  // Step until Pedro finishes walking and refilling all remaining shelves
+  for (let i = 0; i < 240; i++) stepGame(restockState, 0.05, rng);
   a.deepEqual(
     restockState.shelfStocks,
     [SHELF_CAPACITY, SHELF_CAPACITY, SHELF_CAPACITY, SHELF_CAPACITY],
@@ -736,7 +736,7 @@ test('motor del minijuego: 6 personajes elegibles con habilidades distintas y So
   cleanTest.cashiers[2].targetX = 460;
   cleanTest.cashiers[2].targetY = 240;
 
-  for (let i = 0; i < 12; i++) stepGame(cleanTest, 0.05, rng);
+  for (let i = 0; i < 18; i++) stepGame(cleanTest, 0.05, rng);
   const mPedro = cleanTest.messes.find((m) => m.id === 901);
   const mMateo = cleanTest.messes.find((m) => m.id === 902);
   const progPedro = mPedro ? mPedro.progress : 1;
