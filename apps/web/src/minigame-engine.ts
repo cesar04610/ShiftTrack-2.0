@@ -344,6 +344,7 @@ export function createInitialState(
   shiftPeriod: ShiftPeriod = 'morning',
   status: GameStatus = 'playing',
   teamIds: readonly CharacterId[] = DEFAULT_TEAM,
+  rng: () => number = Math.random,
 ): GameState {
   // Ensure 3 valid unique characters
   const chosen: CharacterId[] = [];
@@ -382,8 +383,55 @@ export function createInitialState(
     };
   });
 
-  // Start the shift cleanly stocked (6/6 on every shelf) so the opening feels welcoming!
-  const shelfStocks: [number, number, number, number] = [6, 6, 6, 6];
+  // Start each shift with partially stocked shelves (random ~42%–75%, never 100%)
+  const targetItems = 10 + Math.floor(rng() * 9); // 10..18 out of 24 slots
+  const shelfStocks: [number, number, number, number] = [2, 2, 2, 2];
+  let remaining = targetItems - 8;
+  for (let step = 0; step < remaining; step++) {
+    const startIdx = Math.floor(rng() * SHELF_COUNT);
+    for (let offset = 0; offset < SHELF_COUNT; offset++) {
+      const idx = (startIdx + offset) % SHELF_COUNT;
+      if (shelfStocks[idx] < SHELF_CAPACITY - 1) {
+        shelfStocks[idx] += 1;
+        break;
+      }
+    }
+  }
+  // Slightly vary shelves while preserving the exact total (each stays within 1..5)
+  for (let pass = 0; pass < 3; pass++) {
+    const a = Math.floor(rng() * SHELF_COUNT);
+    const b = Math.floor(rng() * SHELF_COUNT);
+    if (a !== b && shelfStocks[a] > 1 && shelfStocks[b] < SHELF_CAPACITY - 1) {
+      shelfStocks[a] -= 1;
+      shelfStocks[b] += 1;
+    }
+  }
+
+  // Start partially dirty (random 40%–72%, never 100%) with matching floor messes
+  const initialClean = 40 + Math.floor(rng() * 33); // 40..72%
+  const initialMessCount = clamp(Math.round((86 - initialClean) / 12), 2, 4);
+  const messSpots = [
+    { x: 165, y: 215 },
+    { x: 315, y: 245 },
+    { x: 465, y: 210 },
+    { x: 565, y: 262 },
+  ];
+  const initialMesses: Mess[] = [];
+  let nextEntityId = 1;
+  const messKinds: Mess['kind'][] = ['wrapper', 'tracks', 'spill'];
+  for (let i = 0; i < initialMessCount; i++) {
+    const spot = messSpots[i % messSpots.length];
+    initialMesses.push({
+      id: nextEntityId++,
+      x: clamp(spot.x + (rng() - 0.5) * 38, 120, 610),
+      y: clamp(spot.y + (rng() - 0.5) * 30, 182, 286),
+      kind: messKinds[(i + Math.floor(rng() * messKinds.length)) % messKinds.length],
+      color: MESS_COLORS[Math.floor(rng() * MESS_COLORS.length)],
+      progress: 0,
+      size: 13 + rng() * 3.5,
+      age: 2,
+    });
+  }
 
   return {
     matchId: makeUuid(),
@@ -394,7 +442,7 @@ export function createInitialState(
     timeLeft: mode === 'shift' ? SHIFT_DURATION_SEC : 0,
     wave: 1,
     rushTimeLeft: 0,
-    nextRushAt: mode === 'shift' ? 58 : 54,
+    nextRushAt: mode === 'shift' ? 46 : 54,
     boostTimeLeft: 0,
     boostsTriggered: 0,
     comboBoostCooldown: 0,
@@ -412,27 +460,27 @@ export function createInitialState(
     maxLives: ENDLESS_MAX_LIVES,
     shelfStocks,
     stock: calcStockPercent(shelfStocks),
-    cleanliness: 96,
+    cleanliness: initialClean,
     stockIntegral: 0,
     cleanIntegral: 0,
     selectedCashier: 0,
     cashiers,
     customers: [],
-    messes: [],
+    messes: initialMesses,
     supplier: {
       active: false,
       timeLeft: 0,
       maxTime: 24,
       progress: 0,
-      duration: 2.5,
+      duration: 2.75,
       company: SUPPLIER_COMPANIES[0],
     },
     floatingTexts: [],
     sparkles: [],
     flyingItems: [],
-    spawnTimer: 1.0,
+    spawnTimer: 1.6,
     supplierCooldown: 30,
-    nextEntityId: 1,
+    nextEntityId,
     grade: '',
     banner: null,
     soundQueue: [],
@@ -820,10 +868,10 @@ function spawnCustomer(state: GameState, rng: () => number) {
       scorePerItem: number;
     }
   > = {
-    normal: { patience: 30, dirt: 3.4, centsPerItem: 7500, scorePerItem: 78 },
-    cart: { patience: 34, dirt: 5.0, centsPerItem: 9500, scorePerItem: 92 },
-    rushed: { patience: 21, dirt: 3.0, centsPerItem: 8000, scorePerItem: 145 },
-    messy: { patience: 27, dirt: 10.5, centsPerItem: 7500, scorePerItem: 82 },
+    normal: { patience: 33, dirt: 3.2, centsPerItem: 7500, scorePerItem: 78 },
+    cart: { patience: 37, dirt: 4.8, centsPerItem: 9500, scorePerItem: 92 },
+    rushed: { patience: 23, dirt: 2.8, centsPerItem: 8000, scorePerItem: 145 },
+    messy: { patience: 30, dirt: 10.0, centsPerItem: 7500, scorePerItem: 82 },
   };
 
   const s = specs[kind];
@@ -849,9 +897,9 @@ function spawnCustomer(state: GameState, rng: () => number) {
     carriedItems: [],
     missedItems: 0,
     browseTimer: 0,
-    browseDuration: 0.82,
+    browseDuration: 0.9,
     checkoutProgress: 0,
-    checkoutDuration: 1.25 + shoppingList.length * 0.9,
+    checkoutDuration: 1.38 + shoppingList.length * 0.99,
     patience: s.patience,
     maxPatience: s.patience,
     stockDrain: shoppingList.length * 4.2,
@@ -869,11 +917,42 @@ export function computeGrade(state: GameState): 'S' | 'A' | 'B' | 'C' | 'D' {
   const avgClean = state.elapsed > 0 ? state.cleanIntegral / state.elapsed : state.cleanliness;
   const upkeep = (avgStock + avgClean) / 2;
 
-  if (state.score >= 21000 && satisfaction >= 0.88 && upkeep >= 68) return 'S';
-  if (state.score >= 14500 && satisfaction >= 0.78 && upkeep >= 55) return 'A';
-  if (state.score >= 8500 && satisfaction >= 0.65 && upkeep >= 42) return 'B';
-  if (state.score >= 3500 && satisfaction >= 0.45) return 'C';
+  if (state.score >= 18000 && satisfaction >= 0.88 && upkeep >= 64) return 'S';
+  if (state.score >= 12000 && satisfaction >= 0.78 && upkeep >= 52) return 'A';
+  if (state.score >= 7000 && satisfaction >= 0.65 && upkeep >= 40) return 'B';
+  if (state.score >= 3000 && satisfaction >= 0.45) return 'C';
   return 'D';
+}
+
+/**
+ * Dynamic shift customer arrival rhythm (ebb-and-flow):
+ * - Very light opening (0–26s) so players can organize initial partial shelves & messes
+ * - Gradual build-up (26–46s)
+ * - Peak #1 (46–64s) -> Calm breather #1 (64–92s) to restock & clean
+ * - Peak #2 (92–112s) -> Calm breather #2 (112–132s) -> Lively closing stretch (132–150s)
+ */
+export function getShiftSpawnInterval(elapsed: number, rushTimeLeft: number): number {
+  if (rushTimeLeft > 0) {
+    return elapsed >= 85 ? 2.6 : 2.9;
+  }
+  if (elapsed < 26) {
+    // Very calm opening: starts around 8.6 s and eases gently to 6.4 s
+    return 8.6 - (elapsed / 26) * 2.2;
+  }
+  if (elapsed < 46) {
+    // Rising toward first peak
+    return 5.4 - ((elapsed - 26) / 20) * 1.1;
+  }
+  if (elapsed < 92) {
+    // Breather after Peak #1: quiet window so team can restock and clean
+    return 8.8;
+  }
+  if (elapsed < 132) {
+    // Breather after Peak #2: second calm recovery window
+    return 8.4;
+  }
+  // Lively final closing stretch
+  return 4.1;
 }
 
 function loseCustomer(
@@ -905,6 +984,8 @@ function loseCustomer(
 }
 
 function trySlipOnSpill(state: GameState, cust: Customer, rng: () => number): boolean {
+  // Customers are NOT bothered by floor messes while cleanliness is 30% or higher!
+  if (state.cleanliness >= 30) return false;
   for (const m of state.messes) {
     if (
       m.kind !== 'spill' ||
@@ -916,7 +997,7 @@ function trySlipOnSpill(state: GameState, cust: Customer, rng: () => number): bo
     const d = Math.hypot(cust.x - m.x, cust.y - m.y);
     if (d <= m.size + 9) {
       cust.slippedMessId = m.id;
-      const slipChance = state.messes.length >= 4 ? 0.52 : state.messes.length >= 2 ? 0.28 : 0.16;
+      const slipChance = state.cleanliness < 18 ? 0.44 : 0.26;
       if (rng() < slipChance) {
         cust.state = 'slipping';
         cust.slipTimer = 0.95;
@@ -998,9 +1079,17 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
 
   if (state.rushTimeLeft > 0) {
     state.rushTimeLeft = Math.max(0, state.rushTimeLeft - dt);
+    if (state.rushTimeLeft === 0 && state.mode === 'shift') {
+      state.banner = {
+        text: '🌿 Bajó la gente · ¡Aprovecha para rellenar y limpiar!',
+        tone: 'good',
+        timeLeft: 4.5,
+      };
+    }
   } else if (state.elapsed >= state.nextRushAt) {
-    state.rushTimeLeft = 14;
-    state.nextRushAt = state.elapsed + (state.mode === 'shift' ? 62 : 56);
+    const isSecondPeak = state.elapsed >= 80;
+    state.rushTimeLeft = state.mode === 'shift' ? (isSecondPeak ? 20 : 18) : 14;
+    state.nextRushAt = state.mode === 'shift' ? (isSecondPeak ? 999 : 92) : state.elapsed + 58;
     state.banner = { text: '¡HORA PICO! Llegan oleadas de clientes', tone: 'rush', timeLeft: 4.2 };
     state.soundQueue.push('rush');
   }
@@ -1011,7 +1100,7 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
     if (state.supplier.timeLeft <= 0) {
       state.supplier.active = false;
       state.supplier.progress = 0;
-      state.supplierCooldown = 32 + rng() * 10;
+      state.supplierCooldown = 34 + rng() * 10;
       addFloatingText(
         state,
         SUPPLIER_SPOT.x - 10,
@@ -1032,7 +1121,7 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
         timeLeft: 24,
         maxTime: 24,
         progress: 0,
-        duration: 2.5,
+        duration: 2.75,
         company: SUPPLIER_COMPANIES[Math.floor(rng() * SUPPLIER_COMPANIES.length)],
       };
       state.banner = {
@@ -1044,25 +1133,27 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
     }
   }
 
-  // Customer spawning — relaxed enjoyable ramp (+10% extra calm pace)
-  const baseInterval =
+  // Customer spawning — calm opening -> peaks -> breathers to restock & clean (-10% slower)
+  const spawnInterval =
     state.mode === 'shift'
-      ? Math.max(2.75, 5.3 - (state.elapsed / SHIFT_DURATION_SEC) * 2.55)
-      : Math.max(1.85, 4.8 - (state.wave - 1) * 0.35);
-  const spawnInterval = state.rushTimeLeft > 0 ? baseInterval * 0.76 : baseInterval;
+      ? getShiftSpawnInterval(state.elapsed, state.rushTimeLeft)
+      : (() => {
+          const base = Math.max(2.05, 5.3 - (state.wave - 1) * 0.35);
+          return state.rushTimeLeft > 0 ? base * 0.78 : base;
+        })();
 
   state.spawnTimer -= dt;
   if (state.spawnTimer <= 0) {
     spawnCustomer(state, rng);
-    state.spawnTimer = spawnInterval * (0.82 + rng() * 0.36);
+    state.spawnTimer = spawnInterval * (0.85 + rng() * 0.3);
   }
 
   // Keep shelfStocks synchronized if state.stock was externally adjusted (e.g. in tests)
   syncShelvesFromPercentIfNeeded(state);
 
-  // Move & work cashiers (accelerated +35% during Café Express!)
+  // Move & work cashiers (-10% calmer base speed; accelerated +35% during Café Express!)
   const boostMult = state.boostTimeLeft > 0 ? 1.35 : 1;
-  const cashierSpeed = 215 * boostMult;
+  const cashierSpeed = 194 * boostMult;
   for (const c of state.cashiers) {
     if (c.task === 'clean') {
       const currentMess =
@@ -1103,12 +1194,12 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
       const step = Math.min(dist, cashierSpeed * dt);
       c.x += (dx / dist) * step;
       c.y += (dy / dist) * step;
-      c.workAnim += dt * 9 * boostMult;
+      c.workAnim += dt * 8.1 * boostMult;
     } else {
       c.x = c.targetX;
       c.y = c.targetY;
       c.moving = false;
-      c.workAnim += dt * 5.5 * boostMult;
+      c.workAnim += dt * 5.0 * boostMult;
 
       // Perform assigned work using THIS character's real skill levels!
       if (c.task === 'restock' && c.targetShelf !== null) {
@@ -1116,14 +1207,14 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
         if (state.shelfStocks[shelfIdx] < SHELF_CAPACITY) {
           const mult = skillMultiplier(c.skills.restock) * boostMult;
           c.restockTimer += dt * mult;
-          if (c.restockTimer >= 0.62) {
-            c.restockTimer -= 0.62;
+          if (c.restockTimer >= 0.68) {
+            c.restockTimer -= 0.68;
             const slotIdx = state.shelfStocks[shelfIdx];
             state.shelfStocks[shelfIdx] += 1;
             syncStockPercent(state);
             const slotPos = shelfSlotPos(shelfIdx, slotIdx);
             const itemColor = SHELF_ITEM_COLORS[shelfIdx][slotIdx % SHELF_CAPACITY];
-            addFlyingItem(state, c.x, c.y - 8, slotPos.x, slotPos.y, shelfIdx, itemColor, 0.34);
+            addFlyingItem(state, c.x, c.y - 8, slotPos.x, slotPos.y, shelfIdx, itemColor, 0.36);
             spawnSparkles(state, slotPos.x, slotPos.y, '#10b981', 4, rng);
             state.soundQueue.push('restock');
 
@@ -1156,8 +1247,8 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
         const mess =
           c.targetMessId !== null ? state.messes.find((m) => m.id === c.targetMessId) : undefined;
         if (mess) {
-          mess.progress += (dt * mult) / 1.5;
-          state.cleanliness = clamp(state.cleanliness + 5.5 * mult * dt, 0, 100);
+          mess.progress += (dt * mult) / 1.65;
+          state.cleanliness = clamp(state.cleanliness + 5.0 * mult * dt, 0, 100);
           if (mess.progress >= 1) {
             state.messes = state.messes.filter((m) => m.id !== mess.id);
             c.targetMessId = null;
@@ -1170,7 +1261,7 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
           }
         } else {
           // Polish general cleanliness when no big spills remain
-          state.cleanliness = clamp(state.cleanliness + 14 * mult * dt, 0, 100);
+          state.cleanliness = clamp(state.cleanliness + 12.6 * mult * dt, 0, 100);
           if (state.cleanliness >= 100 && state.messes.length === 0) {
             addFloatingText(state, c.x, c.y - 24, '¡Piso reluciente!', '#0284c7');
             spawnSparkles(state, c.x, c.y, '#38bdf8', 7, rng);
@@ -1246,8 +1337,8 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
     }
   }
 
-  // Update browsing, slipping & leaving customers (relaxed enjoyable walking pace!)
-  const custSpeed = 108;
+  // Update browsing, slipping & leaving customers (-10% calmer walking pace!)
+  const custSpeed = 97;
   for (const cust of state.customers) {
     if (cust.reactionTimer && cust.reactionTimer > 0) {
       cust.reactionTimer = Math.max(0, cust.reactionTimer - dt);
@@ -1269,7 +1360,7 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
         const step = Math.min(dist, custSpeed * dt);
         cust.x += (dx / dist) * step;
         cust.y += (dy / dist) * step;
-        // Walking over an uncleaned spill can make the customer slip & fall!
+        // Walking over a spill can only trip customers when cleanliness drops below 30%
         if (trySlipOnSpill(state, cust, rng)) continue;
       } else {
         cust.browseTimer += dt;
@@ -1291,7 +1382,7 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
               cust.y - 6,
               shelfIdx,
               itemColor,
-              0.36,
+              0.38,
             );
             cust.carriedItems.push({ shelfIndex: shelfIdx, color: itemColor });
           } else {
@@ -1339,11 +1430,8 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
             continue;
           }
 
-          // Leave disgusted if the store floor is filthy!
-          if (
-            state.cleanliness <= 18 ||
-            (state.cleanliness < 40 && state.messes.length >= 5 && rng() < 0.52)
-          ) {
+          // Only leave disgusted when cleanliness drops BELOW 30%!
+          if (state.cleanliness < 30 && (state.cleanliness <= 15 || rng() < 0.45)) {
             loseCustomer(state, cust, 'dirt', '¡Qué asco!');
             continue;
           }
@@ -1359,7 +1447,7 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
           const count = cust.carriedItems.length;
           const perItemSale = cust.kind === 'cart' ? 9500 : cust.kind === 'rushed' ? 8000 : 7500;
           const perItemScore = cust.kind === 'rushed' ? 145 : cust.kind === 'cart' ? 92 : 78;
-          cust.checkoutDuration = 1.25 + count * 0.9;
+          cust.checkoutDuration = 1.38 + count * 0.99;
           cust.saleCents = perItemSale * count;
           cust.baseScore = perItemScore * count;
 
@@ -1371,7 +1459,7 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
       const dx = cust.targetX - cust.x;
       const dy = cust.targetY - cust.y;
       const dist = Math.hypot(dx, dy);
-      const leaveSpeed = cust.state === 'leaving_angry' ? 148 : 126;
+      const leaveSpeed = cust.state === 'leaving_angry' ? 133 : 113;
       if (dist > 4) {
         const step = Math.min(dist, leaveSpeed * dt);
         cust.x += (dx / dist) * step;
@@ -1382,10 +1470,9 @@ export function stepGame(state: GameState, rawDt: number, rng: () => number = Ma
     }
   }
 
-  // Process register queues & checkouts
+  // Process register queues & checkouts (dirt ONLY bothers customers below 30% cleanliness!)
   const stockPenalty = state.stock <= 10 ? 2.1 : state.stock < 35 ? 1.35 : 1;
-  const dirtPenalty =
-    state.cleanliness <= 15 ? 2.1 : state.cleanliness < 40 || state.messes.length >= 5 ? 1.35 : 1;
+  const dirtPenalty = state.cleanliness < 15 ? 2.0 : state.cleanliness < 30 ? 1.35 : 1;
   const envPatienceMult = Math.max(stockPenalty, dirtPenalty);
 
   for (let reg = 0; reg < 3; reg++) {
