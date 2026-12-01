@@ -39,7 +39,7 @@ async function load(req: express.Request) {
   return { b, from: q.from, to: q.to };
 }
 
-async function build(db: pg.PoolClient, zone: string, from: string, to: string) {
+export async function build(db: pg.PoolClient, zone: string, from: string, to: string) {
   const day = (column: string) => `(${column} AT TIME ZONE $3)::date`;
   const args = [from, to, zone];
   // Only the time-zone queries use $3, so each query gets just the parameters it names.

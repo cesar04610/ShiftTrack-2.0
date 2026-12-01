@@ -9,6 +9,7 @@ const { reports } = await import('../apps/api/src/reports.js');
 const { metrics } = await import('../apps/api/src/metrics.js');
 const { supplierImport } = await import('../apps/api/src/supplier-import.js');
 const { sales } = await import('../apps/api/src/sales.js');
+const { oauth } = await import('../apps/api/src/oauth.js');
 const { commandSchema } = await import('../apps/api/src/commands.js');
 const paths: Record<string, any> = {};
 function inspect(stack: any[], prefix: string) {
@@ -18,13 +19,14 @@ function inspect(stack: any[], prefix: string) {
     const path = (prefix + route).replace(/:([A-Za-z_]+)/g, '{$1}');
     // Routes declared on the app carry /api/v1; compare without it.
     const bare = path.replace(/^\/api\/v1/, '');
-    const publicPath = [
-      '/auth/login',
-      '/auth/logout-on-close',
-      '/devices/challenge',
-      '/devices/session',
-      '/health',
-    ].includes(bare);
+    const publicPath =
+      [
+        '/auth/login',
+        '/auth/logout-on-close',
+        '/devices/challenge',
+        '/devices/session',
+        '/health',
+      ].includes(bare) || /^\/(\.well-known|api\/oauth)\//.test(bare);
     const devicePath =
       bare.startsWith('/devices/state') ||
       bare.startsWith('/devices/pause-ack') ||
@@ -54,6 +56,8 @@ function inspect(stack: any[], prefix: string) {
   }
 }
 inspect((app as any).router.stack, '');
+// Conexiones con IA: las rutas de Configuración llevan /api/v1; OAuth y descubrimiento, no.
+inspect((oauth as any).stack, '');
 for (const path of Object.keys(paths))
   if (path.startsWith('/api/v1')) {
     paths[path.slice(7)] = paths[path];

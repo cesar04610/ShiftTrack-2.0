@@ -359,6 +359,35 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
     case 'auth.password_change':
       add('Resultado', 'El usuario cambió su contraseña y sus sesiones se cerraron');
       break;
+    case 'mcp.authorize':
+      add('Aplicación', p.client);
+      add('Regresa a', p.destination);
+      add('Permiso', 'Solo lectura de esta sucursal');
+      break;
+    case 'mcp.query':
+      add('Aplicación', p.client);
+      add('Consulta', p.tool);
+      add(
+        'Periodo',
+        p.desde && p.hasta
+          ? p.desde === p.hasta
+            ? day(p.desde)
+            : `${day(p.desde)} a ${day(p.hasta)}`
+          : undefined,
+      );
+      for (const [key, label] of [
+        ['proveedor', 'Proveedor'],
+        ['persona', 'Persona'],
+        ['estado', 'Estado'],
+        ['accion', 'Acción'],
+      ])
+        add(label, p[key]);
+      if (p.solo_con_diferencia) add('Filtro', 'Solo con diferencia');
+      break;
+    case 'mcp.revoke':
+      add('Aplicación', p.client);
+      add('Resultado', 'La IA ya no puede consultar esta sucursal');
+      break;
     case 'branch.deactivate':
       add('Sucursal', p.name);
       break;

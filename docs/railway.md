@@ -18,15 +18,16 @@ Railway tiene configurado `dockerfilePath=infra/Dockerfile` mediante su API. Los
 
 Variables runtime:
 
-| Variable                    | Configuración                                                                                                          |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `NODE_ENV`                  | `production` (ya en la imagen)                                                                                         |
-| `DATABASE_URL`              | Secreto con el rol `shifttrack_app`, nunca el propietario de tablas                                                    |
-| `RAILWAY_VOLUME_MOUNT_PATH` | `/data`, proporcionado por Railway al adjuntar el volumen                                                              |
-| `MEDIA_VOLUME_ROOT`         | `/data` si se usa un proveedor que no inyecta la variable anterior                                                     |
-| `MEDIA_LOCAL_DIR`           | Opcional; por defecto `<volumen>/media`                                                                                |
-| `WEB_DIST_DIR`              | `/app/apps/web/dist` (ya en la imagen)                                                                                 |
-| `TZ`                        | `UTC` (ya en la imagen). No cambiarla: con una zona adelantada a UTC las fechas de turnos y alertas se recorren un día |
+| Variable                    | Configuración                                                                                                                                              |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NODE_ENV`                  | `production` (ya en la imagen)                                                                                                                             |
+| `DATABASE_URL`              | Secreto con el rol `shifttrack_app`, nunca el propietario de tablas                                                                                        |
+| `RAILWAY_VOLUME_MOUNT_PATH` | `/data`, proporcionado por Railway al adjuntar el volumen                                                                                                  |
+| `MEDIA_VOLUME_ROOT`         | `/data` si se usa un proveedor que no inyecta la variable anterior                                                                                         |
+| `MEDIA_LOCAL_DIR`           | Opcional; por defecto `<volumen>/media`                                                                                                                    |
+| `WEB_DIST_DIR`              | `/app/apps/web/dist` (ya en la imagen)                                                                                                                     |
+| `MCP_PUBLIC_URL`            | Opcional. Dirección pública fija (p. ej. `https://dominio`) si la de la solicitud no sirve; por defecto se usa la del dominio con que llega cada solicitud |
+| `TZ`                        | `UTC` (ya en la imagen). No cambiarla: con una zona adelantada a UTC las fechas de turnos y alertas se recorren un día                                     |
 
 Crear un volumen para PostgreSQL y otro para fotografías, ambos en la misma región que el servicio. Mantener una sola réplica API. La API comprueba un montaje real en Linux antes de aceptar escritura en producción. El entrypoint prepara su carpeta y cambia a UID/GID 1000; la API no ejecuta como root. Los archivos usan permisos privados y la lectura comprueba tarea, empleado y sucursal.
 
@@ -95,6 +96,7 @@ La API de Railway rechazó `volumeInstanceBackupScheduleUpdate` con «Not Author
 | 017       | Borra `alerts`, `alert_settings` y `notification_outbox` solo si están vacías; con datos, las conserva.                        |
 | 018       | Ventas de respaldo: catálogo de productos (`products`, `product_catalogs`) y ventas (`sales`, `sale_items`).                   |
 | 019       | Notificaciones leídas (`alert_log.read_at`); los avisos existentes se conservan y quedan sin leer.                             |
+| 020       | Conexiones de IA por MCP con OAuth (`oauth_clients`, `oauth_requests`, `oauth_grants`, `oauth_codes`, `oauth_tokens`).         |
 
 **Permisos de tablas nuevas:** `provision.js` aplica `infra/runtime-role.sql` después de migrar, pero el pre-deploy automático (`migrate.js`) no lo hace. Una migración que cree tablas debe otorgar sus permisos a `shifttrack_app` con el bloque condicional de las migraciones 006, 010 y 014 (`IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='shifttrack_app')`). La 016 otorga además `DELETE` sobre `tasks`. Si la tabla necesita `DELETE`, agrégala también a `infra/runtime-role.sql` y a la lista local de `scripts/migrate.ts`.
 

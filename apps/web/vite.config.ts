@@ -21,11 +21,27 @@ export default defineConfig({
         clientsClaim: true,
         globPatterns: ['**/*.{js,css,html,svg,woff2}'],
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//],
+        navigateFallbackDenylist: [/^\/api\//, /^\/mcp$/, /^\/\.well-known\//],
         runtimeCaching: [],
       },
     }),
   ],
-  server: { port: 5173, strictPort: true, proxy: { '/api': 'http://127.0.0.1:8080' } },
-  preview: { port: 5173, host: '0.0.0.0', proxy: { '/api': 'http://127.0.0.1:8080' } },
+  server: {
+    port: 5173,
+    strictPort: true,
+    proxy: {
+      '/api': 'http://127.0.0.1:8080',
+      '/mcp': 'http://127.0.0.1:8080',
+      '/.well-known': 'http://127.0.0.1:8080',
+    },
+  },
+  preview: {
+    port: 5173,
+    host: '0.0.0.0',
+    proxy: {
+      '/api': 'http://127.0.0.1:8080',
+      '/mcp': 'http://127.0.0.1:8080',
+      '/.well-known': 'http://127.0.0.1:8080',
+    },
+  },
 });

@@ -18,6 +18,7 @@ import {
   deviceIdentity,
   verifySignature,
   digest,
+  recordFailedLogin,
 } from './security.js';
 import { processCommand, commandSchema } from './commands.js';
 import {
@@ -29,6 +30,8 @@ import {
   type User,
 } from '../../../packages/domain/index.js';
 import { reports } from './reports.js';
+import { oauth } from './oauth.js';
+import { mcp } from './mcp.js';
 import { metrics } from './metrics.js';
 import { modules } from './modules.js';
 import { supplierImport } from './supplier-import.js';
@@ -259,26 +262,6 @@ app.post(
   },
 );
 // A wrong password is logged under the branch of the account it tried, when that is unambiguous.
-async function recordFailedLogin(username: string, branchId?: string) {
-  const accounts = (
-    await pool.query(
-      `SELECT id,branch_id FROM users WHERE username=$1 AND deleted_at IS NULL AND branch_id IS NOT NULL
-       AND ($2::uuid IS NULL OR branch_id=$2)`,
-      [
-        username
-          .trim()
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .toLowerCase(),
-        branchId && branchId !== 'owner' ? branchId : null,
-      ],
-    )
-  ).rows;
-  if (accounts.length !== 1) return;
-  await transaction(accounts[0].branch_id, (db) =>
-    writeAudit(db, accounts[0].branch_id, accounts[0].id, 'auth.login_failed', {}),
-  );
-}
 async function reserveRegister(req: express.Request, heartbeat = false) {
   const user = await identity(req.headers.authorization);
   const selectedBranch = await context(user, req.body.branch_id, req.body.register_number === null);
@@ -1265,6 +1248,9 @@ app.use('/api/v1', sales);
 app.use('/api/v1', reports);
 app.use('/api/v1', metrics);
 app.use('/api/v1', modules);
+// Conexiones de IA: descubrimiento OAuth, inicio de sesión y autorización, y el servidor MCP.
+app.use(oauth);
+app.use(mcp);
 if (process.env.WEB_DIST_DIR) {
   const webDir = resolve(process.env.WEB_DIST_DIR);
   app.use('/api', (_req, res) =>

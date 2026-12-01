@@ -108,6 +108,22 @@ No incluye inventario, tickets impresos, precios de mayoreo, pagos mixtos ni can
 
 Las listas muestran primero 15 registros, con buscador y **Ver más**. **Descargar Excel** entrega todo el periodo, una hoja por tema. Reportes requiere conexión y permiso de administrador.
 
+## Conexiones con IA por MCP (diciembre 2026)
+
+Una IA compatible con MCP (Claude, Claude Code, ChatGPT y otras) puede **leer** la información de una sucursal y responder preguntas como «¿qué cortes no cuadraron esta semana?». No puede registrar, cambiar ni borrar nada.
+
+1. En **Configuración › Conexiones con IA** se copia la dirección del servidor: `https://<dominio de la app>/mcp`.
+2. En la IA se agrega un conector personalizado con esa dirección (en Claude Code: `claude mcp add --transport http mostrador https://<dominio>/mcp`).
+3. La IA abre una página de Mostrador. Un administrador inicia sesión con su usuario y contraseña, elige la sucursal (el dueño puede elegir cualquiera; un administrador, la suya) y pulsa **Autorizar**. Los empleados no pueden autorizar.
+
+Cada conexión lee una sola sucursal. Sus herramientas son las mismas cifras de Reportes: información de la sucursal y saldos, resumen del periodo con lo que requiere atención, ventas y cortes, gastos a proveedores, caja de proveedores, caja general, personal, tareas, faltantes y auditoría. Cada consulta cubre como máximo 93 días, y las listas llegan recortadas a 100 registros (la auditoría, en páginas de 50) con el total.
+
+La conexión deja de funcionar al desconectarla en Configuración (el dueño ve y desconecta todas las de la sucursal; un administrador, las que él autorizó), al cambiar la contraseña de quien la autorizó, al desactivar su cuenta o al eliminar la sucursal. Auditoría registra **IA conectada**, cada **Consulta de IA** (aplicación, consulta y periodo) e **IA desconectada**. Hay un límite de 60 consultas por minuto por conexión.
+
+Funciona con OAuth 2.1: registro dinámico de la aplicación, PKCE obligatorio, código de un solo uso válido 5 minutos, token de acceso de 1 hora y token de renovación de 30 días que cambia en cada uso. Un código o token de renovación presentado por segunda vez desconecta la conexión. Solo se guardan los hashes de tokens, códigos y secretos. Requiere conexión a Internet y la migración 020.
+
+Lo que lee la IA (nombres, montos, horarios) sale de Mostrador hacia el proveedor de esa IA. Conviene conectar solo las que el dueño apruebe.
+
 ## Métricas (noviembre 2026)
 
 **Métricas** (menú de administración, junto a Reportes) muestra tendencias de la sucursal elegida al iniciar sesión. Reportes lista cada registro; Métricas compara. Cada cifra se compara con el **periodo anterior de la misma duración**: con «30 días» (del 16 de octubre al 14 de noviembre), el anterior es del 16 de septiembre al 15 de octubre. Los periodos son 7 días, 30 días, Este mes, Mes pasado, 90 días, Este año u otro rango de hasta 400 días. Las gráficas se agrupan por día (hasta 92 días), semana (de lunes a domingo) o mes. La línea punteada es el periodo anterior, recorrido a las mismas fechas; donde no tiene registros, la línea se corta en lugar de marcar cero. Si el periodo anterior tiene menos del 80% de los días con registros del actual (por ejemplo, porque la sucursal empezó a usar la aplicación hace poco), el indicador lo avisa. Cada gráfica tiene un botón **Tabla** con las mismas cifras.

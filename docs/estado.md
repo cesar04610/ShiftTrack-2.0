@@ -8,6 +8,8 @@ Las ventas de respaldo (migración 018) cubren la venta en caja cuando SICAR fal
 
 Métricas cubre ventas, compras, proveedores, empleados, rentabilidad, control de efectivo, comparación entre sucursales y tendencia de alertas (`GET /api/v1/metrics` y, para el superadministrador, `GET /api/v1/metrics/branches` y `GET /api/v1/metrics/alerts`; sin migraciones). No hay métricas de productos ni de hora pico: el detalle por producto y hora solo existe en las ventas de respaldo, y SICAR no envía costos. No tiene descarga de Excel.
 
+Las conexiones con IA por MCP (migración 020) son de solo lectura y por sucursal. Se probaron con el cliente MCP oficial (registro, OAuth con PKCE, consultas y renovación), no todavía con Claude, ChatGPT o Meta Muse reales sobre el dominio de Railway. No se admiten documentos de metadatos de cliente (CIMD): las aplicaciones se registran de forma dinámica. ChatGPT puede pedir un plan que admita conectores personalizados, y la app de consumo de Meta Muse no documenta todavía cómo agregar un servidor MCP propio.
+
 Las fotografías confirmadas se eliminan automáticamente después de 30 días. Deben verificarse los respaldos de PostgreSQL y del volumen y ensayarse su restauración antes de depender de ellos. La pérdida del dispositivo o del perfil del navegador puede hacer perder datos offline pendientes.
 
 El worker completa las tareas por caja y turno de quien está trabajando y evalúa alertas; no envía correos. La aceptación operativa, la recuperación de dispositivos y las pruebas de restauración deben verificarse antes de dar por completo el piloto. No asumir el estado actual de producción a partir de resultados históricos de pruebas o despliegues.

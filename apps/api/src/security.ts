@@ -8,7 +8,8 @@ import {
   randomBytes,
 } from 'node:crypto';
 import argon2 from 'argon2';
-import { pool } from './db.js';
+import { pool, transaction } from './db.js';
+import { writeAudit } from './audit-detail.js';
 import { SESSION_HOURS, clockInAtLogin, clockOutAtLogout } from './attendance.js';
 import {
   assert,
@@ -289,4 +290,25 @@ export async function validateCommand(command: Command, deviceId: string) {
     'La cuenta cambió; conserva el pendiente para revisión.',
   );
   return grant;
+}
+// A failed sign-in is written to the audit log when the name points to exactly one account.
+export async function recordFailedLogin(username: string, branchId?: string) {
+  const accounts = (
+    await pool.query(
+      `SELECT id,branch_id FROM users WHERE username=$1 AND deleted_at IS NULL AND branch_id IS NOT NULL
+       AND ($2::uuid IS NULL OR branch_id=$2)`,
+      [
+        username
+          .trim()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase(),
+        branchId && branchId !== 'owner' ? branchId : null,
+      ],
+    )
+  ).rows;
+  if (accounts.length !== 1) return;
+  await transaction(accounts[0].branch_id, (db) =>
+    writeAudit(db, accounts[0].branch_id, accounts[0].id, 'auth.login_failed', {}),
+  );
 }

@@ -42,6 +42,7 @@ import { request, ApiError, download, imageUrl, hasOnlineSession } from './api';
 import SupplierImport from './SupplierImport';
 import SearchSelect from './SearchSelect';
 import Reports from './Reports';
+import AiConnections from './AiConnections';
 import Metrics from './Metrics';
 import SalesScreen, { ProductsAdmin, TurnSales, turnSales } from './Sales';
 import UserBoard from './UserBoard';
@@ -3009,6 +3010,16 @@ export default function App() {
                     </>
                   )}
                 </Card>
+              )}
+              {page === 'Configuración' && isAdmin && b?.active && (
+                <AiConnections
+                  key={branchId}
+                  branchId={branchId}
+                  zone={b.timezone}
+                  online={online}
+                  isOwner={user.role === 'superadmin'}
+                  onError={notify}
+                />
               )}
               {page === 'Contraseña' && (
                 <Card title="Cambiar mi contraseña">
