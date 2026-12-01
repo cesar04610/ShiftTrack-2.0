@@ -11,6 +11,7 @@ type Connection = {
   last_used_at: string | null;
   revoked_at: string | null;
   active: boolean;
+  all_branches: boolean;
 };
 
 const when = (value: string | null, zone: string) =>
@@ -96,6 +97,7 @@ export default function AiConnections({
                   </i>
                   <div>
                     <strong>{c.client_name}</strong>
+                    {c.all_branches && <small>Puede consultar todas las sucursales</small>}
                     <small>
                       {isOwner ? `Autorizó ${c.user_name} · ` : ''}conectada{' '}
                       {when(c.created_at, zone)}

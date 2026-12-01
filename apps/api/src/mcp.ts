@@ -116,14 +116,63 @@ function attention(r: any) {
   return list;
 }
 
-function server(b: Branch, auth: AuthInfo) {
+// "cuates", "Quates" and "QUATES" name the same branch: case, accents and c/qu/k sound alike.
+const sound = (text: string) =>
+  text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/qu/g, 'k')
+    .replace(/c(?=[aou])/g, 'k')
+    .replace(/z/g, 's')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
+function server(branches: Branch[], auth: AuthInfo) {
   const extra = auth.extra as { userId: string; client: string };
+  const many = branches.length > 1;
+  const names = branches.map((b) => b.name).join(', ');
+  // The branch a question is about: the one named, or the only one this connection can read.
+  const pick = (name?: string): Branch => {
+    if (!name) {
+      assert(!many, 'BRANCH_REQUIRED', `Indica la sucursal: ${names}.`, 400);
+      return branches[0];
+    }
+    const wanted = sound(name);
+    const exact = branches.filter((b) => sound(b.name) === wanted);
+    const found = exact.length
+      ? exact
+      : branches.filter((b) => sound(b.name).includes(wanted) || wanted.includes(sound(b.name)));
+    assert(
+      found.length === 1,
+      'BRANCH_NOT_FOUND',
+      many
+        ? `No encontré la sucursal "${name}". Disponibles: ${names}.`
+        : `Esta conexión solo puede consultar la sucursal ${names}.`,
+      400,
+    );
+    return found[0];
+  };
+  const branchArg = {
+    sucursal: z
+      .string()
+      .max(100)
+      .optional()
+      .describe(
+        many
+          ? `Sucursal a consultar (obligatoria): ${names}.`
+          : `Sucursal a consultar; esta conexión solo lee ${names}.`,
+      ),
+  };
   const mcp = new McpServer(
     { name: 'mostrador', title: 'Mostrador', version: '1.0.0' },
     {
       instructions:
-        `Datos de solo lectura de la sucursal "${b.name}" de Mostrador, una tienda en México. ` +
-        `Montos en pesos mexicanos. Las fechas son días de la sucursal (zona ${b.timezone}). ` +
+        (many
+          ? `Datos de solo lectura de las sucursales de Mostrador, una tienda en México: ${names}. ` +
+            'Indica la sucursal en el parámetro "sucursal" de cada herramienta; si la persona no dice cuál, pregúntale o llama a informacion_sucursal sin sucursal para ver todas. Nunca sumes ni mezcles sucursales sin decirlo. '
+          : `Datos de solo lectura de la sucursal "${names}" de Mostrador, una tienda en México. `) +
+        'Montos en pesos mexicanos. Las fechas son días de cada sucursal en su zona horaria. ' +
         'Llama primero a informacion_sucursal para saber la fecha de hoy. ' +
         `Cada consulta cubre como máximo ${MAX_DAYS} días; divide periodos más largos. ` +
         'Las listas largas llegan recortadas e indican el total.',
@@ -135,34 +184,39 @@ function server(b: Branch, auth: AuthInfo) {
     title: string,
     description: string,
     input: Shape,
-    run: (db: pg.PoolClient, args: z.infer<z.ZodObject<Shape>>) => Promise<unknown>,
+    run: (db: pg.PoolClient, args: z.infer<z.ZodObject<Shape>>, b: Branch) => Promise<unknown>,
+    everyBranchIfMissing = false,
   ) =>
     mcp.registerTool(
       name,
       {
         title,
         description,
-        inputSchema: input,
+        inputSchema: { ...input, ...branchArg },
         annotations: { readOnlyHint: true, openWorldHint: false },
       },
       (async (args: any) => {
         try {
           if (args.desde || args.hasta) checkPeriod(args.desde, args.hasta);
-          const data = await transaction(b.id, async (db) => {
-            const result = await run(db, args);
-            await writeAudit(
-              db,
-              b.id,
-              extra.userId,
-              'mcp.query',
-              { client: extra.client, tool: title, ...args },
-              b.timezone,
-            );
-            return result;
-          });
-          return {
-            content: [{ type: 'text' as const, text: JSON.stringify(readable(data, b.timezone)) }],
-          };
+          // Each branch is read in its own RLS transaction, and the question is logged there.
+          const ask = (b: Branch) =>
+            transaction(b.id, async (db) => {
+              const result = await run(db, args, b);
+              await writeAudit(
+                db,
+                b.id,
+                extra.userId,
+                'mcp.query',
+                { client: extra.client, tool: title, ...args },
+                b.timezone,
+              );
+              return readable(result, b.timezone);
+            });
+          const data =
+            everyBranchIfMissing && many && !args.sucursal
+              ? { sucursales: await Promise.all(branches.map(ask)) }
+              : await ask(pick(args.sucursal));
+          return { content: [{ type: 'text' as const, text: JSON.stringify(data) }] };
         } catch (error) {
           const message =
             error instanceof AppError || error instanceof z.ZodError
@@ -178,9 +232,9 @@ function server(b: Branch, auth: AuthInfo) {
   tool(
     'informacion_sucursal',
     'Información de la sucursal',
-    'Nombre de la sucursal, fecha de hoy, cajas y saldos actuales de caja general (efectivo y banco).',
+    'Nombre de la sucursal, fecha de hoy, cajas y saldos actuales de caja general (efectivo y banco). Sin "sucursal", devuelve todas las que puede consultar esta conexión.',
     {},
-    async (db) => {
+    async (db, _a, b) => {
       const totals = (
         await db.query(
           'SELECT coalesce(sum(cash_cents),0)::text AS cash_cents,coalesce(sum(bank_cents),0)::text AS bank_cents FROM treasury_entries',
@@ -195,13 +249,14 @@ function server(b: Branch, auth: AuthInfo) {
         saldo_caja_general: { efectivo_cents: totals.cash_cents, banco_cents: totals.bank_cents },
       };
     },
+    true,
   );
   tool(
     'resumen_periodo',
     'Resumen del periodo',
     'Lo mismo que la portada de Reportes: ventas, gastos, cajas, personal, tareas, faltantes y la lista de lo que requiere atención (diferencias, faltas, pendientes).',
     period,
-    async (db, a) => {
+    async (db, a, b) => {
       const r = await build(db, b.timezone, a.desde, a.hasta);
       return {
         periodo: { desde: a.desde, hasta: a.hasta },
@@ -227,7 +282,7 @@ function server(b: Branch, auth: AuthInfo) {
       solo_con_diferencia: z.boolean().optional().describe('Solo cortes que no cuadraron.'),
       persona: z.string().max(100).optional().describe('Nombre (o parte) de quien hizo el corte.'),
     },
-    async (db, a) => {
+    async (db, a, b) => {
       const r = (await build(db, b.timezone, a.desde, a.hasta)).sales;
       const cuts = r.cuts.filter(
         (c: any) =>
@@ -244,7 +299,7 @@ function server(b: Branch, auth: AuthInfo) {
       ...period,
       proveedor: z.string().max(100).optional().describe('Nombre (o parte) del proveedor.'),
     },
-    async (db, a) => {
+    async (db, a, b) => {
       const r = (await build(db, b.timezone, a.desde, a.hasta)).expenses;
       return {
         totales: r.totals,
@@ -260,7 +315,7 @@ function server(b: Branch, auth: AuthInfo) {
     'Caja de proveedores',
     'Turnos de la caja de proveedores: apertura, lo esperado, lo contado y la diferencia de cada uno.',
     period,
-    async (db, a) => {
+    async (db, a, b) => {
       const r = (await build(db, b.timezone, a.desde, a.hasta)).expenses;
       return {
         diferencia_acumulada_cents: r.totals.shift_difference_cents,
@@ -273,7 +328,7 @@ function server(b: Branch, auth: AuthInfo) {
     'Caja general',
     'Movimientos de efectivo y banco de la caja general en el periodo (cortes, gastos, retiros, ajustes, pagos) y cuánto cambió cada uno.',
     period,
-    async (db, a) => {
+    async (db, a, b) => {
       const r = (await build(db, b.timezone, a.desde, a.hasta)).treasury;
       return {
         cambio_en_el_periodo: r.totals,
@@ -291,7 +346,7 @@ function server(b: Branch, auth: AuthInfo) {
       ...period,
       persona: z.string().max(100).optional().describe('Nombre (o parte) de la persona.'),
     },
-    async (db, a) => {
+    async (db, a, b) => {
       const r = (await build(db, b.timezone, a.desde, a.hasta)).staff;
       return {
         totales: a.persona ? undefined : r.totals,
@@ -319,7 +374,7 @@ function server(b: Branch, auth: AuthInfo) {
       estado: z.enum(['todas', 'cumplidas', 'pendientes', 'no_realizadas']).optional(),
       persona: z.string().max(100).optional().describe('Nombre (o parte) de la persona.'),
     },
-    async (db, a) => {
+    async (db, a, b) => {
       const r = (await build(db, b.timezone, a.desde, a.hasta)).operations;
       const tasks = r.tasks
         .filter(
@@ -351,7 +406,7 @@ function server(b: Branch, auth: AuthInfo) {
     'Faltantes',
     'Productos reportados como faltantes en el periodo y si ya se resolvieron.',
     { ...period, estado: z.enum(['todos', 'pendientes', 'resueltos']).optional() },
-    async (db, a) => {
+    async (db, a, b) => {
       const r = (await build(db, b.timezone, a.desde, a.hasta)).operations;
       return {
         total: r.totals.shortages,
@@ -381,7 +436,7 @@ function server(b: Branch, auth: AuthInfo) {
       persona: z.string().max(200).optional().describe('Nombre exacto del usuario.'),
       desplazamiento: z.number().int().min(0).max(100_000).optional(),
     },
-    async (db, a) => {
+    async (db, a, b) => {
       // The assistant may name the action in Spanish; the log stores its code.
       const code = a.accion
         ? Object.entries(auditActions).find(([k, v]) => k === a.accion || has(v, a.accion))?.[0]
@@ -432,17 +487,20 @@ mcp.use(
 mcp.post('/mcp', async (req, res, next) => {
   try {
     const auth = (req as any).auth as AuthInfo;
-    const b = (
+    // A connection reads its own branch, or every active branch when the owner authorized it so.
+    const branchId = (auth.extra as any).branchId as string | null;
+    const branches = (
       await pool.query(
-        'SELECT id,name,timezone,register_count,supplier_register FROM branches WHERE id=$1 AND active',
-        [(auth.extra as any).branchId],
+        `SELECT id,name,timezone,register_count,supplier_register FROM branches
+         WHERE active AND ($1::uuid IS NULL OR id=$1) ORDER BY name`,
+        [branchId],
       )
-    ).rows[0];
-    if (!b) {
+    ).rows;
+    if (!branches.length) {
       res.status(403).json({ error: 'forbidden', error_description: 'Sucursal no disponible.' });
       return;
     }
-    const server_ = server(b, auth);
+    const server_ = server(branches, auth);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

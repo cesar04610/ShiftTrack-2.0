@@ -29,8 +29,9 @@ import { writeAudit } from './audit-detail.js';
 import { assert, type User } from '../../../packages/domain/index.js';
 
 // Connections from AI assistants (Claude, ChatGPT, …) through MCP, authorized with OAuth 2.1.
-// The assistant registers itself, the person signs in on a Mostrador page and picks one branch;
-// the resulting grant only reads that branch and can be revoked from Configuración.
+// The assistant registers itself and the person signs in on a Mostrador page. An administrator's
+// grant reads their branch; the owner's reads every active branch (branch_id empty) and the
+// assistant names the branch in each question. Grants are revoked from Configuración.
 
 export const SCOPE = 'lectura';
 const REQUEST_MINUTES = 10;
@@ -102,13 +103,14 @@ const hashSecret: express.RequestHandler = (req, _res, next) => {
   next();
 };
 
-// Who may still use a grant: the same active person, password unchanged, admin of that branch.
+// Who may still use a grant: the same active person, password unchanged, admin of that branch
+// (or the owner, for a grant over every branch).
 async function liveGrant(grantId: string) {
   const g = (
     await pool.query(
       `SELECT g.*,u.role,u.branch_id AS user_branch,u.active AS user_active,u.deleted_at,
          u.auth_version AS current_version,b.active AS branch_active
-       FROM oauth_grants g JOIN users u ON u.id=g.user_id JOIN branches b ON b.id=g.branch_id
+       FROM oauth_grants g JOIN users u ON u.id=g.user_id LEFT JOIN branches b ON b.id=g.branch_id
        WHERE g.id=$1`,
       [grantId],
     )
@@ -120,8 +122,9 @@ async function liveGrant(grantId: string) {
     g.deleted_at ||
     g.current_version !== g.auth_version ||
     g.role === 'employee' ||
-    (g.role !== 'superadmin' && g.user_branch !== g.branch_id) ||
-    !g.branch_active
+    (g.branch_id === null
+      ? g.role !== 'superadmin'
+      : (g.role !== 'superadmin' && g.user_branch !== g.branch_id) || !g.branch_active)
   )
     return null;
   return g;
@@ -321,20 +324,20 @@ function loginPage(res: express.Response, requestId: string, r: any, error = '')
     res,
     error ? 401 : 200,
     'Conectar una IA',
-    `<h1>Conectar una IA con Mostrador</h1>${appBox(r)}<p>Inicia sesión con tu cuenta de administrador para elegir qué sucursal podrá consultar.</p>${error ? `<div class="error" role="alert">${esc(error)}</div>` : ''}<form method="post" action="/api/oauth/login"><input type="hidden" name="request" value="${esc(requestId)}"><label>Usuario<input name="username" autocomplete="username" required maxlength="100" autofocus></label><label>Contraseña<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label><button class="go" name="action" value="login">Continuar</button><button class="no" name="action" value="deny" formnovalidate>Cancelar</button></form>`,
+    `<h1>Conectar una IA con Mostrador</h1>${appBox(r)}<p>Inicia sesión con tu cuenta de administrador para autorizar la consulta.</p>${error ? `<div class="error" role="alert">${esc(error)}</div>` : ''}<form method="post" action="/api/oauth/login"><input type="hidden" name="request" value="${esc(requestId)}"><label>Usuario<input name="username" autocomplete="username" required maxlength="100" autofocus></label><label>Contraseña<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label><button class="go" name="action" value="login">Continuar</button><button class="no" name="action" value="deny" formnovalidate>Cancelar</button></form>`,
     r.redirect_uri,
   );
 }
 function consentPage(res: express.Response, requestId: string, r: any, accounts: any[]) {
   const choice =
     accounts.length === 1
-      ? `<p>Sucursal: <strong>${esc(accounts[0].branch_name)}</strong></p><input type="hidden" name="account" value="0">`
+      ? `<p>${accounts[0].branch_id ? 'Sucursal' : 'Sucursales'}: <strong>${esc(accounts[0].branch_name)}</strong></p><input type="hidden" name="account" value="0">`
       : `<label>Sucursal que podrá consultar<select name="account">${accounts.map((a, i) => `<option value="${i}">${esc(a.branch_name)}</option>`).join('')}</select></label>`;
   page(
     res,
     200,
     'Autorizar acceso',
-    `<h1>¿Autorizar el acceso?</h1>${appBox(r)}<p>Podrá <strong>leer</strong> la información de la sucursal:</p><ul><li>Ventas, cortes y diferencias</li><li>Gastos a proveedores y cajas</li><li>Asistencia, faltas, tareas y faltantes</li><li>La bitácora de operaciones</li></ul><p>No podrá registrar, cambiar ni borrar nada. Puedes quitarle el acceso cuando quieras en <strong>Configuración › Conexiones con IA</strong>.</p><form method="post" action="/api/oauth/consent"><input type="hidden" name="request" value="${esc(requestId)}">${choice}<button class="go" name="action" value="allow">Autorizar</button><button class="no" name="action" value="deny">Cancelar</button></form>`,
+    `<h1>¿Autorizar el acceso?</h1>${appBox(r)}<p>Podrá <strong>leer</strong> la información de ${accounts.length === 1 && !accounts[0].branch_id ? 'cada sucursal que le pidas' : 'la sucursal'}:</p><ul><li>Ventas, cortes y diferencias</li><li>Gastos a proveedores y cajas</li><li>Asistencia, faltas, tareas y faltantes</li><li>La bitácora de operaciones</li></ul><p>No podrá registrar, cambiar ni borrar nada. Puedes quitarle el acceso cuando quieras en <strong>Configuración › Conexiones con IA</strong>.</p><form method="post" action="/api/oauth/consent"><input type="hidden" name="request" value="${esc(requestId)}">${choice}<button class="go" name="action" value="allow">Autorizar</button><button class="no" name="action" value="deny">Cancelar</button></form>`,
     r.redirect_uri,
   );
 }
@@ -492,11 +495,22 @@ oauth.post(
         owner ? [] : [admins.map((u) => u.branch_id)],
       )
     ).rows;
-    const accounts = branches.map((b) => ({
-      user_id: owner ? owner.id : admins.find((u) => u.branch_id === b.id)!.id,
-      branch_id: b.id,
-      branch_name: b.name,
-    }));
+    // The owner's connection covers every active branch; the assistant picks one per question.
+    const accounts = owner
+      ? branches.length
+        ? [
+            {
+              user_id: owner.id,
+              branch_id: null,
+              branch_name: `Todas (${branches.map((b) => b.name).join(', ')})`,
+            },
+          ]
+        : []
+      : branches.map((b) => ({
+          user_id: admins.find((u) => u.branch_id === b.id)!.id,
+          branch_id: b.id,
+          branch_name: b.name,
+        }));
     if (!accounts.length)
       return loginPage(res, req.body.request, r, 'Tu cuenta no tiene una sucursal activa.');
     await pool.query('UPDATE oauth_requests SET accounts=$2 WHERE request_hash=$1', [
@@ -540,7 +554,9 @@ oauth.post('/api/oauth/consent', form, async (req, res) => {
   if (!user) return endPage(res, 403, 'Tu cuenta ya no está activa.');
   const grantId = randomUUID(),
     code = randomBytes(32).toString('base64url');
-  await transaction(account.branch_id, async (db) => {
+  const branches = await auditBranches(account.branch_id);
+  if (!branches.length) return endPage(res, 403, 'No hay sucursales activas.');
+  await transaction(branches[0], async (db) => {
     await db.query(
       `INSERT INTO oauth_grants(id,client_id,client_name,redirect_uri,user_id,branch_id,auth_version,scopes,resource)
        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
@@ -561,13 +577,34 @@ oauth.post('/api/oauth/consent', form, async (req, res) => {
        VALUES($1,$2,$3,$4,now()+make_interval(mins=>$5))`,
       [digest(code), grantId, r.code_challenge, r.redirect_uri, CODE_MINUTES],
     );
-    await writeAudit(db, account.branch_id, user.id, 'mcp.authorize', {
+    await auditIn(db, branches, user.id, 'mcp.authorize', {
       client: r.client_name,
       destination: hostOf(r.redirect_uri),
+      all_branches: !account.branch_id,
     });
   });
   res.redirect(302, backTo(r.redirect_uri, { code, state: r.state }));
 });
+
+// A grant over every branch leaves its trace in the audit log of each active branch.
+async function auditBranches(branchId: string | null) {
+  if (branchId) return [branchId];
+  return (await pool.query('SELECT id FROM branches WHERE active ORDER BY name')).rows.map(
+    (b) => b.id as string,
+  );
+}
+async function auditIn(
+  db: import('pg').PoolClient,
+  branches: string[],
+  actor: string,
+  action: string,
+  payload: Record<string, unknown>,
+) {
+  for (const branch of branches) {
+    await db.query("SELECT set_config('app.branch_id',$1,true)", [branch]);
+    await writeAudit(db, branch, actor, action, payload);
+  }
+}
 
 // ---------- Configuración › Conexiones con IA ----------
 // The owner sees every connection of the branch; an administrator, the ones they authorized.
@@ -577,10 +614,10 @@ oauth.get('/api/v1/ai-connections', async (req, res) => {
   const b = await context(user, z.string().optional().parse(req.query.branch_id), true);
   const rows = (
     await pool.query(
-      `SELECT g.id,g.client_name,g.redirect_uri,g.created_at,g.last_used_at,g.revoked_at,
+      `SELECT g.id,g.client_name,g.redirect_uri,g.branch_id,g.created_at,g.last_used_at,g.revoked_at,
          u.name AS user_name,g.user_id
        FROM oauth_grants g JOIN users u ON u.id=g.user_id
-       WHERE g.branch_id=$1 AND ($2::uuid IS NULL OR g.user_id=$2)
+       WHERE (g.branch_id=$1 OR g.branch_id IS NULL) AND ($2::uuid IS NULL OR g.user_id=$2)
        ORDER BY g.revoked_at IS NOT NULL, g.created_at DESC LIMIT 100`,
       [b.id, user.role === 'superadmin' ? null : user.id],
     )
@@ -588,8 +625,9 @@ oauth.get('/api/v1/ai-connections', async (req, res) => {
   const live = await Promise.all(rows.map((g) => (g.revoked_at ? null : liveGrant(g.id))));
   res.json({
     mcp_url: mcpUrl(req),
-    connections: rows.map(({ redirect_uri, ...g }, i) => ({
+    connections: rows.map(({ redirect_uri, branch_id, ...g }, i) => ({
       ...g,
+      all_branches: branch_id === null,
       destination: hostOf(redirect_uri),
       active: !!live[i],
     })),
@@ -607,13 +645,14 @@ oauth.post('/api/v1/ai-connections/:id/revoke', async (req, res) => {
     'Solo el dueño o quien la autorizó puede desconectarla.',
     403,
   );
-  await transaction(g.branch_id, async (db) => {
+  const branches = await auditBranches(g.branch_id);
+  await transaction(branches[0] ?? '', async (db) => {
     const done = await db.query(
       'UPDATE oauth_grants SET revoked_at=now(),revoked_by=$2 WHERE id=$1 AND revoked_at IS NULL',
       [id, user.id],
     );
     if (done.rowCount)
-      await writeAudit(db, g.branch_id, user.id, 'mcp.revoke', { client: g.client_name });
+      await auditIn(db, branches, user.id, 'mcp.revoke', { client: g.client_name });
   });
   res.json({ ok: true });
 });

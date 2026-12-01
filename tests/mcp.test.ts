@@ -314,3 +314,55 @@ test('un refresh token usado dos veces corta la conexión', async () => {
   ).rows[0];
   a.ok(grant.revoked_at);
 });
+
+test('la conexión del dueño lee cualquier sucursal que se le pida en la pregunta', async () => {
+  const { tokens } = await connect('cesar');
+  const tools = (await rpc(tokens.access_token, 'tools/list')).body.result.tools;
+  a.ok(tools.every((t: any) => t.inputSchema.properties.sucursal));
+  const init = await rpc(tokens.access_token, 'initialize', {
+    protocolVersion: '2025-06-18',
+    capabilities: {},
+    clientInfo: { name: 'prueba', version: '1' },
+  });
+  a.match(init.body.result.instructions, /sucursales de Mostrador/);
+  // Without a branch, the overview lists every branch; the other tools ask which one.
+  const all = JSON.parse((await call(tokens.access_token, 'informacion_sucursal')).content[0].text);
+  a.ok(all.sucursales.some((b: any) => b.sucursal === 'Sucursal Centro'));
+  a.ok(all.sucursales.length > 1);
+  const missing = await call(tokens.access_token, 'ventas_y_cortes', {
+    desde: '2026-11-01',
+    hasta: '2026-11-07',
+  });
+  a.equal(missing.isError, true);
+  a.match(missing.content[0].text, /Indica la sucursal/);
+  // Case and accents do not matter; an unknown name gets the list back.
+  const centro = await call(tokens.access_token, 'informacion_sucursal', {
+    sucursal: 'SUCURSAL CENTRO',
+  });
+  a.equal(JSON.parse(centro.content[0].text).sucursal, 'Sucursal Centro');
+  const unknown = await call(tokens.access_token, 'resumen_periodo', {
+    sucursal: 'Inexistente',
+    desde: '2026-11-01',
+    hasta: '2026-11-07',
+  });
+  a.equal(unknown.isError, true);
+  a.match(unknown.content[0].text, /Disponibles: .*Sucursal Centro/);
+  const logged = (
+    await sql.query(
+      `SELECT b.name FROM audit_events e JOIN branches b ON b.id=e.branch_id JOIN users u ON u.id=e.actor_user_id
+       WHERE u.username='cesar' AND e.action='mcp.query' AND e.payload->>'sucursal'='SUCURSAL CENTRO'`,
+    )
+  ).rows;
+  a.deepEqual(
+    logged.map((r) => r.name),
+    ['Sucursal Centro'],
+  );
+  // An administrator's connection keeps reading only their branch.
+  const { tokens: own } = await connect('admin');
+  const other = (
+    await sql.query("SELECT name FROM branches WHERE active AND name<>'Sucursal Centro' LIMIT 1")
+  ).rows[0].name;
+  const refused = await call(own.access_token, 'informacion_sucursal', { sucursal: other });
+  a.equal(refused.isError, true);
+  a.match(refused.content[0].text, /solo puede consultar la sucursal Sucursal Centro/);
+});

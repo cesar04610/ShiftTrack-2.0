@@ -362,11 +362,15 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
     case 'mcp.authorize':
       add('Aplicación', p.client);
       add('Regresa a', p.destination);
-      add('Permiso', 'Solo lectura de esta sucursal');
+      add(
+        'Permiso',
+        p.all_branches ? 'Solo lectura de todas las sucursales' : 'Solo lectura de esta sucursal',
+      );
       break;
     case 'mcp.query':
       add('Aplicación', p.client);
       add('Consulta', p.tool);
+      add('Sucursal pedida', p.sucursal);
       add(
         'Periodo',
         p.desde && p.hasta
