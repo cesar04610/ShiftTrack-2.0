@@ -590,7 +590,8 @@ async function alertCounts(db: pg.PoolClient, zone: string, from: string, to: st
   if (!(await alertsReady(db))) return { by_kind: [], by_day: [], by_person: [] };
   const day = `coalesce(a.business_date,(a.occurred_at AT TIME ZONE $3)::date)`;
   const args = [from, to, zone];
-  const where = `WHERE ${day} BETWEEN $1 AND $2`;
+  // A corrected cut is an administrative action, not a problem in the store.
+  const where = `WHERE ${day} BETWEEN $1 AND $2 AND a.kind<>'cut_edited'`;
   const [byKind, byDay, byPerson] = await serial([
     () =>
       db.query(
@@ -629,7 +630,11 @@ metrics.get('/metrics/alerts', async (req, res) => {
         previous,
         // The alert log started in October 2026: earlier days have no alerts recorded.
         first_alert: (await alertsReady(db))
-          ? ((await db.query('SELECT min(occurred_at) AS at FROM alert_log')).rows[0].at ?? null)
+          ? ((
+              await db.query(
+                "SELECT min(occurred_at) AS at FROM alert_log WHERE kind<>'cut_edited'",
+              )
+            ).rows[0].at ?? null)
           : null,
         current,
         before: { by_kind: before.by_kind, by_day: before.by_day },

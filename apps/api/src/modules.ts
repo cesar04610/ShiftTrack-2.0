@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type pg from 'pg';
 import { identity, deviceIdentity, digest } from './security.js';
-import { cutDifferenceAlert } from './alerts.js';
+import { cutChanges, cutDifferenceAlert, cutEditedAlert, type CutValues } from './alerts.js';
 import { admin, context, owner, transaction, pool } from './db.js';
 import {
   assert,
@@ -432,6 +432,152 @@ modules.post('/cuts/manual', async (req, res) => {
     ]);
   });
   res.status(201).json({ ok: true });
+});
+// An administrator or the owner corrects a saved cut. The cut keeps the corrected values, the edit
+// is kept with the values before and after, Caja general gets the difference as a new entry, and
+// the owner is notified.
+modules.post('/cuts/edit', async (req, res) => {
+  const user = await identity(req.headers.authorization);
+  admin(user);
+  const b = await context(user, req.body.branch_id);
+  const p = z
+    .object({
+      operation_id: z.uuid(),
+      cut_id: z.uuid(),
+      register_number: z.coerce.number().int().min(1).max(b.register_count),
+      sales_cents: z.string(),
+      card_cents: z.string(),
+      declared_cents: z.string(),
+      note: z.string().trim().max(500).default(''),
+      reason: z.string().trim().min(3, 'Escribe el motivo de la corrección.').max(300),
+    })
+    .parse(req.body);
+  const amounts = cutAmounts(p.sales_cents, p.card_cents, p.declared_cents);
+  await transaction(b.id, async (db) => {
+    await db.query('SELECT id FROM branches WHERE id=$1 FOR UPDATE', [b.id]);
+    const hash = digest(JSON.stringify({ actor: user.id, ...p }));
+    const existing = (
+      await db.query('SELECT * FROM processed_operations WHERE id=$1', [p.operation_id])
+    ).rows[0];
+    if (existing) {
+      assert(
+        existing.request_hash === hash,
+        'VERSION_CONFLICT',
+        'Identificador reutilizado con otra corrección.',
+      );
+      return;
+    }
+    const cut = (
+      await db.query(
+        `SELECT c.*,c.business_date::text AS date,u.name AS employee
+         FROM cuts c JOIN users u ON u.id=c.user_id WHERE c.id=$1 FOR UPDATE OF c`,
+        [p.cut_id],
+      )
+    ).rows[0];
+    assert(cut, 'NOT_FOUND', 'Corte no encontrado.', 404);
+    const values = (v: any): CutValues => ({
+      register_number: Number(v.register_number),
+      sales_cents: cents(String(v.sales_cents)).toString(),
+      card_cents: cents(String(v.card_cents)).toString(),
+      declared_cents: cents(String(v.declared_cents)).toString(),
+      difference_cents: cents(String(v.difference_cents)).toString(),
+      note: v.note ?? '',
+    });
+    const before = values(cut),
+      after = values({ ...p, difference_cents: amounts.difference });
+    const changes = cutChanges(before, after);
+    assert(changes.length > 0, 'NO_CHANGES', 'No cambiaste ningún dato del corte.', 400);
+    await db.query(
+      `UPDATE cuts SET register_number=$2,sales_cents=$3,card_cents=$4,declared_cents=$5,
+         expected_cents=$6,difference_cents=$7,note=$8,edited_at=now() WHERE id=$1`,
+      [
+        cut.id,
+        after.register_number,
+        after.sales_cents,
+        after.card_cents,
+        after.declared_cents,
+        amounts.expected,
+        after.difference_cents,
+        after.note,
+      ],
+    );
+    const id = p.operation_id;
+    await db.query(
+      'INSERT INTO cut_edits(branch_id,id,cut_id,actor_user_id,reason,before,after) VALUES($1,$2,$3,$4,$5,$6,$7)',
+      [b.id, id, cut.id, user.id, p.reason, before, after],
+    );
+    // Caja general keeps the original entry of the cut and receives only what changed.
+    const cash = BigInt(after.declared_cents) - BigInt(before.declared_cents),
+      bank = BigInt(after.card_cents) - BigInt(before.card_cents);
+    if (cash !== 0n || bank !== 0n)
+      await db.query(
+        'INSERT INTO treasury_entries(branch_id,id,source_id,kind,cash_cents,bank_cents,note,actor_user_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
+        [
+          b.id,
+          randomUUID(),
+          id,
+          'cut_edit',
+          cash.toString(),
+          bank.toString(),
+          `Corrección del corte de ${cut.employee} (${cut.label.toLowerCase()} ${cut.date.slice(8, 10)}/${cut.date.slice(5, 7)})`,
+          user.id,
+        ],
+      );
+    await cutDifferenceAlert(db, b.id, {
+      id: cut.id,
+      userId: cut.user_id,
+      date: cut.date,
+      label: cut.label,
+      difference: after.difference_cents,
+      at: new Date().toISOString(),
+    });
+    await cutEditedAlert(db, b.id, {
+      id,
+      actorId: user.id,
+      actor: user.name,
+      employee: cut.employee,
+      date: cut.date,
+      label: cut.label,
+      changes,
+      reason: p.reason,
+    });
+    await audit(db, b.id, user, 'cut.edit', {
+      id: cut.id,
+      edit_id: id,
+      user_id: cut.user_id,
+      business_date: cut.date,
+      label: cut.label,
+      reason: p.reason,
+      before,
+      after,
+    });
+    await db.query('INSERT INTO processed_operations VALUES($1,$2,$3,$4)', [
+      b.id,
+      id,
+      hash,
+      { operation_id: id, status: 'confirmed' },
+    ]);
+  });
+  res.status(201).json({ ok: true });
+});
+// The corrections of one cut, oldest first.
+modules.get('/cuts/:id/edits', async (req, res) => {
+  const user = await identity(req.headers.authorization);
+  admin(user);
+  const b = await context(user, req.query.branch_id as string, true);
+  const id = z.uuid().parse(req.params.id);
+  res.json(
+    await transaction(b.id, async (db) => ({
+      items: (
+        await db.query(
+          `SELECT e.id,e.reason,e.before,e.after,e.edited_at,u.name AS actor
+           FROM cut_edits e JOIN users u ON u.id=e.actor_user_id
+           WHERE e.cut_id=$1 ORDER BY e.edited_at,e.id`,
+          [id],
+        )
+      ).rows,
+    })),
+  );
 });
 modules.get('/analytics', async (req, res) => {
   const user = await identity(req.headers.authorization);

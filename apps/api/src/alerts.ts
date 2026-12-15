@@ -22,7 +22,8 @@ export type AlertKind =
   | 'cut_difference'
   | 'missing_cut'
   | 'task_incomplete'
-  | 'supplier_difference';
+  | 'supplier_difference'
+  | 'cut_edited';
 type Alert = {
   kind: AlertKind;
   key: string;
@@ -226,6 +227,53 @@ export async function cutDifferenceAlert(
     at: cut.at,
     amountCents: difference,
     message: `${name || 'Un empleado'} tiene ${difference < 0n ? 'faltante' : 'sobrante'} de ${money(difference < 0n ? -difference : difference)} en su corte de ${cut.label.toLowerCase()} (${short(cut.date)}).`,
+  });
+}
+export type CutValues = {
+  register_number: number;
+  sales_cents: string;
+  card_cents: string;
+  declared_cents: string;
+  difference_cents: string;
+  note: string;
+};
+// What changed in a cut, in words: "ventas $1,000.00 → $1,200.00".
+export function cutChanges(before: CutValues, after: CutValues) {
+  const changes: string[] = [];
+  if (before.register_number !== after.register_number)
+    changes.push(`caja ${before.register_number} → ${after.register_number}`);
+  for (const [field, name] of [
+    ['sales_cents', 'ventas'],
+    ['card_cents', 'tarjeta'],
+    ['declared_cents', 'efectivo contado'],
+    ['difference_cents', 'diferencia'],
+  ] as const)
+    if (BigInt(before[field]) !== BigInt(after[field]))
+      changes.push(`${name} ${money(before[field])} → ${money(after[field])}`);
+  if (before.note !== after.note) changes.push('nota');
+  return changes;
+}
+// Every edit of a saved cut is told to the owner, whoever made it.
+export async function cutEditedAlert(
+  db: Db,
+  branch: string,
+  edit: {
+    id: string;
+    actorId: string;
+    actor: string;
+    employee: string;
+    date: string;
+    label: string;
+    changes: string[];
+    reason: string;
+  },
+) {
+  await raise(db, branch, {
+    kind: 'cut_edited',
+    key: `cutedit:${edit.id}`,
+    userId: edit.actorId,
+    date: edit.date,
+    message: `${edit.actor} modificó el corte de ${edit.employee} (${edit.label.toLowerCase()}, ${short(edit.date)}): ${edit.changes.join('; ')}. Motivo: ${edit.reason}`,
   });
 }
 export async function supplierDifferenceAlert(

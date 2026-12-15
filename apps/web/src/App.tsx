@@ -290,6 +290,7 @@ const alertGroups = [
     kinds: ['cut_difference', 'supplier_difference'],
   },
   { key: 'pending', label: 'Sin corte o tarea', kinds: ['missing_cut', 'task_incomplete'] },
+  { key: 'edits', label: 'Cortes corregidos', kinds: ['cut_edited'] },
 ];
 const alertKinds: Record<string, string> = {
   late: 'Llegó tarde',
@@ -299,9 +300,16 @@ const alertKinds: Record<string, string> = {
   missing_cut: 'Sin corte',
   task_incomplete: 'Tarea sin terminar',
   supplier_difference: 'Diferencia proveedores',
+  cut_edited: 'Corte corregido',
 };
 // Money and absences come first within each day; the rest is informative.
-const importantAlerts = ['absent', 'cut_difference', 'supplier_difference', 'missing_cut'];
+const importantAlerts = [
+  'absent',
+  'cut_difference',
+  'supplier_difference',
+  'missing_cut',
+  'cut_edited',
+];
 const alertIcons: Record<string, typeof Bell> = {
   late: Timer,
   absent: UserX,
@@ -310,6 +318,7 @@ const alertIcons: Record<string, typeof Bell> = {
   missing_cut: Receipt,
   task_incomplete: ClipboardCheck,
   supplier_difference: Wallet,
+  cut_edited: Receipt,
 };
 // Where each notification comes from: the page that shows it and the link's text.
 const alertSources: Record<string, [string, string]> = {
@@ -318,6 +327,7 @@ const alertSources: Record<string, [string, string]> = {
   early_exit: ['Horarios', 'Ver horario'],
   cut_difference: ['Cortes', 'Ver corte'],
   missing_cut: ['Cortes', 'Ver cortes del día'],
+  cut_edited: ['Cortes', 'Ver corte'],
   task_incomplete: ['Gestionar tareas', 'Ver tareas del día'],
   supplier_difference: ['Actividad caja proveedores', 'Ver caja de proveedores'],
 };
@@ -705,9 +715,15 @@ function CutsPanel({
   zone,
   registerCount,
   initialDate,
+  branchId,
+  online,
   onManual,
+  onEdit,
 }: {
   cuts: any[];
+  branchId: string;
+  online: boolean;
+  onEdit: (values: Record<string, string>) => Promise<void>;
   since?: string;
   // Opened from a notification: starts on that day instead of yesterday.
   initialDate?: string;
@@ -719,6 +735,24 @@ function CutsPanel({
 }) {
   const yesterday = addDays(today, -1);
   const [adding, setAdding] = useState(false);
+  // The cut being corrected, and the one whose corrections are listed.
+  const [editing, setEditing] = useState<string | null>(null),
+    [history, setHistory] = useState<{ id: string; items: any[] | null; error: string } | null>(
+      null,
+    );
+  const nameOf = (id: string) => users.find((u) => u.id === id)?.name || '—';
+  const pesos = (v: string) => (Number(BigInt(v || '0')) / 100).toFixed(2);
+  async function openHistory(id: string) {
+    setHistory({ id, items: null, error: '' });
+    try {
+      const r = await request(`/cuts/${id}/edits?branch_id=${branchId}`);
+      setHistory((h) => (h?.id === id ? { id, items: r.items, error: '' } : h));
+    } catch (e) {
+      setHistory((h) => (h?.id === id ? { id, items: [], error: (e as Error).message } : h));
+    }
+  }
+  const editedCut = cuts.find((c) => c.id === editing);
+  const historyCut = cuts.find((c) => c.id === history?.id);
   const people = users
     .filter((u) => u.active && !u.deleted_at && u.role !== 'superadmin')
     .sort((x, y) => x.name.localeCompare(y.name, 'es'));
@@ -797,6 +831,102 @@ function CutsPanel({
           />
         </div>
       )}
+      {editedCut && (
+        <div className="manual-cut cut-edit" key={editedCut.id}>
+          <h3>
+            Corregir corte de {nameOf(editedCut.user_id)} · {editedCut.business_date.slice(0, 10)} ·{' '}
+            {editedCut.label}
+          </h3>
+          <p>
+            Cambia solo lo que esté mal. El corte queda con los datos nuevos, se guarda lo que tenía
+            antes, Caja general recibe la diferencia como un movimiento aparte y el
+            superadministrador recibe una notificación.
+          </p>
+          <Form
+            label="Guardar corrección"
+            fields={[
+              {
+                name: 'register_number',
+                label: 'Caja',
+                value: String(editedCut.register_number),
+                options: Array.from(
+                  { length: Math.max(registerCount, Number(editedCut.register_number)) },
+                  (_, i) => ({ value: String(i + 1), label: `Caja ${i + 1}` }),
+                ),
+              },
+              {
+                name: 'sales',
+                label: 'Ventas totales · MXN',
+                type: 'number',
+                value: pesos(editedCut.sales_cents),
+              },
+              {
+                name: 'card',
+                label: 'Pagos con tarjeta · MXN',
+                type: 'number',
+                value: pesos(editedCut.card_cents),
+              },
+              {
+                name: 'declared',
+                label: 'Efectivo contado de ventas · MXN',
+                type: 'number',
+                value: pesos(editedCut.declared_cents),
+              },
+              {
+                name: 'note',
+                label: 'Nota del corte (opcional)',
+                optional: true,
+                multiline: true,
+                value: editedCut.note || '',
+              },
+              {
+                name: 'reason',
+                label: 'Motivo de la corrección',
+                multiline: true,
+                placeholder: 'Ej. el cajero capturó mal la tarjeta',
+              },
+            ]}
+            onSubmit={async (v) => {
+              await onEdit({ ...v, cut_id: editedCut.id });
+              setEditing(null);
+              if (history?.id === editedCut.id) void openHistory(editedCut.id);
+            }}
+          >
+            <button type="button" className="secondary" onClick={() => setEditing(null)}>
+              Cancelar
+            </button>
+          </Form>
+        </div>
+      )}
+      {historyCut && history && (
+        <div className="manual-cut cut-history">
+          <h3>
+            Correcciones del corte de {nameOf(historyCut.user_id)} ·{' '}
+            {historyCut.business_date.slice(0, 10)} · {historyCut.label}
+          </h3>
+          {history.error && <div className="error">{history.error}</div>}
+          {!history.items && <p className="muted">Cargando…</p>}
+          {history.items && !history.items.length && !history.error && (
+            <p className="muted">Este corte no tiene correcciones.</p>
+          )}
+          {history.items && history.items.length > 0 && (
+            <ol>
+              {history.items.map((e) => (
+                <li key={e.id}>
+                  <strong>
+                    {time(e.edited_at, zone)} · {e.actor}
+                  </strong>
+                  <span>{editSummary(e.before, e.after)}</span>
+                  <span className="muted">Motivo: {e.reason}</span>
+                </li>
+              ))}
+            </ol>
+          )}
+          <button className="secondary" onClick={() => setHistory(null)}>
+            Cerrar
+          </button>
+        </div>
+      )}
       <div className="cuts-range">
         <label>
           Desde
@@ -848,16 +978,40 @@ function CutsPanel({
           'Contado',
           'Diferencia',
           'Nota',
+          '',
         ]}
         rows={shown.map((c) => [
           c.business_date.slice(0, 10),
           c.label,
-          users.find((u) => u.id === c.user_id)?.name || '—',
+          nameOf(c.user_id),
           money(c.sales_cents),
           money(c.card_cents),
           money(c.declared_cents),
           money(c.difference_cents || c.difference || '0'),
-          c.note || '',
+          <div>
+            {c.edited_at && (
+              <button
+                className="badge amber-badge cut-edited"
+                title="Ver correcciones"
+                disabled={!online}
+                onClick={() => void openHistory(c.id)}
+              >
+                Corregido
+              </button>
+            )}
+            {c.note || ''}
+          </div>,
+          <button
+            className="secondary cut-fix"
+            disabled={!online}
+            title={online ? undefined : 'Necesitas conexión para corregir un corte'}
+            onClick={() => {
+              setAdding(false);
+              setEditing(c.id);
+            }}
+          >
+            Corregir
+          </button>,
         ])}
       />
       <div className="cuts-total" aria-live="polite">
@@ -871,6 +1025,23 @@ function CutsPanel({
       </div>
     </Card>
   );
+}
+// "ventas $1,000.00 → $1,200.00; tarjeta …" from the values kept by a correction.
+function editSummary(before: any, after: any) {
+  const parts: string[] = [];
+  if (before.register_number !== after.register_number)
+    parts.push(`Caja ${before.register_number} → ${after.register_number}`);
+  for (const [field, name] of [
+    ['sales_cents', 'Ventas'],
+    ['card_cents', 'Tarjeta'],
+    ['declared_cents', 'Contado'],
+    ['difference_cents', 'Diferencia'],
+  ])
+    if (String(before[field]) !== String(after[field]))
+      parts.push(`${name} ${money(before[field])} → ${money(after[field])}`);
+  if ((before.note || '') !== (after.note || ''))
+    parts.push(`Nota «${before.note || '—'}» → «${after.note || '—'}»`);
+  return parts.join(' · ');
 }
 function Table({
   headers,
@@ -2630,6 +2801,20 @@ export default function App() {
                   today={date}
                   zone={b.timezone}
                   registerCount={b.register_count}
+                  branchId={branchId}
+                  online={online}
+                  onEdit={(v) =>
+                    mutate('/cuts/edit', {
+                      operation_id: v.operation_id,
+                      cut_id: v.cut_id,
+                      register_number: v.register_number,
+                      sales_cents: parseMoney(v.sales),
+                      card_cents: parseMoney(v.card),
+                      declared_cents: parseMoney(v.declared),
+                      note: (v.note || '').trim(),
+                      reason: (v.reason || '').trim(),
+                    })
+                  }
                   onManual={(v) =>
                     mutate('/cuts/manual', {
                       operation_id: v.operation_id,

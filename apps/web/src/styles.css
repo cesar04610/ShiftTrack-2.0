@@ -1644,7 +1644,7 @@ button.danger-outline:not(:disabled):hover {
 }
 .alert-summary {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 16px;
 }
@@ -1811,6 +1811,10 @@ button.link:hover {
 .alert-supplier_difference .alert-icon {
   background: #ede9fe;
   color: #5b21b6;
+}
+.alert-cut_edited .alert-icon {
+  background: #e0f2fe;
+  color: #075985;
 }
 .alert-body {
   flex: 1;
@@ -2595,6 +2599,35 @@ main > * {
 }
 .manual-cut-toggle {
   margin-bottom: 16px;
+}
+/* Corrección de cortes: formulario, historial y marca en la tabla. */
+.manual-cut h3 {
+  font-size: 14px;
+  margin: 0 0 6px;
+}
+.cut-edit .form > .secondary {
+  margin-right: 8px;
+}
+.cut-history ol {
+  margin: 8px 0 12px;
+  padding-left: 18px;
+  display: grid;
+  gap: 10px;
+  font-size: 12px;
+}
+.cut-history li {
+  display: grid;
+  gap: 2px;
+}
+button.cut-edited {
+  border: 0;
+  margin-right: 6px;
+  font-weight: 600;
+  cursor: pointer;
+}
+button.cut-fix {
+  padding: 6px 10px;
+  font-size: 12px;
 }
 /* Buscador de proveedores: lista de resultados bajo el campo de texto. */
 .search-select {

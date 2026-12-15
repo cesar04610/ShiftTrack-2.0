@@ -127,6 +127,7 @@ export type User = {
 export const treasuryKinds: Record<string, string> = {
   opening: 'Saldo inicial',
   cut: 'Corte de ventas',
+  cut_edit: 'Corrección de corte',
   expense: 'Gasto extraordinario',
   bank_withdrawal: 'Retiro de banco a efectivo',
   bank_adjustment: 'Ajuste de banco',
@@ -160,6 +161,7 @@ export const auditActions: Record<string, string> = {
   'supplier.pause.cancel': 'Pausa de caja cancelada',
   'cut.create': 'Corte de caja',
   'cut.manual': 'Corte capturado por administración',
+  'cut.edit': 'Corte modificado',
   'task.complete': 'Tarea completada',
   'task.revert': 'Tarea reabierta',
   'task.catalog.create': 'Tarea creada en catálogo',

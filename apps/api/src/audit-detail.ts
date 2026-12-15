@@ -259,6 +259,27 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
       add('Nota', p.note);
       break;
     }
+    case 'cut.edit': {
+      const cut = k.cuts.get(p.id);
+      add('Empleado', cut?.employee ?? user(p.user_id));
+      add('Fecha del turno', p.business_date ? day(p.business_date) : undefined);
+      add('Turno', p.label);
+      const b = p.before ?? {},
+        a = p.after ?? {};
+      if (b.register_number !== a.register_number)
+        add('Caja', `${b.register_number} → ${a.register_number}`);
+      for (const [field, name] of [
+        ['sales_cents', 'Ventas'],
+        ['card_cents', 'Tarjeta'],
+        ['declared_cents', 'Efectivo declarado'],
+        ['difference_cents', 'Diferencia'],
+      ])
+        if (b[field] != null && a[field] != null && String(b[field]) !== String(a[field]))
+          add(name, `${amount(b[field])} → ${amount(a[field])}`);
+      if ((b.note ?? '') !== (a.note ?? '')) add('Nota', `«${b.note || '—'}» → «${a.note || '—'}»`);
+      add('Motivo', p.reason);
+      break;
+    }
     case 'task.complete':
       add('Tarea', k.tasks.get(p.id));
       add('Nota', p.note);

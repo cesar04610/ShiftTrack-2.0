@@ -479,6 +479,7 @@ test('Notificaciones: 10 primero, luego de 100 en 100, con filtros y leído por 
     money: 50,
     money_cents: '176000',
     pending: 25,
+    edits: 0,
   });
   const second = await list(`&limit=100&before=${encodeURIComponent(first.body.next)}`);
   a.deepEqual(
