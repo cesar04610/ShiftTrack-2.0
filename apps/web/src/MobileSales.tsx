@@ -35,7 +35,7 @@ const GRAMS = [100, 250, 500, 750, 1000];
 
 // Android's back button closes the open window instead of leaving Mostrador, which would end
 // the session. One history entry stands for "a window is open" while any is.
-function useBackButton(open: boolean, onBack: () => void) {
+export function useBackButton(open: boolean, onBack: () => void) {
   const back = useRef(onBack),
     isOpen = useRef(open);
   back.current = onBack;

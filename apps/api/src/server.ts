@@ -36,6 +36,7 @@ import { metrics } from './metrics.js';
 import { modules } from './modules.js';
 import { supplierImport } from './supplier-import.js';
 import { sales, salesSnapshot } from './sales.js';
+import { inventory } from './inventory.js';
 import { media, purgeExpiredMedia } from './media.js';
 import { closeAbandonedClocks } from './attendance.js';
 import { alertsReady } from './alerts.js';
@@ -1248,6 +1249,7 @@ async function employee(db: any, branch: string, id: string) {
 }
 app.use('/api/v1/suppliers/import', supplierImport);
 app.use('/api/v1', sales);
+app.use('/api/v1', inventory);
 app.use('/api/v1', reports);
 app.use('/api/v1', metrics);
 app.use('/api/v1', modules);

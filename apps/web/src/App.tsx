@@ -21,6 +21,7 @@ import {
   Check,
   Menu,
   ShoppingCart,
+  Boxes,
   Package,
   Bell,
   CheckCheck,
@@ -45,6 +46,7 @@ import Reports from './Reports';
 import AiConnections from './AiConnections';
 import Metrics from './Metrics';
 import SalesScreen, { ProductsAdmin, TurnSales, turnSales } from './Sales';
+import InventoryScreen from './Inventory';
 import UserBoard from './UserBoard';
 import TaskBoard, { setupLabel } from './TaskBoard';
 import ScheduleBoard, { addDays, monday } from './ScheduleBoard';
@@ -1086,6 +1088,7 @@ const adminNav = [
   ['Métricas', TrendingUp],
   ['Notificaciones', Bell],
   ['Productos', Package],
+  ['Inventario', Boxes],
   ['Cortes', Receipt],
   ['Caja general', Wallet],
   ['Configuración', Settings],
@@ -1093,6 +1096,7 @@ const adminNav = [
 const employeeNav = [
   ['Horario', CalendarDays],
   ['Ventas', ShoppingCart],
+  ['Inventario', Boxes],
   ['Tareas', ClipboardCheck],
   ['Caja proveedores', Wallet],
   ['Faltantes', PackageX],
@@ -1211,7 +1215,8 @@ export default function App() {
       user &&
       user.role !== 'employee' &&
       registerNumber == null &&
-      employeeNav.some(([label]) => label === page)
+      employeeNav.some(([label]) => label === page) &&
+      !adminNav.some(([label]) => label === page)
     )
       setPage('Inicio');
   }, [user, registerNumber, page]);
@@ -1420,6 +1425,8 @@ export default function App() {
   const nav = employeeNav.filter(
     ([label]) =>
       (!isAdmin || registerNumber != null) &&
+      // Administrators already have Inventario in their own menu.
+      (!isAdmin || label !== 'Inventario') &&
       (label !== 'Caja proveedores' ||
         isAdmin ||
         (prepared && registerNumber === data?.branch.supplier_register)),
@@ -1432,7 +1439,10 @@ export default function App() {
   const unreadAlerts: number =
     data?.alerts_unread ?? (data?.alerts || []).filter((a: any) => !a.read_at).length;
   const isManagementPage =
-    page === 'Nuevo usuario' || managementNav.some(([label]) => label === page);
+    page === 'Nuevo usuario' ||
+    // Inventario is in both menus: for an employee it is part of the daily work.
+    (managementNav.some(([label]) => label === page) &&
+      (isAdmin || !nav.some(([label]) => label === page)));
   const b = data?.branch,
     deviceReady = prepared && registerNumber === b?.supplier_register,
     canCapture = prepared && registerNumber != null;
@@ -1466,6 +1476,7 @@ export default function App() {
     Cortes: 'Ventas, efectivo contado y diferencias.',
     Ventas: 'Venta de respaldo para cuando SICAR no está disponible.',
     Productos: 'Catálogo importado de SICAR y ventas registradas en Mostrador.',
+    Inventario: 'Escanea o busca un producto, revisa su existencia y captura lo que contaste.',
     'Mi corte': 'Registra el efectivo de ventas de este turno.',
     'Caja general': 'Efectivo y banco, con movimientos trazables.',
     Faltantes: 'Productos que hacen falta en la sucursal.',
@@ -2777,6 +2788,17 @@ export default function App() {
                   summary={turnSales(data, user.id)}
                   onSell={sell}
                   onOpenCut={() => setPage('Mi corte')}
+                />
+              )}
+              {page === 'Inventario' && (
+                <InventoryScreen
+                  key={branchId}
+                  branchId={branchId}
+                  catalogVersion={data.catalog?.version}
+                  online={online}
+                  isAdmin={isAdmin}
+                  timezone={b.timezone}
+                  today={workDay}
                 />
               )}
               {page === 'Productos' && isAdmin && (

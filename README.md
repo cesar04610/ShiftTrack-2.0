@@ -105,6 +105,15 @@ La cámara necesita que Mostrador se abra con `https` (en Railway ya es así) y 
 
 No incluye inventario, tickets impresos, precios de mayoreo, pagos mixtos ni cancelación de ventas ya cobradas; una venta cobrada por error se aclara en la nota del corte.
 
+## Inventario (diciembre 2026)
+
+**Inventario** muestra y corrige la existencia de los productos del catálogo de SICAR de la sucursal. Está en el menú de operación de los empleados con caja seleccionada y en el menú de administración. Se usa sobre todo en el teléfono (botones grandes y la cámara como escáner), y funciona igual en la computadora, donde también sirve el escáner USB o escribir la clave y Enter.
+
+- **Contar:** se escanea o se busca el producto y aparece su existencia y su último conteo. Se escribe lo que se contó (piezas enteras; kilos con hasta tres decimales en productos a granel) y **Guardar conteo** fija la existencia en esa cantidad.
+- **Existencia:** es el último conteo menos lo vendido en **Ventas** después de él. Un producto que nunca se ha contado empieza en 0, así que venderlo lo deja en negativo (por ejemplo, −6) hasta que alguien lo cuente. Una venta capturada sin Internet antes del conteo y sincronizada después no se resta otra vez: ya no estaba en el anaquel cuando se contó.
+- **Bitácora** (solo administradores y superadministrador): cada conteo con quién, cuándo, qué producto y cuánto puso o quitó («Fulanito quitó 10 piezas de Kermato litro»), con la existencia de antes y de después. Se filtra por fechas y por persona o producto. Los conteos solo se agregan; no se editan ni se borran.
+- **Requiere Internet:** la existencia se lee del servidor en el momento y el conteo se guarda directo. Sin conexión la pantalla lo avisa y no deja guardar. Reintentar un guardado que sí llegó no lo cuenta dos veces.
+
 ## Reportes
 
 **Reportes** abre con una portada breve de la sucursal y el periodo elegidos (Hoy, Ayer, 7 días, Este mes, Mes pasado u otro rango de hasta 400 días). Arriba, **Requiere tu atención** lista solo lo que no cuadró o quedó pendiente: cortes y turnos de caja de proveedores con diferencia, turnos sin corte, faltas, retardos y salidas anticipadas, tareas no realizadas, faltantes sin resolver y tickets anulados; cada renglón lleva directo a esos registros. Si no hay nada, lo dice en una línea. Debajo hay una ficha por tema con su cifra principal; el detalle se ve al entrar:
