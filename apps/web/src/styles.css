@@ -4025,3 +4025,564 @@ button.cut-fix {
     margin-left: 44px;
   }
 }
+
+/* Venta en teléfono: pantalla propia para dedos, con la cámara como lector de códigos. */
+html.m-pos-page,
+html.m-pos-page body {
+  overscroll-behavior-y: none;
+}
+.workspace:has(.m-pos) main {
+  padding: 0 0 120px;
+}
+.workspace:has(.m-pos) .page-heading,
+.workspace:has(.m-pos) .app-footer {
+  display: none;
+}
+.m-pos {
+  font-size: 16px;
+}
+.m-pos-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.m-search-open,
+.m-scan-open {
+  min-height: 54px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.m-search-open {
+  flex: 1;
+  justify-content: flex-start;
+  padding: 0 16px;
+  background: #fff;
+  border: 1px solid #cbd5e1;
+  color: #64748b;
+}
+.m-scan-open {
+  padding: 0 18px;
+  background: var(--accent);
+  color: #fff;
+}
+.m-toast {
+  margin: 10px 14px 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  font-weight: 600;
+  font-size: 15px;
+}
+.m-toast.ok {
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+}
+.m-toast.error,
+.m-scan-error {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+.m-lines {
+  list-style: none;
+  margin: 0;
+  padding: 10px 14px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.m-lines li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px 12px;
+  padding: 14px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+.m-line-info {
+  min-width: 0;
+}
+.m-line-info strong {
+  display: block;
+  font-size: 16px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.m-line-info small {
+  display: block;
+  margin-top: 3px;
+  color: #64748b;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.m-line-total {
+  font:
+    800 18px/1.3 Manrope,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.m-line-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.m-stepper {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+  overflow: hidden;
+}
+.m-stepper button {
+  min-width: 52px;
+  min-height: 48px;
+  border-radius: 0;
+  background: #fff;
+  color: #0f172a;
+}
+.m-stepper button:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+.m-stepper .m-count {
+  min-width: 60px;
+  border-left: 1px solid #e2e8f0;
+  border-right: 1px solid #e2e8f0;
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.m-weight {
+  min-height: 48px;
+  padding: 0 18px;
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  font-size: 17px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.m-remove {
+  min-width: 48px;
+  min-height: 48px;
+  background: #fff;
+  border: 1px solid #fecaca;
+  color: #dc2626;
+}
+.m-empty {
+  margin: 40px 24px;
+  text-align: center;
+  color: #94a3b8;
+}
+.m-empty p {
+  margin-top: 14px;
+  font-size: 15px;
+  line-height: 1.5;
+}
+.m-pos-links {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px;
+}
+.m-pos-links button {
+  min-height: 44px;
+  padding: 0 4px;
+  background: transparent;
+  color: var(--accent-strong);
+  font-weight: 600;
+  font-size: 15px;
+}
+.m-pos-links .danger-link {
+  color: #dc2626;
+}
+.m-pay-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px calc(12px + env(safe-area-inset-bottom));
+  background: var(--dark);
+  color: #fff;
+}
+.m-pay-bar small {
+  display: block;
+  color: #cbd5e1;
+  font-size: 13px;
+}
+.m-pay-bar strong {
+  font:
+    800 30px/1.1 Manrope,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.m-pay-bar button {
+  min-width: 140px;
+  min-height: 56px;
+  font-size: 19px;
+}
+/* Ventanas a pantalla completa: búsqueda, cobro, venta registrada y resumen. */
+.m-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  font-size: 16px;
+}
+.m-screen-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
+  background: #fff;
+  border-bottom: 1px solid var(--line);
+}
+.m-screen-head h2 {
+  margin: 0;
+  font-size: 20px;
+}
+.m-screen-head input {
+  flex: 1;
+  min-width: 0;
+  min-height: 50px;
+  font-size: 17px;
+  padding: 0 14px;
+}
+.m-round {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: #f1f5f9;
+  color: #0f172a;
+}
+.m-results {
+  flex: 1;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 6px 0;
+}
+.m-results button {
+  width: 100%;
+  min-height: 64px;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+  background: #fff;
+  color: inherit;
+  text-align: left;
+}
+.m-results button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.m-results span {
+  min-width: 0;
+}
+.m-results strong {
+  display: block;
+  font-size: 16px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.m-results small {
+  display: block;
+  margin-top: 2px;
+  color: #64748b;
+  font-size: 13px;
+}
+.m-results b {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.m-hint {
+  margin: 12px 0;
+  color: #64748b;
+  font-size: 15px;
+  line-height: 1.5;
+}
+.m-screen > .m-hint {
+  padding: 0 16px;
+  text-align: center;
+}
+.m-pay-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px 16px;
+}
+.m-pay-body label {
+  display: block;
+  margin: 18px 0 8px;
+  font-weight: 600;
+  color: #475569;
+}
+.m-pay-body input {
+  width: 100%;
+  min-height: 58px;
+  font-size: 26px;
+  padding: 0 14px;
+}
+.m-amount {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: #fff;
+  border: 1px solid var(--line);
+}
+.m-amount span {
+  font-weight: 600;
+  color: #475569;
+}
+.m-amount strong {
+  font:
+    800 36px/1.1 Manrope,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.m-amount.change {
+  margin-top: 16px;
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-deep);
+}
+.m-amount.change span {
+  color: var(--accent-deep);
+}
+.m-amount.big {
+  flex-direction: column;
+  align-items: center;
+  padding: 32px 16px;
+}
+.m-amount.big strong {
+  font-size: 58px;
+}
+.m-done h2 {
+  margin: 10px 0 4px;
+  text-align: center;
+  font-size: 24px;
+}
+.m-done .m-hint {
+  text-align: center;
+}
+.m-segment {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 5px;
+  border-radius: 14px;
+  background: #e2e8f0;
+}
+.m-segment button {
+  min-height: 52px;
+  font-size: 17px;
+  font-weight: 700;
+  background: transparent;
+  color: #475569;
+}
+.m-segment button[aria-checked='true'] {
+  background: #fff;
+  color: var(--accent-strong);
+  box-shadow: 0 1px 3px #0f172a26;
+}
+.m-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.m-chips button {
+  min-height: 48px;
+  min-width: 72px;
+  padding: 0 16px;
+  background: #fff;
+  border: 1px solid #cbd5e1;
+  color: #0f172a;
+  font-size: 16px;
+  font-weight: 600;
+}
+.m-chips button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-deep);
+}
+.m-screen-foot {
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+  background: #fff;
+  border-top: 1px solid var(--line);
+}
+.m-screen-foot button {
+  width: 100%;
+  min-height: 58px;
+  font-size: 19px;
+}
+/* Ventanas que suben desde abajo: cantidad o gramos, y vaciar la venta. */
+.m-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: flex-end;
+  background: #0f172a73;
+}
+.m-sheet {
+  width: 100%;
+  max-height: 90dvh;
+  overflow-y: auto;
+  padding: 20px 16px calc(16px + env(safe-area-inset-bottom));
+  border-radius: 20px 20px 0 0;
+  background: #fff;
+  font-size: 16px;
+}
+.m-sheet h2 {
+  margin: 0 0 12px;
+  font-size: 19px;
+  overflow-wrap: anywhere;
+}
+.m-sheet label {
+  display: block;
+  margin-bottom: 8px;
+  font-weight: 600;
+  color: #475569;
+}
+.m-sheet input {
+  width: 100%;
+  min-height: 58px;
+  font-size: 26px;
+  padding: 0 14px;
+}
+.m-sheet-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 16px;
+}
+.m-sheet-actions button {
+  min-height: 54px;
+  font-size: 17px;
+}
+/* Cámara a pantalla completa. */
+.m-scanner {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: #000;
+  color: #fff;
+}
+.m-scanner video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.m-scanner-top {
+  position: absolute;
+  top: calc(12px + env(safe-area-inset-top));
+  left: 14px;
+  right: 14px;
+  display: flex;
+  justify-content: space-between;
+}
+.m-scanner .m-round {
+  background: #0f172ab3;
+  color: #fff;
+}
+.m-scanner .m-round[aria-pressed='true'] {
+  background: #facc15;
+  color: #0f172a;
+}
+.m-scanner-guide {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: min(82vw, 420px);
+  height: min(34vw, 180px);
+  transform: translate(-50%, -50%);
+  border: 3px solid #ffffffd9;
+  border-radius: 16px;
+  box-shadow: 0 0 0 100vmax #00000066;
+}
+.m-scanner-guide span {
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  top: 50%;
+  height: 2px;
+  background: #ef4444;
+  box-shadow: 0 0 8px #ef4444;
+}
+.m-scanner-message {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  top: calc(50% + min(17vw, 90px) + 18px);
+  text-align: center;
+}
+.m-scanner-message p {
+  display: inline-block;
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #0f172ab3;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.m-scanner-message p.m-scan-ok {
+  background: var(--accent);
+  color: #fff;
+}
+.m-scanner-message p.m-scan-error {
+  background: #dc2626;
+  color: #fff;
+}
+.m-scanner-footer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 16px calc(14px + env(safe-area-inset-bottom));
+  background: #0f172ae6;
+  font-size: 16px;
+}
+.m-scanner-footer strong {
+  font:
+    800 22px/1.2 Manrope,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.m-scanner-footer button {
+  min-width: 120px;
+  min-height: 54px;
+  font-size: 18px;
+}
+.m-pos-layers {
+  font-size: 16px;
+  color: #243042;
+}

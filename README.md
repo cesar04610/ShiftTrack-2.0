@@ -86,6 +86,17 @@ El catálogo de plantillas y las asignaciones recurrentes por persona se retirar
 
 Un código que no está en el catálogo, o un producto sin precio, no se puede vender: la pantalla lo avisa y la venta sigue. Dentro de Ventas, F5 no recarga la página (en el resto de la aplicación recargar cierra la sesión). Una venta admite hasta 150 renglones.
 
+**En el teléfono.** En una pantalla táctil angosta (teléfono o tableta pequeña), Ventas muestra una pantalla propia para dedos, sin teclas F ni escáner. El teclado y el ratón no hacen falta. Comparte catálogo, carrito y reglas con la de computadora:
+
+- **Escanear** abre la cámara trasera a pantalla completa. Cada código leído agrega el producto, con un sonido y una vibración; el mismo código frente a la cámara se cuenta una vez, y para otra pieza se retira y se vuelve a mostrar. Si hay poca luz, aparece el botón de linterna cuando el teléfono la tiene. **Listo** regresa a la venta.
+- **Buscar producto** busca por nombre o clave; una clave completa más Enter agrega el producto directo.
+- Cada producto tiene botones − y + para las piezas y un bote de basura para quitarlo. En los productos a granel, el botón con los kilos abre los gramos, con 100 g, 250 g, 500 g, 750 g y 1 kg como atajos. **Vaciar venta** pregunta antes de borrar todo.
+- **Cobrar** abre el cobro a pantalla completa: efectivo por defecto o tarjeta, botones con los billetes que alcanzan el total (o Exacto) y el cambio. **Terminar venta** muestra el cambio entregado y **Nueva venta** regresa.
+- **Ventas del turno** muestra el mismo resumen informativo que F10.
+- El botón «atrás» de Android cierra la ventana abierta en lugar de salir de Mostrador, y jalar la pantalla hacia abajo no la recarga, porque recargar cierra la sesión.
+
+La cámara necesita que Mostrador se abra con `https` (en Railway ya es así) y el permiso de cámara del navegador. Chrome en Android usa el lector de códigos del propio teléfono; Safari en iPhone y otros navegadores usan un lector incluido en la aplicación, que se descarga la primera vez que se abre la cámara y queda guardado para usarse sin conexión.
+
 **Catálogo.** En **Productos** (menú de administración) el administrador usa **Importar catálogo de SICAR** con el archivo `.xls` que SICAR exporta de sus artículos, sin modificarlo (hasta 8 MB y 20,000 productos). Solo se guardan clave, clave alterna, descripción, precio 1 y si se vende a granel; costos, existencias y demás columnas se descartan. El precio 1 de SICAR viene sin impuestos: se le suma IEPS (8%) cuando «IMP IEPS» dice S e IVA (16%) cuando «IMPUESTO» dice S, y se redondea a centavos. La vista previa muestra, antes de guardar, cuántos productos son nuevos, cambian o dejan de venderse, cuáles no tienen precio, las filas con error (se omiten) y los precios con centavos poco comunes, que suelen indicar un impuesto sin marcar en SICAR. Cada archivo reemplaza al catálogo de esa sucursal: lo que ya no viene deja de venderse, pero se conserva para las ventas que lo citan. Cada sucursal tiene su propio catálogo. Importar requiere conexión.
 
 **Sin Internet.** Cada equipo descarga el catálogo completo al actualizar su pantalla con conexión y lo vuelve a descargar solo cuando una importación lo cambia. Las ventas se guardan primero en el equipo, firmadas como las demás capturas, y se envían al reconectar; el servidor conserva el precio con el que se cobró, aunque el catálogo haya cambiado después. Para vender sin conexión, el cajero debe haber iniciado sesión y elegido su caja con conexión al menos una vez en ese equipo.

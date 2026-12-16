@@ -1,12 +1,13 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { money, parseMoney } from '../../../packages/domain/index.js';
 import { loadCatalog, type CatalogProduct } from './offline';
+import MobileSales from './MobileSales';
 import { request, uploadCatalog } from './api';
 
 // Backup point of sale, used when SICAR is down. It follows SICAR's keys so cashiers already
 // know it: scan or type a code, F2 searches, F5 sets the quantity, F6 deletes, Esc charges.
 export const MAX_LINES = 150;
-type Line = { key: number; product: CatalogProduct; quantity: number };
+export type Line = { key: number; product: CatalogProduct; quantity: number };
 type Modal =
   | null
   | { type: 'search' }
@@ -17,12 +18,12 @@ type Modal =
   | { type: 'change'; total: number; received: number; payment: 'cash' | 'card' };
 export type TurnSummary = { count: number; total: bigint; cash: bigint; card: bigint };
 
-const pesos = (cents: number | bigint) => money(String(cents));
+export const pesos = (cents: number | bigint) => money(String(cents));
 const fold = (value: string) => value.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
 // Quantities are thousandths: 1000 is one piece or one kilo.
 export const lineTotal = (quantity: number, price: number) =>
   Math.floor((quantity * price + 500) / 1000);
-const quantityLabel = (line: { product: CatalogProduct; quantity: number }) =>
+export const quantityLabel = (line: { product: CatalogProduct; quantity: number }) =>
   line.product.bulk
     ? `${(line.quantity / 1000).toFixed(3)} kg`
     : String(Number((line.quantity / 1000).toFixed(3)));
@@ -86,7 +87,7 @@ function catalogIndex(products: CatalogProduct[]) {
     },
   };
 }
-function useCatalog(branchId: string, version: number | undefined) {
+export function useCatalog(branchId: string, version: number | undefined) {
   const [products, setProducts] = useState<CatalogProduct[] | null>(null);
   useEffect(() => {
     let current = true;
@@ -142,19 +143,22 @@ export function TurnSales({ summary }: { summary: TurnSummary }) {
 }
 
 // The sale in progress survives a visit to another page; it belongs to one user at one branch.
-const carts = new Map<string, Line[]>();
+// The phone and computer screens share it, so turning the phone does not lose the sale.
+export const carts = new Map<string, Line[]>();
 let lineKey = 0;
-
-export default function SalesScreen({
-  branchId,
-  userId,
-  catalogVersion,
-  registerNumber,
-  canSell,
-  summary,
-  onSell,
-  onOpenCut,
-}: {
+export const nextLineKey = () => ++lineKey;
+// The same rule for both screens: no price, no sale; a repeated piece adds one more.
+export function addLine(lines: Line[], product: CatalogProduct): Line[] | string {
+  if (product.price <= 0)
+    return `«${product.description}» no tiene precio en el catálogo. No se puede vender.`;
+  const same = product.bulk ? undefined : lines.find((l) => l.product.id === product.id);
+  if (!same && lines.length >= MAX_LINES)
+    return `Una venta admite hasta ${MAX_LINES} renglones. Cobra esta venta y abre otra.`;
+  return same
+    ? lines.map((l) => (l === same ? { ...l, quantity: l.quantity + 1000 } : l))
+    : [...lines, { key: nextLineKey(), product, quantity: 1000 }];
+}
+export type SalesProps = {
   branchId: string;
   userId: string;
   catalogVersion?: number;
@@ -163,7 +167,35 @@ export default function SalesScreen({
   summary: TurnSummary;
   onSell: (payload: Record<string, string>) => Promise<void>;
   onOpenCut: () => void;
-}) {
+};
+// A phone (touch screen, narrow) gets its own screen made for fingers and the camera; a
+// computer keeps the SICAR-like keyboard screen.
+const PHONE = '(pointer: coarse) and (max-width: 1023px)';
+function usePhone() {
+  const [phone, setPhone] = useState(() => !!window.matchMedia?.(PHONE).matches);
+  useEffect(() => {
+    const query = window.matchMedia?.(PHONE);
+    if (!query) return;
+    const change = () => setPhone(query.matches);
+    query.addEventListener('change', change);
+    return () => query.removeEventListener('change', change);
+  }, []);
+  return phone;
+}
+export default function SalesScreen(props: SalesProps) {
+  return usePhone() ? <MobileSales {...props} /> : <DesktopSales {...props} />;
+}
+
+function DesktopSales({
+  branchId,
+  userId,
+  catalogVersion,
+  registerNumber,
+  canSell,
+  summary,
+  onSell,
+  onOpenCut,
+}: SalesProps) {
   const cartKey = `${branchId}:${userId}`;
   const { products, index } = useCatalog(branchId, catalogVersion);
   const [lines, setLines] = useState<Line[]>(() => carts.get(cartKey) || []),
@@ -206,20 +238,12 @@ export default function SalesScreen({
   }, [highlight, selected, results]);
 
   function addProduct(product: CatalogProduct) {
-    if (product.price <= 0) {
-      setError(`«${product.description}» no tiene precio en el catálogo. No se puede vender.`);
+    const next = addLine(lines, product);
+    if (typeof next === 'string') {
+      setError(next);
       return false;
     }
-    const same = product.bulk ? undefined : lines.find((l) => l.product.id === product.id);
-    if (!same && lines.length >= MAX_LINES) {
-      setError(`Una venta admite hasta ${MAX_LINES} renglones. Cobra esta venta y abre otra.`);
-      return false;
-    }
-    setLines(
-      same
-        ? lines.map((l) => (l === same ? { ...l, quantity: l.quantity + 1000 } : l))
-        : [...lines, { key: ++lineKey, product, quantity: 1000 }],
-    );
+    setLines(next);
     setSelected(null);
     setError('');
     return true;

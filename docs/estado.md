@@ -4,6 +4,8 @@ Mostrador 2.0 incluye usuarios por sucursal, cajas, cortes, proveedores, importa
 
 Las sesiones online vencen a las nueve horas. Las concesiones offline nuevas no vencen por tiempo. La exclusividad de caja solo puede comprobarse con conexión. Los pendientes y conflictos se conservan para revisión; la descarga de pendientes no incluye fotografías.
 
+La venta en teléfono con cámara (diciembre 2026) se probó en un Pixel 7 emulado con una cámara simulada que muestra un código EAN-13, no en un teléfono físico; falta confirmarla con productos reales, distintas luces y un iPhone.
+
 Las ventas de respaldo (migración 018) cubren la venta en caja cuando SICAR falla: no llevan inventario, no imprimen ticket, no permiten cancelar una venta cobrada y no aparecen todavía en Reportes ni en su Excel; se consultan por día en Productos. La lectura del `.xls` se verificó contra una exportación real de SICAR de 3,996 artículos; si SICAR cambia el formato de su exportación, la importación lo rechaza con un mensaje y hay que ajustar `apps/api/src/sales.ts`. Las tasas de IVA (16%) e IEPS (8%) son fijas: un artículo con otra tasa de IEPS queda con el precio que da el 8% y aparece en la vista previa si no cierra en .00 o .50.
 
 Métricas cubre ventas, compras, proveedores, empleados, rentabilidad, control de efectivo, comparación entre sucursales y tendencia de alertas (`GET /api/v1/metrics` y, para el superadministrador, `GET /api/v1/metrics/branches` y `GET /api/v1/metrics/alerts`; sin migraciones). No hay métricas de productos ni de hora pico: el detalle por producto y hora solo existe en las ventas de respaldo, y SICAR no envía costos. No tiene descarga de Excel.
