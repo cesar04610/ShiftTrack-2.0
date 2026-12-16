@@ -27,6 +27,7 @@ import {
   UserX,
   ChevronRight,
   ChevronDown,
+  Smartphone,
 } from 'lucide-react';
 import {
   money,
@@ -45,6 +46,7 @@ import Reports from './Reports';
 import AiConnections from './AiConnections';
 import Metrics from './Metrics';
 import SalesScreen, { ProductsAdmin, TurnSales, turnSales } from './Sales';
+import AirtimeScreen, { AirtimeAdmin, AirtimeTurn, airtimeTurn } from './Airtime';
 import UserBoard from './UserBoard';
 import TaskBoard, { setupLabel } from './TaskBoard';
 import ScheduleBoard, { addDays, monday } from './ScheduleBoard';
@@ -1093,6 +1095,7 @@ const adminNav = [
 const employeeNav = [
   ['Horario', CalendarDays],
   ['Ventas', ShoppingCart],
+  ['Recargas y servicios', Smartphone],
   ['Tareas', ClipboardCheck],
   ['Caja proveedores', Wallet],
   ['Faltantes', PackageX],
@@ -1465,7 +1468,8 @@ export default function App() {
     'Actividad caja proveedores': 'Todos los movimientos de la caja de proveedores del día.',
     Cortes: 'Ventas, efectivo contado y diferencias.',
     Ventas: 'Venta de respaldo para cuando SICAR no está disponible.',
-    Productos: 'Catálogo importado de SICAR y ventas registradas en Mostrador.',
+    Productos: 'Catálogo importado de SICAR, ventas, recargas y pagos de servicios.',
+    'Recargas y servicios': 'Recargas de tiempo aire y pagos de servicios, con su ticket.',
     'Mi corte': 'Registra el efectivo de ventas de este turno.',
     'Caja general': 'Efectivo y banco, con movimientos trazables.',
     Faltantes: 'Productos que hacen falta en la sucursal.',
@@ -2779,6 +2783,28 @@ export default function App() {
                   onOpenCut={() => setPage('Mi corte')}
                 />
               )}
+              {page === 'Recargas y servicios' && (
+                <AirtimeScreen
+                  key={`${branchId}:${user.id}`}
+                  branchId={branchId}
+                  branchName={b.name}
+                  timezone={b.timezone}
+                  registerNumber={registerNumber}
+                  canSell={canCapture}
+                  online={online}
+                  onChanged={() => void refresh()}
+                />
+              )}
+              {page === 'Productos' && isAdmin && (
+                <AirtimeAdmin
+                  key={`airtime:${branchId}`}
+                  branchId={branchId}
+                  branchName={b.name}
+                  online={online}
+                  timezone={b.timezone}
+                  today={workDay}
+                />
+              )}
               {page === 'Productos' && isAdmin && (
                 <ProductsAdmin
                   key={branchId}
@@ -2841,6 +2867,15 @@ export default function App() {
                       subtitle="Desde tu último corte. Es solo informativo: captura abajo lo que realmente contaste."
                     >
                       <TurnSales summary={turnSales(data, user.id)} />
+                    </Card>
+                  )}
+                  {(airtimeTurn(data, user.id).count > 0 ||
+                    airtimeTurn(data, user.id).pending > 0) && (
+                    <Card
+                      title="Recargas y pagos de servicios"
+                      subtitle="Aprobados desde tu último corte. Ese dinero está en tu caja y SICAR no lo registra: súmalo a Ventas totales, y lo cobrado con tarjeta también a Tarjeta."
+                    >
+                      <AirtimeTurn summary={airtimeTurn(data, user.id)} />
                     </Card>
                   )}
                   {canCapture && (

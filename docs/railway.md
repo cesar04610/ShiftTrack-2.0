@@ -18,16 +18,23 @@ Railway tiene configurado `dockerfilePath=infra/Dockerfile` mediante su API. Los
 
 Variables runtime:
 
-| Variable                    | Configuración                                                                                                                                              |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `NODE_ENV`                  | `production` (ya en la imagen)                                                                                                                             |
-| `DATABASE_URL`              | Secreto con el rol `shifttrack_app`, nunca el propietario de tablas                                                                                        |
-| `RAILWAY_VOLUME_MOUNT_PATH` | `/data`, proporcionado por Railway al adjuntar el volumen                                                                                                  |
-| `MEDIA_VOLUME_ROOT`         | `/data` si se usa un proveedor que no inyecta la variable anterior                                                                                         |
-| `MEDIA_LOCAL_DIR`           | Opcional; por defecto `<volumen>/media`                                                                                                                    |
-| `WEB_DIST_DIR`              | `/app/apps/web/dist` (ya en la imagen)                                                                                                                     |
-| `MCP_PUBLIC_URL`            | Opcional. Dirección pública fija (p. ej. `https://dominio`) si la de la solicitud no sirve; por defecto se usa la del dominio con que llega cada solicitud |
-| `TZ`                        | `UTC` (ya en la imagen). No cambiarla: con una zona adelantada a UTC las fechas de turnos y alertas se recorren un día                                     |
+| Variable                    | Configuración                                                                                                                                                                                           |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NODE_ENV`                  | `production` (ya en la imagen)                                                                                                                                                                          |
+| `DATABASE_URL`              | Secreto con el rol `shifttrack_app`, nunca el propietario de tablas                                                                                                                                     |
+| `RAILWAY_VOLUME_MOUNT_PATH` | `/data`, proporcionado por Railway al adjuntar el volumen                                                                                                                                               |
+| `MEDIA_VOLUME_ROOT`         | `/data` si se usa un proveedor que no inyecta la variable anterior                                                                                                                                      |
+| `MEDIA_LOCAL_DIR`           | Opcional; por defecto `<volumen>/media`                                                                                                                                                                 |
+| `WEB_DIST_DIR`              | `/app/apps/web/dist` (ya en la imagen)                                                                                                                                                                  |
+| `MCP_PUBLIC_URL`            | Opcional. Dirección pública fija (p. ej. `https://dominio`) si la de la solicitud no sirve; por defecto se usa la del dominio con que llega cada solicitud                                              |
+| `AIRTIME_PROVIDER`          | Recargas y servicios: `sivetel`, `simulated` (modo de prueba, sin dinero real) u `off`. En producción, sin la variable el módulo queda apagado; fuera de producción el valor por defecto es `simulated` |
+| `SIVETEL_API_URL`           | Con `AIRTIME_PROVIDER=sivetel`: dirección base `https://` de la API de Sivetel                                                                                                                          |
+| `SIVETEL_USER`              | Con `AIRTIME_PROVIDER=sivetel`: usuario de la API. Secreto                                                                                                                                              |
+| `SIVETEL_PASSWORD`          | Con `AIRTIME_PROVIDER=sivetel`: contraseña o clave de la API. Secreto                                                                                                                                   |
+| `SIVETEL_TERMINAL_ID`       | Opcional, si Sivetel asigna un identificador de terminal o punto de venta                                                                                                                               |
+| `AIRTIME_BILL_FEE`          | Opcional. Comisión al cliente por pago de servicio, en pesos (`10`); por defecto ninguna                                                                                                                |
+| `AIRTIME_TIMEOUT_MS`        | Opcional. Espera máxima de cada llamada al proveedor (por defecto 45000)                                                                                                                                |
+| `TZ`                        | `UTC` (ya en la imagen). No cambiarla: con una zona adelantada a UTC las fechas de turnos y alertas se recorren un día                                                                                  |
 
 Crear un volumen para PostgreSQL y otro para fotografías, ambos en la misma región que el servicio. Mantener una sola réplica API. La API comprueba un montaje real en Linux antes de aceptar escritura en producción. El entrypoint prepara su carpeta y cambia a UID/GID 1000; la API no ejecuta como root. Los archivos usan permisos privados y la lectura comprueba tarea, empleado y sucursal.
 
@@ -55,6 +62,17 @@ El servicio `ShiftTrack-Worker` usa la misma imagen con `node dist/apps/api/src/
 
 Después del despliegue: comprobar HTTPS, salud SQL, login/logout, roles, evidencia privada y recarga/relevo offline. Configurar respaldos de SQL y del volumen, verificar restauración y completar aceptación operativa antes de usar dinero real. Un volumen persistente no sustituye un respaldo.
 
+## Recargas y pagos de servicios
+
+Las credenciales de Sivetel van **solo** en las variables del servicio `ShiftTrack-2.0` (y del worker `ShiftTrack-Worker`, que verifica las operaciones pendientes) en Railway, marcadas como secretas; nunca en el código, el repositorio, la documentación, el chat ni los registros. La aplicación no las imprime ni las guarda en la base o en Auditoría. Pasos cuando exista la cuenta:
+
+1. Completar el adaptador `apps/api/src/airtime/sivetel.ts` con la documentación de la API de Sivetel (funciones marcadas «PENDIENTE») y sus pruebas.
+2. En el entorno `pruebas`, definir `AIRTIME_PROVIDER=sivetel`, `SIVETEL_API_URL`, `SIVETEL_USER` y `SIVETEL_PASSWORD` (y `SIVETEL_TERMINAL_ID` si aplica) en los dos servicios, con las credenciales de prueba o sandbox que dé Sivetel. Si Sivetel autentica de otra forma (por ejemplo, con un token), ajustar los nombres en el adaptador y en esta tabla.
+3. Probar recarga aprobada, rechazo, sin respuesta y consulta de estado; revisar folios, ticket y Mi corte.
+4. Repetir el paso 2 en `production` con las credenciales reales. Mientras `AIRTIME_PROVIDER` no exista en producción, la pantalla muestra el módulo apagado y no cobra nada.
+
+Sin `AIRTIME_PROVIDER=sivetel` y las tres variables obligatorias, la pantalla indica qué falta (solo los nombres, nunca valores). `AIRTIME_PROVIDER=simulated` en producción activa el modo de prueba con la leyenda en pantalla y en el ticket; usarlo solo para capacitación.
+
 ## Entorno de pruebas
 
 El proyecto tiene dos entornos: `production` (`c27e9244-2c82-4eb3-ae4f-b40226b00b0f`) y `pruebas` (`6b54739b-8b34-44d1-aa26-5d928bae8780`, creado el 20 de noviembre de 2026). `pruebas` tiene los mismos tres servicios (API, worker y PostgreSQL) con su propia base, sus propios volúmenes y su propia dirección: `https://shifttrack-20-pruebas-f32470a1.up.railway.app`. No comparte datos ni contraseñas con producción: la base y el rol `shifttrack_app` de `pruebas` tienen contraseñas distintas.
@@ -75,29 +93,31 @@ La API de Railway rechazó `volumeInstanceBackupScheduleUpdate` con «Not Author
 
 ## Migraciones
 
-| Migración | Cambio                                                                                                                         |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| 001       | Tablas base y aislamiento por sucursal (RLS).                                                                                  |
-| 002       | Tareas recurrentes, fotografías, correcciones de proveedores y categorías de gasto; `alerts` y `alert_settings` (hoy sin uso). |
-| 003       | Representante, teléfono y tipo de producto del proveedor; horario vinculado al corte.                                          |
-| 004       | `notification_outbox` (sin uso desde que se retiró el correo).                                                                 |
-| 005       | Sesiones propias (`auth_sessions`).                                                                                            |
-| 006       | Sucursales activas, cantidad de cajas y reservas online (`register_leases`).                                                   |
-| 007       | Sesiones, concesiones y reservas sin vencimiento obligatorio; un corte por registro de entrada.                                |
-| 008       | Empleados por sucursal: `users.deleted_at` y nombre único por sucursal.                                                        |
-| 009       | Orden de las fichas en la pizarra (`schedules.position`).                                                                      |
-| 010       | Permiso para quitar horarios.                                                                                                  |
-| 011       | Nota del corte y vencimiento de fotografías a los 30 días.                                                                     |
-| 012       | Comentario descriptivo de `schedules`, sin cambios de datos.                                                                   |
-| 013       | Las sesiones abiertas antes de esa versión vencen a las 9 horas.                                                               |
-| 014       | Bitácora de alertas (`alert_log`).                                                                                             |
-| 015       | Zona `America/Chihuahua` (UTC-6) para las sucursales que tenían `America/Mazatlan`.                                            |
-| 016       | Tareas por día, caja y turno (`task_setup_items`), origen de cada tarea y permiso para quitar tareas pendientes.               |
-| 017       | Borra `alerts`, `alert_settings` y `notification_outbox` solo si están vacías; con datos, las conserva.                        |
-| 018       | Ventas de respaldo: catálogo de productos (`products`, `product_catalogs`) y ventas (`sales`, `sale_items`).                   |
-| 019       | Notificaciones leídas (`alert_log.read_at`); los avisos existentes se conservan y quedan sin leer.                             |
-| 020       | Conexiones de IA por MCP con OAuth (`oauth_clients`, `oauth_requests`, `oauth_grants`, `oauth_codes`, `oauth_tokens`).         |
-| 021       | La conexión de IA del dueño puede cubrir todas las sucursales (`oauth_grants.branch_id` admite vacío).                         |
+| Migración | Cambio                                                                                                                                                       |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 001       | Tablas base y aislamiento por sucursal (RLS).                                                                                                                |
+| 002       | Tareas recurrentes, fotografías, correcciones de proveedores y categorías de gasto; `alerts` y `alert_settings` (hoy sin uso).                               |
+| 003       | Representante, teléfono y tipo de producto del proveedor; horario vinculado al corte.                                                                        |
+| 004       | `notification_outbox` (sin uso desde que se retiró el correo).                                                                                               |
+| 005       | Sesiones propias (`auth_sessions`).                                                                                                                          |
+| 006       | Sucursales activas, cantidad de cajas y reservas online (`register_leases`).                                                                                 |
+| 007       | Sesiones, concesiones y reservas sin vencimiento obligatorio; un corte por registro de entrada.                                                              |
+| 008       | Empleados por sucursal: `users.deleted_at` y nombre único por sucursal.                                                                                      |
+| 009       | Orden de las fichas en la pizarra (`schedules.position`).                                                                                                    |
+| 010       | Permiso para quitar horarios.                                                                                                                                |
+| 011       | Nota del corte y vencimiento de fotografías a los 30 días.                                                                                                   |
+| 012       | Comentario descriptivo de `schedules`, sin cambios de datos.                                                                                                 |
+| 013       | Las sesiones abiertas antes de esa versión vencen a las 9 horas.                                                                                             |
+| 014       | Bitácora de alertas (`alert_log`).                                                                                                                           |
+| 015       | Zona `America/Chihuahua` (UTC-6) para las sucursales que tenían `America/Mazatlan`.                                                                          |
+| 016       | Tareas por día, caja y turno (`task_setup_items`), origen de cada tarea y permiso para quitar tareas pendientes.                                             |
+| 017       | Borra `alerts`, `alert_settings` y `notification_outbox` solo si están vacías; con datos, las conserva.                                                      |
+| 018       | Ventas de respaldo: catálogo de productos (`products`, `product_catalogs`) y ventas (`sales`, `sale_items`).                                                 |
+| 019       | Notificaciones leídas (`alert_log.read_at`); los avisos existentes se conservan y quedan sin leer.                                                           |
+| 020       | Conexiones de IA por MCP con OAuth (`oauth_clients`, `oauth_requests`, `oauth_grants`, `oauth_codes`, `oauth_tokens`).                                       |
+| 021       | La conexión de IA del dueño puede cubrir todas las sucursales (`oauth_grants.branch_id` admite vacío).                                                       |
+| 022       | Correcciones de cortes (`cut_edits`, `cuts.edited_at`) y aviso `cut_edited`.                                                                                 |
+| 023       | Recargas y pagos de servicios: operaciones con folio por sucursal (`airtime_operations`, `airtime_folios`) e intentos con el proveedor (`airtime_attempts`). |
 
 **Permisos de tablas nuevas:** `provision.js` aplica `infra/runtime-role.sql` después de migrar, pero el pre-deploy automático (`migrate.js`) no lo hace. Una migración que cree tablas debe otorgar sus permisos a `shifttrack_app` con el bloque condicional de las migraciones 006, 010 y 014 (`IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='shifttrack_app')`). La 016 otorga además `DELETE` sobre `tasks`. Si la tabla necesita `DELETE`, agrégala también a `infra/runtime-role.sql` y a la lista local de `scripts/migrate.ts`.
 

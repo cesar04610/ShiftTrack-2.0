@@ -199,6 +199,18 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
       add('Dados de baja', p.removed);
       add('Filas omitidas por error', p.invalid);
       break;
+    case 'airtime.operation':
+      add('Folio', p.folio);
+      add('Tipo', p.kind === 'bill' ? 'Pago de servicio' : 'Recarga de tiempo aire');
+      add('Compañía o servicio', p.product);
+      add(p.kind === 'bill' ? 'Referencia' : 'Número', p.account);
+      money_('Total cobrado', p.total_cents);
+      add('Pago', p.payment === 'card' ? 'Tarjeta' : 'Efectivo');
+      add('Resultado', p.status === 'approved' ? 'Aprobada' : 'Rechazada');
+      add('Autorización', p.authorization);
+      add('Mensaje del proveedor', p.message);
+      if (p.test_mode) add('Modo', 'Prueba (simulado, sin dinero real)');
+      break;
     case 'supplier.ticket.create':
       add('Proveedor', supplier(p.supplier_id));
       money_('Importe', p.amount_cents);

@@ -4025,3 +4025,135 @@ button.cut-fix {
     margin-left: 44px;
   }
 }
+
+/* Recargas de tiempo aire y pagos de servicios. */
+.airtime-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+.airtime-tabs button {
+  padding: 13px;
+  font-size: 15px;
+}
+.airtime-form {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.airtime-form legend,
+.airtime-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  margin-bottom: 8px;
+}
+.airtime-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 8px;
+}
+.airtime-choices.amounts {
+  grid-template-columns: repeat(auto-fill, minmax(90px, 1fr));
+}
+.airtime-choices button {
+  padding: 12px 8px;
+  font-size: 14px;
+}
+.airtime-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+.airtime-fields input {
+  font-size: 18px;
+  letter-spacing: 0.04em;
+}
+.airtime-account {
+  font-size: 20px;
+  letter-spacing: 0.06em;
+}
+.airtime-test {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #92400e;
+}
+.badge.airtime-approved {
+  color: #047857;
+  background: #ecfdf5;
+}
+.badge.airtime-rejected {
+  color: #b91c1c;
+  background: #fef2f2;
+}
+.badge.airtime-pending {
+  color: #b45309;
+  background: #fffbeb;
+}
+.airtime-attempts {
+  margin: 8px 14px 0 30px;
+  font-size: 12px;
+  color: #475569;
+  line-height: 1.7;
+}
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+}
+/* El ticket solo existe al imprimir: se ocultan la aplicación y sus ventanas. */
+.ticket-print {
+  display: none;
+}
+.airtime-ticket {
+  width: 72mm;
+  font:
+    12px/1.4 ui-monospace,
+    monospace;
+  color: #000;
+}
+.airtime-ticket h3,
+.airtime-ticket p {
+  text-align: center;
+  margin: 2px 0;
+  color: #000;
+  font: inherit;
+}
+.airtime-ticket h3 {
+  font-weight: 700;
+  font-size: 14px;
+}
+.airtime-ticket .ticket-test {
+  font-weight: 700;
+}
+.airtime-ticket hr {
+  border: 0;
+  border-top: 1px dashed #000;
+  margin: 6px 0;
+}
+.ticket-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ticket-row strong {
+  text-align: right;
+  word-break: break-all;
+}
+@media print {
+  @page {
+    margin: 4mm;
+  }
+  body.printing-ticket > :not(.ticket-print) {
+    display: none !important;
+  }
+  body.printing-ticket > .ticket-print {
+    display: block;
+  }
+}

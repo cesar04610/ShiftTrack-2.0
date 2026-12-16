@@ -1,8 +1,10 @@
 import { pool, transaction, verifyRuntimeRole } from '../api/src/db.js';
 import { assignWorkingStaff } from '../api/src/task-setup.js';
 import { evaluateAlerts } from '../api/src/alerts.js';
+import { resolvePendingAirtime } from '../api/src/airtime/service.js';
 
-// Trabajo programado: completa las tareas de quien está trabajando y revisa las alertas de la tienda.
+// Trabajo programado: completa las tareas de quien está trabajando, revisa las alertas de la tienda
+// y verifica con el proveedor las recargas y pagos de servicios que quedaron sin respuesta.
 export async function tick() {
   await verifyRuntimeRole();
   const branches = (await pool.query('SELECT id,timezone FROM branches WHERE active')).rows;
@@ -18,7 +20,9 @@ export async function tick() {
       alerts += await evaluateAlerts(db, branch);
     });
   }
-  return { generated, alerts };
+  // Fuera de las transacciones de sucursal: cada verificación abre las suyas.
+  const airtime = await resolvePendingAirtime();
+  return { generated, alerts, airtime };
 }
 if (process.argv[1]?.endsWith('tick.ts')) {
   try {

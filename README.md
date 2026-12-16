@@ -94,6 +94,35 @@ Un código que no está en el catálogo, o un producto sin precio, no se puede v
 
 No incluye inventario, tickets impresos, precios de mayoreo, pagos mixtos ni cancelación de ventas ya cobradas; una venta cobrada por error se aclara en la nota del corte.
 
+## Recargas y pagos de servicios (diciembre 2026)
+
+**Recargas y servicios** (menú de operación, con una caja seleccionada) cobra recargas de tiempo aire (Telcel, AT&T, Movistar, Bait, Unefon, Virgin Mobile) y pagos de servicios (CFE, Telmex, plan Telcel, plan AT&T, izzi, Totalplay, Megacable, SKY) a través de un proveedor. El proveedor previsto es **Sivetel**; mientras no haya cuenta, funciona en **modo de prueba** con un proveedor simulado que no mueve dinero real. Las compañías, los montos y los servicios los entrega el proveedor, así que la lista puede cambiar al conectar Sivetel.
+
+1. El cajero elige la compañía o el servicio, escribe el número (10 dígitos) o la referencia del recibo **dos veces** (la segunda no admite pegar), elige el monto (recargas: los montos de la compañía; servicios: el del recibo, y en CFE y Telmex puede **Consultar adeudo**), el pago (efectivo con cambio, o tarjeta) y pulsa **Cobrar**.
+2. Una ventana repite compañía, número y total para confirmarlo con el cliente; **Confirmar y enviar** manda la operación. Se necesita conexión: sin Internet la pantalla lo avisa y no permite cobrar.
+3. El resultado es uno de tres:
+   - **Aprobada**: muestra el cambio, la autorización y **Imprimir ticket**.
+   - **Rechazada**: muestra el motivo del proveedor y pide devolver el dinero; no se aplicó.
+   - **En verificación**: el proveedor no respondió a tiempo. No se entrega ni se devuelve el dinero todavía. La pantalla vuelve a preguntar cada 10 segundos durante un minuto, el botón **Verificar** pregunta otra vez, y el worker revisa cada 5 minutos las que sigan así.
+
+Cada operación recibe un **folio consecutivo por sucursal** (`R-000001`) desde que se cobra, antes de enviarse, y se guarda con quién la cobró, caja, compañía, número o referencia, monto, comisión, pago, cambio, estado, autorización y referencia del proveedor; cada envío y cada consulta al proveedor quedan aparte con su resultado (migración 023). Nada se borra.
+
+**Ticket.** Se imprime en la impresora de tickets desde el resultado, o se reimprime desde la lista **Tus operaciones de las últimas 24 horas** (o, para administración, desde Productos): sucursal, folio, fecha, caja y cajero, compañía, número, monto, comisión, total, pago y cambio, estado, autorización y referencia del proveedor. En modo de prueba lleva la leyenda «MODO DE PRUEBA · SIN VALOR».
+
+**Reintentos sin cobrar dos veces.** El equipo genera el identificador de la operación antes de enviarla: si se pierde la respuesta, **Reintentar** manda la misma operación y el servidor devuelve la ya registrada. Con el proveedor, el servidor reintenta solo lo que el proveedor no llegó a recibir (conexión rechazada o proveedor caído), hasta 3 envíos con espera creciente. Si un envío quedó sin respuesta, **primero pregunta su estado**: aprobada o rechazada se registra; si el proveedor no la tiene y no han pasado 5 minutos desde el cobro, se reenvía; pasado ese tiempo, o después de 3 envíos, se da por **no aplicada** (rechazada) para no recargar a un cliente que ya se fue. Mientras un proceso habla con el proveedor sobre una operación, ningún otro (pantalla, otro equipo o worker) la envía ni la consulta.
+
+**Corte.** **Mi corte** muestra la ficha «Recargas y pagos de servicios» con lo **aprobado** desde el último corte (máximo 24 horas): total, efectivo y tarjeta, y avisa si queda alguna en verificación. Como SICAR no registra estas operaciones y el dinero está en la caja, el cajero suma ese total a **Ventas totales** y lo cobrado con tarjeta a **Tarjeta**. Las rechazadas no cuentan. Las operaciones no mueven Caja general por sí mismas; el dinero entra con el corte, como las ventas de respaldo.
+
+**Administración.** En **Productos**, la tarjeta «Recargas y pagos de servicios» muestra el proveedor (y su saldo, si lo informa), las operaciones de un día de trabajo (05:00 a 05:00) con totales aprobados por cajero y las que siguen en verificación, y al abrir una, cada envío y consulta al proveedor. Auditoría registra **Recarga o pago de servicio** con el resultado; el número o la referencia aparece ahí solo con sus últimos 4 dígitos.
+
+**Modo de prueba.** El proveedor simulado responde según los últimos 4 dígitos del número o la referencia: `…0000` rechazada; `…1111` sin respuesta al enviar y la verificación la aprueba; `…2222` el proveedor no la recibió y se reenvía; `…3333` proveedor no disponible y el reintento se aprueba; `…4444` queda en verificación. Cualquier otro número se aprueba. La pantalla muestra estos casos en un aviso amarillo.
+
+**Comisión.** `AIRTIME_BILL_FEE` (en pesos, por ejemplo `10`) suma una comisión al cliente en cada pago de servicio; sin ella no se cobra comisión. Las recargas no llevan comisión.
+
+**Conectar Sivetel.** La configuración está en [docs/railway.md](docs/railway.md#recargas-y-pagos-de-servicios). El adaptador `apps/api/src/airtime/sivetel.ts` ya lee las credenciales de variables de entorno y clasifica las fallas de red para los reintentos; con la documentación de la API de Sivetel falta completar sus funciones marcadas «PENDIENTE» (catálogo, envío y consulta) y probarlo en el entorno `pruebas`. Las pantallas, folios, corte y reintentos no cambian. El contrato que debe cumplir cualquier proveedor está en `apps/api/src/airtime/provider.ts`.
+
+No incluye cancelaciones ni devoluciones de operaciones aprobadas (una recarga aplicada no se cancela), pagos mixtos, venta sin conexión ni reportes de comisiones del proveedor.
+
 ## Reportes
 
 **Reportes** abre con una portada breve de la sucursal y el periodo elegidos (Hoy, Ayer, 7 días, Este mes, Mes pasado u otro rango de hasta 400 días). Arriba, **Requiere tu atención** lista solo lo que no cuadró o quedó pendiente: cortes y turnos de caja de proveedores con diferencia, turnos sin corte, faltas, retardos y salidas anticipadas, tareas no realizadas, faltantes sin resolver y tickets anulados; cada renglón lleva directo a esos registros. Si no hay nada, lo dice en una línea. Debajo hay una ficha por tema con su cifra principal; el detalle se ve al entrar:
@@ -213,7 +242,7 @@ En producción se exige un volumen montado real; no se admiten fotografías en e
 
 Las notificaciones de la tienda se consultan en la aplicación; el worker actual no envía correos. El inventario de API y el contrato de comandos están en `docs/openapi.json`; se regeneran con `npm run contracts`.
 
-Mostrador 2.0 ofrece la operación diaria a empleados, administradores y súper administradores. Las cuentas administrativas pueden continuar sin caja o seleccionar una para registrar cortes y ventas; los pagos requieren la caja de proveedores. El menú de gestión conserva Usuarios, Horarios, Gestionar tareas, Reportes, Métricas, Productos, Cortes, Caja general y Configuración; Notificaciones está reservado al súper administrador.
+Mostrador 2.0 ofrece la operación diaria a empleados, administradores y súper administradores. Las cuentas administrativas pueden continuar sin caja o seleccionar una para registrar cortes, ventas, recargas y pagos de servicios; los pagos requieren la caja de proveedores. El menú de gestión conserva Usuarios, Horarios, Gestionar tareas, Reportes, Métricas, Productos, Cortes, Caja general y Configuración; Notificaciones está reservado al súper administrador.
 
 En Horarios, la pizarra semanal permite arrastrar fichas del personal activo, incluidos administradores y súper administradores, o seleccionar una persona y pulsar + en el turno. Mañana: 07:30–15:00 (medio turno 12:00–15:00). Tarde: 15:00–21:30 (medio turno 18:30–21:30). Seleccionar una ficha asignada permite cambiar entre turno completo y medio turno; arrastrarla a otra casilla mueve el horario. Requiere conexión y rechaza horarios superpuestos sin duplicar fichas. **Copiar horarios** de una semana a otra no aplica esa regla: solo omite el turno idéntico (misma persona, día y hora de entrada). Si la semana destino ya tiene turnos, revisa la pizarra después de copiar y quita las fichas que se crucen. Los horarios anteriores y la captura manual se conservan.
 

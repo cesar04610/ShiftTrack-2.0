@@ -53,7 +53,12 @@ export class ApiError extends Error {
     super(message);
   }
 }
-export async function request(path: string, body?: unknown, authorization?: string) {
+export async function request(
+  path: string,
+  body?: unknown,
+  authorization?: string,
+  timeoutMs = 15_000,
+) {
   const token = authorization ?? (accessToken ? `Bearer ${accessToken}` : undefined);
   let response: Response;
   try {
@@ -61,7 +66,7 @@ export async function request(path: string, body?: unknown, authorization?: stri
       method: body === undefined ? 'GET' : 'POST',
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: token } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
     throw new ApiError('NETWORK', 'No se pudo conectar con el servidor.');

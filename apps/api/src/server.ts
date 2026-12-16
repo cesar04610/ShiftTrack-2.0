@@ -36,6 +36,7 @@ import { metrics } from './metrics.js';
 import { modules } from './modules.js';
 import { supplierImport } from './supplier-import.js';
 import { sales, salesSnapshot } from './sales.js';
+import { airtime, airtimeSnapshot } from './airtime/service.js';
 import { media, purgeExpiredMedia } from './media.js';
 import { closeAbandonedClocks } from './attendance.js';
 import { alertsReady } from './alerts.js';
@@ -643,6 +644,7 @@ app.get('/api/v1/snapshot', async (req, res) => {
         cuts: await select('cuts', true, 'business_date>=$1::date', [sinceDate]),
         shortages: await select('shortages', false, 'NOT resolved OR occurred_at>=$1', [sinceAt]),
         ...(await salesSnapshot(db, user.id)),
+        ...(await airtimeSnapshot(db, user.id)),
       };
       const selected =
         user.role === 'employee'
@@ -1248,6 +1250,7 @@ async function employee(db: any, branch: string, id: string) {
 }
 app.use('/api/v1/suppliers/import', supplierImport);
 app.use('/api/v1', sales);
+app.use('/api/v1', airtime);
 app.use('/api/v1', reports);
 app.use('/api/v1', metrics);
 app.use('/api/v1', modules);

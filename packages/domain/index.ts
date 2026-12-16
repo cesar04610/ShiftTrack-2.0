@@ -150,6 +150,7 @@ export const auditActions: Record<string, string> = {
   'supplier.update': 'Edición de proveedor',
   'suppliers.import': 'Importación de proveedores',
   'products.import': 'Importación de catálogo de productos',
+  'airtime.operation': 'Recarga o pago de servicio',
   'supplier.ticket.create': 'Ticket de compra',
   'supplier.ticket.void': 'Ticket anulado',
   'supplier.balance.add': 'Fondo a caja proveedores',
