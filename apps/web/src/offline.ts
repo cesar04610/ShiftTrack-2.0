@@ -831,6 +831,7 @@ export type CatalogProduct = {
   description: string;
   price: number;
   bulk: boolean;
+  cost: number;
 };
 // The product catalog is kept whole on the device so selling works without Internet. It is
 // downloaded again only when an import changed its version.
@@ -850,6 +851,8 @@ export async function loadCatalog(branchId: string): Promise<CatalogProduct[]> {
     description: p[3],
     price: p[4],
     bulk: !!p[5],
+    // Purchase price in thousandths of a peso; catalogs saved before it existed have none.
+    cost: Number(p[6] ?? 0),
   }));
 }
 export async function listPending() {

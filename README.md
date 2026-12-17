@@ -110,9 +110,20 @@ No incluye inventario, tickets impresos, precios de mayoreo, pagos mixtos ni can
 **Inventario** muestra y corrige la existencia de los productos del catálogo de SICAR de la sucursal. Está en el menú de operación de los empleados con caja seleccionada y en el menú de administración. Se usa sobre todo en el teléfono (botones grandes y la cámara como escáner), y funciona igual en la computadora, donde también sirve el escáner USB o escribir la clave y Enter.
 
 - **Contar:** se escanea o se busca el producto y aparece su existencia y su último conteo. Se escribe lo que se contó (piezas enteras; kilos con hasta tres decimales en productos a granel) y **Guardar conteo** fija la existencia en esa cantidad.
-- **Existencia:** es el último conteo menos lo vendido en **Ventas** después de él. Un producto que nunca se ha contado empieza en 0, así que venderlo lo deja en negativo (por ejemplo, −6) hasta que alguien lo cuente. Una venta capturada sin Internet antes del conteo y sincronizada después no se resta otra vez: ya no estaba en el anaquel cuando se contó.
+- **Existencia:** es el último conteo menos lo vendido en **Ventas** después de él, más lo que entró con tickets de proveedores capturados después de él. Un producto que nunca se ha contado empieza en 0, así que venderlo lo deja en negativo (por ejemplo, −6) hasta que alguien lo cuente. Una venta capturada sin Internet antes del conteo y sincronizada después no se resta otra vez: ya no estaba en el anaquel cuando se contó.
 - **Bitácora** (solo administradores y superadministrador): cada conteo con quién, cuándo, qué producto y cuánto puso o quitó («Fulanito quitó 10 piezas de Kermato litro»), con la existencia de antes y de después. Se filtra por fechas y por persona o producto. Los conteos solo se agregan; no se editan ni se borran.
 - **Requiere Internet:** la existencia se lee del servidor en el momento y el conteo se guarda directo. Sin conexión la pantalla lo avisa y no deja guardar. Reintentar un guardado que sí llegó no lo cuenta dos veces.
+
+## Foto y captura de tickets de proveedores (diciembre 2026)
+
+En **Caja proveedores**, al guardar un pago aparece el recuadro **Ticket guardado** con dos opciones, las dos opcionales. También están en cada renglón de **Tickets de compra y pago · hoy** (columna Foto y captura), para hacerlas después:
+
+- **Tomar o agregar foto:** abre la cámara del teléfono o permite elegir un archivo. La foto se reduce a 1600 px y se guarda en el servidor junto al ticket; tomarla otra vez reemplaza la anterior. **Ver foto** la abre. Sigue la misma retención de 30 días que las fotografías de tareas.
+- **Capturar ticket:** se vuelve a capturar el ticket producto por producto. Se escanea (escáner USB, código y Enter, o la cámara) o se busca cada producto y aparecen su código, precio de compra y precio de venta. Se escriben las piezas (o kilos a granel) y Aceptar o Enter lo agrega; un producto repetido suma piezas. Abajo se comparan **Capturado** (piezas × precio de compra), **Ticket** (el importe pagado) y la **Diferencia**.
+- **Cuadra o no cuadra:** si la diferencia es de 50 centavos o menos (los precios de compra traen tres decimales), al guardar queda marcado **Capturado correctamente** con palomita. Si no, la pantalla avisa («faltan piezas o cambió un precio»); se puede corregir la captura o guardarla así, y queda marcada **No cuadra por $X**. Cada ticket se captura una sola vez; **Ver captura** muestra sus productos y quién la hizo.
+- **Inventario:** las piezas capturadas se suman a la existencia y aparecen en la Bitácora de inventario como «puso N piezas» con el proveedor. Un conteo posterior manda, como con las ventas. Si el ticket se anula, sus piezas dejan de contar (la bitácora lo indica).
+- **Precio de compra:** sale de la columna PRECIO COMPRA del catálogo de SICAR, que ahora se importa junto con lo demás y se usa tal como viene, sin sumar impuestos. Los catálogos importados antes de este cambio no la tienen: hay que volver a importar el catálogo una vez. Un producto que no está en el catálogo no se puede capturar.
+- **Requiere Internet**, y que el ticket ya se haya sincronizado; si aún no llega al servidor, la pantalla pide esperar.
 
 ## Reportes
 

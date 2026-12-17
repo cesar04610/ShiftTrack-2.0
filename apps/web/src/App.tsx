@@ -47,6 +47,7 @@ import AiConnections from './AiConnections';
 import Metrics from './Metrics';
 import SalesScreen, { ProductsAdmin, TurnSales, turnSales } from './Sales';
 import InventoryScreen from './Inventory';
+import { TicketExtras, WithTicketExtras, type TicketInfo } from './SupplierTickets';
 import UserBoard from './UserBoard';
 import TaskBoard, { setupLabel } from './TaskBoard';
 import ScheduleBoard, { addDays, monday } from './ScheduleBoard';
@@ -1127,6 +1128,8 @@ export default function App() {
     [pending, setPending] = useState<Pending[]>([]),
     [online, setOnline] = useState(navigator.onLine),
     [message, setMessage] = useState(''),
+    // The ticket just paid at the supplier register, to offer its photo and capture right away.
+    [lastTicket, setLastTicket] = useState<TicketInfo | null>(null),
     [busy, setBusy] = useState(false),
     [mobile, setMobile] = useState(false),
     [prepared, setPrepared] = useState(false),
@@ -2485,14 +2488,23 @@ export default function App() {
                           { name: 'note', label: 'Nota', optional: true },
                         ]}
                         label="Guardar ticket"
-                        onSubmit={(v) =>
-                          command('supplier.ticket.create', {
-                            id: crypto.randomUUID(),
+                        onSubmit={async (v) => {
+                          const id = crypto.randomUUID(),
+                            amount = parseMoney(v.amount);
+                          await command('supplier.ticket.create', {
+                            id,
                             supplier_id: v.supplier_id,
-                            amount_cents: parseMoney(v.amount),
+                            amount_cents: amount,
                             note: v.note,
-                          })
-                        }
+                          });
+                          setLastTicket({
+                            id,
+                            amount_cents: amount,
+                            company:
+                              data.suppliers.find((s: any) => s.id === v.supplier_id)?.company ||
+                              'Proveedor',
+                          });
+                        }}
                       />
                     </Card>
                   )}
@@ -2602,43 +2614,121 @@ export default function App() {
                       )}
                     </Card>
                   )}
-                  <Card title="Tickets de compra y pago · hoy">
-                    <Table
-                      empty="Aún no hay tickets registrados hoy."
-                      headers={['Fecha', 'Proveedor', 'Importe', 'Estado', 'Nota', '']}
-                      rows={(data.tickets || [])
-                        .filter((t: any) => localTime(t.occurred_at, b.timezone).date === date)
-                        .map((t: any) => [
-                          time(t.occurred_at, b.timezone),
-                          data.suppliers.find((s: any) => s.id === t.supplier_id)?.company,
-                          money(t.amount_cents),
-                          t.voided ? 'Anulado' : 'Registrado',
-                          t.note,
-                          deviceReady && !t.voided && t.actor_user_id === user.id ? (
-                            <Form
-                              fields={[{ name: 'reason', label: 'Motivo' }]}
-                              label="Anular"
-                              onSubmit={(v) =>
-                                command('supplier.ticket.void', { id: t.id, reason: v.reason })
-                              }
+                  <WithTicketExtras
+                    branchId={branchId}
+                    online={online}
+                    ids={[
+                      ...new Set(
+                        [
+                          lastTicket?.id,
+                          ...(data.tickets || [])
+                            .filter((t: any) => localTime(t.occurred_at, b.timezone).date === date)
+                            .map((t: any) => t.id),
+                        ].filter(Boolean) as string[],
+                      ),
+                    ]}
+                  >
+                    {(extras, reloadExtras) => (
+                      <>
+                        {lastTicket && deviceReady && (
+                          <Card title="Ticket guardado">
+                            <p>
+                              {lastTicket.company} · {money(lastTicket.amount_cents)}. Si quieres,
+                              toma la foto del ticket o captúralo producto por producto; las dos son
+                              opcionales.
+                            </p>
+                            <TicketExtras
+                              ticket={lastTicket}
+                              branchId={branchId}
+                              catalogVersion={data.catalog?.version}
+                              online={online}
+                              canEdit
+                              capture={extras.captures[lastTicket.id]}
+                              photo={extras.photos[lastTicket.id]}
+                              onChanged={reloadExtras}
+                              onMessage={setMessage}
                             />
-                          ) : null,
-                        ])}
-                    />
-                    <p>
-                      <strong>
-                        Total de gastos de hoy:{' '}
-                        {money(
-                          (data.tickets || [])
-                            .filter(
-                              (t: any) =>
-                                !t.voided && localTime(t.occurred_at, b.timezone).date === date,
-                            )
-                            .reduce((s: bigint, t: any) => s + BigInt(t.amount_cents), 0n),
+                            <button
+                              type="button"
+                              className="text-button"
+                              onClick={() => setLastTicket(null)}
+                            >
+                              Listo, cerrar
+                            </button>
+                          </Card>
                         )}
-                      </strong>
-                    </p>
-                  </Card>
+                        <Card title="Tickets de compra y pago · hoy">
+                          <Table
+                            empty="Aún no hay tickets registrados hoy."
+                            headers={[
+                              'Fecha',
+                              'Proveedor',
+                              'Importe',
+                              'Estado',
+                              'Nota',
+                              'Foto y captura',
+                              '',
+                            ]}
+                            rows={(data.tickets || [])
+                              .filter(
+                                (t: any) => localTime(t.occurred_at, b.timezone).date === date,
+                              )
+                              .map((t: any) => [
+                                time(t.occurred_at, b.timezone),
+                                data.suppliers.find((s: any) => s.id === t.supplier_id)?.company,
+                                money(t.amount_cents),
+                                t.voided ? 'Anulado' : 'Registrado',
+                                t.note,
+                                <TicketExtras
+                                  key={t.id}
+                                  ticket={{
+                                    id: t.id,
+                                    amount_cents: t.amount_cents,
+                                    company:
+                                      data.suppliers.find((s: any) => s.id === t.supplier_id)
+                                        ?.company || 'Proveedor',
+                                  }}
+                                  branchId={branchId}
+                                  catalogVersion={data.catalog?.version}
+                                  online={online}
+                                  canEdit={!t.voided && (deviceReady || isAdmin)}
+                                  capture={extras.captures[t.id]}
+                                  photo={extras.photos[t.id]}
+                                  onChanged={reloadExtras}
+                                  onMessage={setMessage}
+                                />,
+                                deviceReady && !t.voided && t.actor_user_id === user.id ? (
+                                  <Form
+                                    fields={[{ name: 'reason', label: 'Motivo' }]}
+                                    label="Anular"
+                                    onSubmit={(v) =>
+                                      command('supplier.ticket.void', {
+                                        id: t.id,
+                                        reason: v.reason,
+                                      })
+                                    }
+                                  />
+                                ) : null,
+                              ])}
+                          />
+                          <p>
+                            <strong>
+                              Total de gastos de hoy:{' '}
+                              {money(
+                                (data.tickets || [])
+                                  .filter(
+                                    (t: any) =>
+                                      !t.voided &&
+                                      localTime(t.occurred_at, b.timezone).date === date,
+                                  )
+                                  .reduce((s: bigint, t: any) => s + BigInt(t.amount_cents), 0n),
+                              )}
+                            </strong>
+                          </p>
+                        </Card>
+                      </>
+                    )}
+                  </WithTicketExtras>
                 </>
               )}
               {page === 'Caja proveedores' && deviceReady && (

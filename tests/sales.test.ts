@@ -156,7 +156,7 @@ test('precio al público: suma IEPS 8% e IVA 16% y redondea a centavos', () => {
   a.equal(publicPrice(17_500_000n, false, false).uneven, false);
 });
 
-test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 1 y granel', () => {
+test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 1, precio de compra y granel', () => {
   const parsed = parseCatalog(
     sicarFile([
       ...[
@@ -176,6 +176,7 @@ test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 
       clave_alterna: '608890030475',
       description: 'Tamix Picositas',
       price_cents: '400',
+      cost_mills: '1000',
       bulk: false,
     },
     {
@@ -183,9 +184,17 @@ test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 
       clave_alterna: '',
       description: 'Aguacate kg',
       price_cents: '5800',
+      cost_mills: '1000',
       bulk: true,
     },
-    { clave: '500', clave_alterna: '', description: 'Sin precio', price_cents: '0', bulk: false },
+    {
+      clave: '500',
+      clave_alterna: '',
+      description: 'Sin precio',
+      price_cents: '0',
+      cost_mills: '1000',
+      bulk: false,
+    },
   ]);
   a.equal(parsed.unpriced, 1);
   a.deepEqual(
@@ -257,6 +266,7 @@ test('importación: vista previa sin guardar, permisos, confirmación idempotent
     'Tamix Picositas',
     400,
     0,
+    1000,
   ]);
   a.deepEqual((await get(`/products?branch_id=${branch}&version=1`, employeeToken)).body, {
     version: 1,

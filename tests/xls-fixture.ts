@@ -155,7 +155,7 @@ export function sicarRow(
   alternate: string,
   description: string,
   price: string,
-  flags: { bulk?: boolean; vat?: boolean; ieps?: boolean } = {},
+  flags: { bulk?: boolean; vat?: boolean; ieps?: boolean; cost?: string } = {},
 ) {
   const sn = (value?: boolean) => (value ? 'S' : 'N');
   return [
@@ -165,7 +165,7 @@ export function sicarRow(
     'false',
     '0',
     '0',
-    '1.000',
+    flags.cost ?? '1.000',
     price,
     '0.000000',
     '0.000',

@@ -181,3 +181,36 @@ export async function imageUrl(id: string, branchId: string) {
   if (!r.ok) throw new Error('No se pudo cargar la evidencia.');
   return URL.createObjectURL(await r.blob());
 }
+// The photo of a supplier's paper ticket, sent as the image itself.
+export async function uploadTicketPhoto(branchId: string, ticketId: string, photo: Blob) {
+  if (!accessToken) throw new Error('Inicia sesión con conexión para guardar la foto.');
+  let response: Response;
+  try {
+    response = await fetch(
+      `/api/v1/supplier-tickets/${ticketId}/photo?branch_id=${encodeURIComponent(branchId)}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': photo.type || 'image/jpeg',
+        },
+        body: photo,
+        signal: AbortSignal.timeout(60_000),
+      },
+    );
+  } catch {
+    throw new ApiError(
+      'NETWORK',
+      'No se pudo enviar la foto. Revisa la conexión e intenta de nuevo.',
+    );
+  }
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok)
+    throw new ApiError(
+      result.code || 'HTTP',
+      response.status === 413
+        ? 'La foto supera 5 MB.'
+        : result.message || 'No se pudo guardar la foto.',
+    );
+  return result;
+}

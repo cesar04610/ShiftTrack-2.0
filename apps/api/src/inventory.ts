@@ -18,7 +18,8 @@ async function inventoryReady(db: Pick<pg.PoolClient, 'query'>) {
 const MAX_STOCK_QUERY = 60;
 const MAX_LOG = 1000;
 
-// Current stock of some products, in thousandths (1000 is one piece or one kilo).
+// Current stock of some products, in thousandths (1000 is one piece or one kilo): the last count,
+// minus what was sold after it, plus what supplier tickets captured after it brought in.
 export async function stockOf(db: pg.PoolClient, ids: string[]) {
   return (
     await db.query(
@@ -30,7 +31,13 @@ export async function stockOf(db: pg.PoolClient, ids: string[]) {
          (coalesce(l.counted_milli,0) - coalesce((
            SELECT sum(i.quantity_milli) FROM sale_items i
            JOIN sales s ON s.branch_id=i.branch_id AND s.id=i.sale_id
-           WHERE i.product_id=p.id AND (l.occurred_at IS NULL OR s.occurred_at>l.occurred_at)),0))::text
+           WHERE i.product_id=p.id AND (l.occurred_at IS NULL OR s.occurred_at>l.occurred_at)),0)
+         + coalesce((
+           SELECT sum(r.quantity_milli) FROM ticket_capture_items r
+           JOIN ticket_captures c ON c.branch_id=r.branch_id AND c.ticket_id=r.ticket_id
+           JOIN tickets t ON t.branch_id=c.branch_id AND t.id=c.ticket_id
+           WHERE r.product_id=p.id AND NOT t.voided
+             AND (l.occurred_at IS NULL OR c.occurred_at>l.occurred_at)),0))::text
            AS stock_milli,
          l.occurred_at AS counted_at,u.name AS counted_by
        FROM products p LEFT JOIN last l ON l.product_id=p.id LEFT JOIN users u ON u.id=l.user_id
@@ -159,15 +166,27 @@ inventory.get('/inventory/log', async (req, res) => {
   res.json(
     await transaction(branch.id, async (db) => {
       if (!(await inventoryReady(db))) return { entries: [], truncated: false };
+      // Counts and supplier tickets captured product by product, newest first.
       const rows = (
         await db.query(
-          `SELECT c.occurred_at,c.user_id,u.name AS user_name,c.product_id,p.clave,p.description,p.bulk,
-                  c.previous_milli::text,c.counted_milli::text,
-                  (c.counted_milli-c.previous_milli)::text AS change_milli
-           FROM inventory_counts c JOIN users u ON u.id=c.user_id JOIN products p ON p.id=c.product_id
-           WHERE (c.occurred_at AT TIME ZONE $1)::date BETWEEN $2::date AND $3::date
-             AND ($4::uuid IS NULL OR c.product_id=$4)
-           ORDER BY c.occurred_at DESC,c.id DESC LIMIT $5`,
+          `SELECT * FROM (
+             SELECT 'count' AS kind,c.occurred_at,c.id::text AS ref,u.name AS user_name,p.clave,p.description,p.bulk,
+                    c.previous_milli::text,c.counted_milli::text,
+                    (c.counted_milli-c.previous_milli)::text AS change_milli,NULL AS supplier,false AS voided
+             FROM inventory_counts c JOIN users u ON u.id=c.user_id JOIN products p ON p.id=c.product_id
+             WHERE ($4::uuid IS NULL OR c.product_id=$4)
+             UNION ALL
+             SELECT 'receipt',c.occurred_at,c.ticket_id::text||':'||i.line,u.name,i.clave,i.description,p.bulk,
+                    NULL,NULL,i.quantity_milli::text,s.company,t.voided
+             FROM ticket_capture_items i
+             JOIN ticket_captures c ON c.branch_id=i.branch_id AND c.ticket_id=i.ticket_id
+             JOIN tickets t ON t.branch_id=c.branch_id AND t.id=c.ticket_id
+             JOIN suppliers s ON s.branch_id=t.branch_id AND s.id=t.supplier_id
+             JOIN users u ON u.id=c.user_id JOIN products p ON p.id=i.product_id
+             WHERE ($4::uuid IS NULL OR i.product_id=$4)
+           ) e
+           WHERE (e.occurred_at AT TIME ZONE $1)::date BETWEEN $2::date AND $3::date
+           ORDER BY e.occurred_at DESC,e.ref DESC LIMIT $5`,
           [branch.timezone, q.from, q.to, q.product_id ?? null, MAX_LOG + 1],
         )
       ).rows;

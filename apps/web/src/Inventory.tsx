@@ -15,13 +15,17 @@ const BarcodeScanner = lazy(() => import('./BarcodeScanner'));
 type Stock = { stock_milli: string; counted_at: string | null; counted_by: string | null };
 type Saved = { product_id: string; change_milli: string; stock_milli: string };
 type Entry = {
+  // count: someone counted the product; receipt: a supplier ticket captured product by product.
+  kind: 'count' | 'receipt';
+  supplier: string | null;
+  voided: boolean;
   occurred_at: string;
   user_name: string;
   clave: string;
   description: string;
   bulk: boolean;
-  previous_milli: string;
-  counted_milli: string;
+  previous_milli: string | null;
+  counted_milli: string | null;
   change_milli: string;
 };
 
@@ -472,7 +476,10 @@ function Log({
     <section className="card">
       <div className="card-title">
         <h2>Bitácora de inventario</h2>
-        <p>Cada conteo de inventario: quién, cuándo, qué producto y cuánto puso o quitó.</p>
+        <p>
+          Cada conteo y cada ticket de proveedor capturado: quién, cuándo, qué producto y cuánto
+          puso o quitó.
+        </p>
       </div>
       <div className="inv-log-filters">
         <label htmlFor={fromId}>
@@ -523,8 +530,11 @@ function Log({
                 <strong>{e.description}</strong>
               </p>
               <small>
-                {when(e.occurred_at)} · de {amount(e.previous_milli, e.bulk)} a{' '}
-                {amount(e.counted_milli, e.bulk)} · clave {e.clave}
+                {when(e.occurred_at)} ·{' '}
+                {e.kind === 'receipt'
+                  ? `ticket de ${e.supplier}${e.voided ? ' (anulado: no cuenta)' : ''}`
+                  : `conteo de ${amount(e.previous_milli!, e.bulk)} a ${amount(e.counted_milli!, e.bulk)}`}{' '}
+                · clave {e.clave}
               </small>
             </li>
           ))}

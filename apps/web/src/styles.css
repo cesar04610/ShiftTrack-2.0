@@ -4737,3 +4737,164 @@ html.m-pos-page body {
   flex-direction: column;
   gap: 10px;
 }
+
+/* Foto y captura de tickets de proveedores. */
+.ticket-extras {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ticket-extras .secondary {
+  min-height: 44px;
+  padding: 8px 12px;
+}
+.m-screen-head small {
+  color: var(--muted);
+}
+.capture-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+}
+.capture-code label,
+.capture-pending label {
+  font-size: 15px;
+}
+.capture-code div {
+  display: grid;
+  grid-template-columns: 1fr 56px;
+  gap: 8px;
+  margin-top: 8px;
+}
+.capture-code input,
+.capture-pending input {
+  height: 54px;
+  font-size: 18px;
+}
+.capture-code button {
+  height: 54px;
+  padding: 0;
+}
+.capture-pending {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 12px;
+  background: #fff;
+  border: 1px solid var(--line);
+}
+.capture-pending h3 {
+  margin: 0;
+  font-size: 19px;
+}
+.capture-pending dl,
+.capture-foot dl {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin: 0;
+}
+.capture-pending dt,
+.capture-foot dt {
+  font-size: 12px;
+  color: var(--muted);
+}
+.capture-pending dd,
+.capture-foot dd {
+  margin: 0;
+  font-weight: 700;
+  color: #243042;
+  font-variant-numeric: tabular-nums;
+}
+.capture-pending input {
+  text-align: center;
+  font-weight: 700;
+  font-size: 24px;
+}
+.capture-pending-actions {
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+  gap: 8px;
+}
+.capture-pending-actions button {
+  min-height: 54px;
+  font-size: 17px;
+}
+.capture-lines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.capture-lines li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+}
+.capture-lines li:first-child {
+  border-top: 0;
+}
+.capture-lines li > div {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.capture-lines small {
+  color: var(--muted);
+}
+.capture-lines span {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.capture-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.capture-foot .m-toast {
+  margin: 0;
+}
+.capture-foot dd {
+  font-size: 18px;
+}
+.capture-foot .ok dd {
+  color: var(--accent-deep);
+}
+.capture-foot .off dd {
+  color: #b91c1c;
+}
+.capture-result {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+}
+.capture-result strong {
+  font-size: 24px;
+}
+.capture-result.ok svg {
+  color: var(--accent);
+}
+.capture-result.off svg {
+  color: #b91c1c;
+}
+.capture-result p {
+  margin: 0;
+}
