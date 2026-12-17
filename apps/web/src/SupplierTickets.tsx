@@ -39,7 +39,6 @@ const pesosOf = (cents: number | bigint | string) => money(String(cents));
 // Thousandths of a peso, as SICAR keeps purchase prices.
 const costLabel = (mills: number) =>
   `$${(mills / 1000).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 3 })}`;
-const lineMills = (quantity: number, cost: number) => Math.floor((quantity * cost + 500) / 1000);
 const quantityText = (milli: number, bulk: boolean) =>
   bulk
     ? `${(milli / 1000).toLocaleString('es-MX', { maximumFractionDigits: 3 })} kg`
@@ -206,7 +205,8 @@ export function TicketExtras({
 }
 
 // A line of the capture. A product that is not in the catalog has no product yet: it is created
-// when the capture is saved. Prices are the ones the cashier confirmed, maybe edited.
+// when the capture is saved. Prices, taxes and box are the ones the cashier confirmed. The
+// quantity is always pieces (or kilos); `inBoxes` says it was counted in boxes.
 type Line = {
   key: string;
   product: CatalogProduct | null;
@@ -216,6 +216,11 @@ type Line = {
   quantity: number;
   cost: number;
   price: number;
+  vat: boolean;
+  ieps: boolean;
+  pack: number;
+  costPerPack: boolean;
+  inBoxes: boolean;
 };
 // What the product window holds while the cashier fills it in.
 type Draft = {
@@ -223,11 +228,20 @@ type Draft = {
   clave: string;
   description: string;
   bulk: boolean;
+  vat: boolean;
+  ieps: boolean;
+  boxed: boolean;
+  pack: string;
+  costPerPack: boolean;
+  inBoxes: boolean;
   cost: string;
   price: string;
   margin: string;
-  pieces: string;
+  count: string;
 };
+// Same rates as the server and as shelf prices: IVA 16% on top of IEPS 8%.
+const VAT = 16,
+  IEPS = 8;
 // Purchase prices in thousandths of a peso, sale prices in cents.
 function parseAmount(text: string, decimals: number) {
   const clean = text.trim().replace(/[$,\s]/g, '');
@@ -237,7 +251,37 @@ function parseAmount(text: string, decimals: number) {
 }
 const costText = (mills: number) => (mills ? String(mills / 1000) : '');
 const priceText = (cents: number) => (cents ? (cents / 100).toFixed(2) : '');
-// Profit over the purchase price: bought at $50 and sold at $60 is 20%.
+const packOf = (text: string) => (/^\d{1,5}$/.test(text.trim()) ? Number(text.trim()) : 0);
+// Amount of a line in thousandths of a peso, as the server computes it: pieces × purchase price
+// (shared among the pieces of the box when the price is per box), plus the ticket's taxes.
+export function lineTotal(l: {
+  quantity: number;
+  cost: number;
+  pack: number;
+  costPerPack: boolean;
+  vat: boolean;
+  ieps: boolean;
+}) {
+  const divisor = 1000n * BigInt(l.costPerPack ? l.pack : 1),
+    base = (BigInt(l.quantity) * BigInt(l.cost) + divisor / 2n) / divisor,
+    factor = BigInt((l.vat ? 100 + VAT : 100) * (l.ieps ? 100 + IEPS : 100));
+  return Number((base * factor + 5000n) / 10000n);
+}
+// What one piece really costs the store: the purchase price per piece with the product's taxes,
+// which the sale price also includes. Compared like this, the profit is the one SICAR calls
+// utilidad (sale price before taxes over purchase price).
+export function pieceCost(
+  cost: number,
+  pack: number,
+  costPerPack: boolean,
+  vat: boolean,
+  ieps: boolean,
+) {
+  return (
+    (cost / (costPerPack ? pack : 1)) * (vat ? 1 + VAT / 100 : 1) * (ieps ? 1 + IEPS / 100 : 1)
+  );
+}
+// Profit over that cost: bought at $50 without taxes and sold at $60 is 20%.
 export function marginOf(costMills: number, priceCents: number) {
   return costMills > 0 ? ((priceCents * 10 - costMills) / costMills) * 100 : null;
 }
@@ -248,11 +292,29 @@ const marginText = (costMills: number, priceCents: number) => {
   const m = marginOf(costMills, priceCents);
   return m === null || !priceCents ? '' : String(Math.round(m * 10) / 10);
 };
-const marginLabel = (costMills: number, priceCents: number) => {
-  const m = marginOf(costMills, priceCents);
-  return m === null || !priceCents
-    ? 'ganancia —'
-    : `ganancia ${m.toLocaleString('es-MX', { maximumFractionDigits: 1 })}%`;
+const percent = (m: number) => `${m.toLocaleString('es-MX', { maximumFractionDigits: 1 })}%`;
+const lineCost = (l: Line) => pieceCost(l.cost, l.pack, l.costPerPack, l.vat, l.ieps);
+const marginLabel = (l: Line) => {
+  const m = marginOf(lineCost(l), l.price);
+  return m === null || !l.price ? 'ganancia —' : `ganancia ${percent(m)}`;
+};
+const taxesLabel = (vat: boolean, ieps: boolean) =>
+  [vat && 'IVA', ieps && 'IEPS'].filter(Boolean).join(' e ');
+function countText(l: Pick<Line, 'quantity' | 'bulk' | 'pack' | 'inBoxes'>) {
+  if (!l.inBoxes) return quantityText(l.quantity, l.bulk);
+  const boxes = l.quantity / 1000 / l.pack;
+  return `${boxes} ${boxes === 1 ? 'caja' : 'cajas'} (${quantityText(l.quantity, false)})`;
+}
+function draftCost(d: Draft) {
+  return {
+    cost: parseAmount(d.cost || '0', 3) ?? 0,
+    pack: d.boxed ? packOf(d.pack) : 1,
+    costPerPack: d.boxed && d.costPerPack,
+  };
+}
+const draftPieceCost = (d: Draft) => {
+  const c = draftCost(d);
+  return c.pack ? pieceCost(c.cost, c.pack, c.costPerPack, d.vat, d.ieps) : 0;
 };
 
 export function TicketCaptureScreen({
@@ -272,13 +334,15 @@ export function TicketCaptureScreen({
   const [query, setQuery] = useState(''),
     [draft, setDraft] = useState<Draft | null>(null),
     [lines, setLines] = useState<Line[]>([]),
+    [withVat, setWithVat] = useState(false),
+    [withIeps, setWithIeps] = useState(false),
     [message, setMessage] = useState(''),
     [scanning, setScanning] = useState(false),
     [confirming, setConfirming] = useState(false),
     [saving, setSaving] = useState(false),
     [result, setResult] = useState<(Capture & { created?: number; changed?: number }) | null>(null);
   const codeBox = useRef<HTMLInputElement>(null),
-    piecesBox = useRef<HTMLInputElement>(null),
+    countBox = useRef<HTMLInputElement>(null),
     nameBox = useRef<HTMLInputElement>(null);
   const ids = {
     code: useId(),
@@ -286,8 +350,15 @@ export function TicketCaptureScreen({
     cost: useId(),
     price: useId(),
     margin: useId(),
-    pieces: useId(),
+    count: useId(),
     bulk: useId(),
+    vat: useId(),
+    ieps: useId(),
+    boxed: useId(),
+    pack: useId(),
+    perPack: useId(),
+    ticketVat: useId(),
+    ticketIeps: useId(),
   };
   const found = useMemo(() => (draft ? [] : index.search(query, 30)), [index, query, draft]);
   useBackButton(true, () => {
@@ -298,36 +369,56 @@ export function TicketCaptureScreen({
   useEffect(() => {
     codeBox.current?.focus();
   }, []);
-  // Known products go straight to the pieces, as with SICAR; new ones start with the description.
+  // Known products go straight to the quantity, as with SICAR; new ones start with the description.
   const draftKey = draft ? `${draft.product?.id ?? 'new'}:${draft.clave}` : '';
   useEffect(() => {
     if (!draftKey) return;
-    (draftKey.startsWith('new:') ? nameBox : piecesBox).current?.focus();
+    (draftKey.startsWith('new:') ? nameBox : countBox).current?.focus();
   }, [draftKey]);
 
   const paid = Number(ticket.amount_cents),
-    capturedMills = lines.reduce((sum, l) => sum + lineMills(l.quantity, l.cost), 0),
+    amountOf = (l: Line) => lineTotal({ ...l, vat: withVat && l.vat, ieps: withIeps && l.ieps }),
+    capturedMills = lines.reduce((sum, l) => sum + amountOf(l), 0),
     captured = Math.floor((capturedMills + 5) / 10),
     difference = captured - paid,
     matched = Math.abs(difference) <= TOLERANCE_CENTS;
 
   function open(product: CatalogProduct | null, code: string) {
-    // A product already in the capture keeps the prices typed for it.
+    // A product already in the capture keeps what was typed for it.
     const same = lines.find((l) =>
       product ? l.product?.id === product.id : l.clave.toLowerCase() === code.toLowerCase(),
     );
-    const cost = same?.cost ?? product?.cost ?? 0,
-      price = same?.price ?? product?.price ?? 0;
-    setDraft({
-      product: same?.product ?? product,
-      clave: same?.clave ?? product?.clave ?? code.trim(),
-      description: same?.description ?? product?.description ?? '',
-      bulk: same?.bulk ?? product?.bulk ?? false,
-      cost: costText(cost),
-      price: priceText(price),
-      margin: marginText(cost, price),
-      pieces: '',
-    });
+    const base = same ?? {
+      product,
+      clave: product?.clave ?? code.trim(),
+      description: product?.description ?? '',
+      bulk: product?.bulk ?? false,
+      cost: product?.cost ?? 0,
+      price: product?.price ?? 0,
+      vat: product?.vat ?? false,
+      ieps: product?.ieps ?? false,
+      pack: product?.pack ?? 1,
+      costPerPack: product?.costPerPack ?? false,
+      inBoxes: (product?.pack ?? 1) > 1,
+    };
+    const next: Draft = {
+      product: base.product,
+      clave: base.clave,
+      description: base.description,
+      bulk: base.bulk,
+      vat: base.vat,
+      ieps: base.ieps,
+      boxed: base.pack > 1,
+      pack: base.pack > 1 ? String(base.pack) : '',
+      costPerPack: base.costPerPack,
+      inBoxes: base.inBoxes,
+      cost: costText(base.cost),
+      price: priceText(base.price),
+      margin: '',
+      count: '',
+    };
+    next.margin = marginText(draftPieceCost(next), base.price);
+    setDraft(next);
     setQuery('');
     setMessage('');
     setConfirming(false);
@@ -353,14 +444,18 @@ export function TicketCaptureScreen({
           : 'No se encontró. Para dar de alta un producto nuevo, escanea o escribe su código de barras.',
       );
   }
-  function change(field: 'cost' | 'price' | 'margin', text: string) {
+  // Any change that moves the cost per piece keeps the sale price and recomputes the profit;
+  // typing the profit computes the sale price.
+  function update(patch: Partial<Draft>) {
     if (!draft) return;
-    const next = { ...draft, [field]: text };
-    const cost = parseAmount(field === 'cost' ? text : draft.cost, 3) ?? 0;
-    if (field === 'margin') {
-      const percent = Number(text.replace(',', '.').replace('%', ''));
-      if (text.trim() && Number.isFinite(percent) && cost > 0)
-        next.price = priceText(priceFromMargin(cost, percent));
+    const next = { ...draft, ...patch };
+    if (next.bulk) Object.assign(next, { boxed: false, inBoxes: false });
+    if (!next.boxed) Object.assign(next, { inBoxes: false, costPerPack: false });
+    const cost = draftPieceCost(next);
+    if ('margin' in patch) {
+      const pct = Number(next.margin.replace(',', '.').replace('%', ''));
+      if (next.margin.trim() && Number.isFinite(pct) && cost > 0)
+        next.price = priceText(priceFromMargin(cost, pct));
     } else next.margin = marginText(cost, parseAmount(next.price, 2) ?? 0);
     setDraft(next);
   }
@@ -369,22 +464,27 @@ export function TicketCaptureScreen({
     if (!draft) return;
     const cost = parseAmount(draft.cost || '0', 3),
       price = parseAmount(draft.price || '0', 2),
-      clean = draft.pieces.trim().replace(',', '.'),
+      pack = draft.boxed ? packOf(draft.pack) : 1,
+      clean = draft.count.trim().replace(',', '.'),
       ok = draft.bulk ? /^\d{1,6}(\.\d{1,3})?$/.test(clean) : /^\d{1,6}$/.test(clean),
-      quantity = ok ? Math.round(Number(clean) * 1000) : 0;
+      quantity = ok ? Math.round(Number(clean) * 1000) * (draft.inBoxes ? pack : 1) : 0;
     const problem = !draft.description.trim()
       ? 'Escribe la descripción del producto.'
-      : cost === null
-        ? 'El precio de compra no es válido (hasta tres decimales).'
-        : price === null
-          ? 'El precio de venta no es válido.'
-          : !draft.product && !price
-            ? 'Escribe el precio de venta, o la ganancia que quieres sacarle.'
-            : !quantity
-              ? draft.bulk
-                ? 'Escribe los kilos, por ejemplo 2.5.'
-                : 'Escribe cuántas piezas llegaron.'
-              : '';
+      : draft.boxed && (pack < 2 || pack > 10000)
+        ? 'Escribe cuántas piezas trae la caja (2 o más).'
+        : cost === null
+          ? 'El precio de compra no es válido (hasta tres decimales).'
+          : price === null
+            ? 'El precio de venta no es válido.'
+            : !draft.product && !price
+              ? 'Escribe el precio de venta, o la ganancia que quieres sacarle.'
+              : !quantity
+                ? draft.inBoxes
+                  ? 'Escribe cuántas cajas llegaron.'
+                  : draft.bulk
+                    ? 'Escribe los kilos, por ejemplo 2.5.'
+                    : 'Escribe cuántas piezas llegaron.'
+                : '';
     if (problem) {
       setMessage(problem);
       return;
@@ -395,15 +495,22 @@ export function TicketCaptureScreen({
       setMessage('Un ticket admite hasta 200 productos distintos.');
       return;
     }
+    // Scanning a product again adds to its line; it stays in boxes only if both were boxes.
+    const total = (same?.quantity ?? 0) + quantity;
     const line: Line = {
       key,
       product: draft.product,
       clave: draft.clave,
       description: draft.description.trim(),
       bulk: draft.bulk,
-      quantity: (same?.quantity ?? 0) + quantity,
+      quantity: total,
       cost: cost!,
       price: price!,
+      vat: draft.vat,
+      ieps: draft.ieps,
+      pack,
+      costPerPack: draft.boxed && draft.costPerPack,
+      inBoxes: draft.inBoxes && (!same || same.inBoxes) && total % (pack * 1000) === 0,
     };
     setLines(same ? lines.map((l) => (l === same ? line : l)) : [...lines, line]);
     setDraft(null);
@@ -422,6 +529,8 @@ export function TicketCaptureScreen({
     try {
       const r = await request(`/supplier-tickets/${ticket.id}/capture`, {
         branch_id: branchId,
+        with_vat: withVat,
+        with_ieps: withIeps,
         items: lines.map((l) => ({
           ...(l.product
             ? { product_id: l.product.id }
@@ -429,6 +538,11 @@ export function TicketCaptureScreen({
           quantity_milli: l.quantity,
           cost_mills: l.cost,
           price_cents: l.price,
+          vat: l.vat,
+          ieps: l.ieps,
+          pack_pieces: l.pack,
+          cost_per_pack: l.costPerPack,
+          in_boxes: l.inBoxes,
         })),
       });
       setResult(r);
@@ -445,10 +559,239 @@ export function TicketCaptureScreen({
       setSaving(false);
     }
   }
-  const changedPrices = lines.filter(
-    (l) => l.product && (l.cost !== l.product.cost || l.price !== l.product.price),
+  const changedProducts = lines.filter(
+    (l) =>
+      l.product &&
+      (l.cost !== l.product.cost ||
+        l.price !== l.product.price ||
+        l.vat !== l.product.vat ||
+        l.ieps !== l.product.ieps ||
+        l.pack !== l.product.pack ||
+        l.costPerPack !== l.product.costPerPack),
   ).length;
   const newProducts = lines.filter((l) => !l.product).length;
+
+  const draftView = (d: Draft) => {
+    const c = draftCost(d),
+      price = parseAmount(d.price || '0', 2) ?? 0,
+      unitCost = draftPieceCost(d),
+      m = marginOf(unitCost, price),
+      unit = d.bulk ? 'kilo' : 'pieza';
+    return (
+      <form
+        className="capture-pending"
+        onSubmit={accept}
+        aria-label={d.product ? d.description : 'Producto nuevo'}
+      >
+        {d.product ? (
+          <h3>{d.product.description}</h3>
+        ) : (
+          <>
+            <h3>Producto nuevo</h3>
+            <p className="inv-hint">
+              Este código no está en el catálogo. Escribe sus datos y quedará dado de alta al
+              guardar la captura.
+            </p>
+          </>
+        )}
+        <dl>
+          <div>
+            <dt>Código de barras</dt>
+            <dd>{d.product?.alt ? `${d.clave} · ${d.product.alt}` : d.clave}</dd>
+          </div>
+          {d.product && (
+            <div>
+              <dt>Precio de venta actual</dt>
+              <dd>{pesosOf(d.product.price)}</dd>
+            </div>
+          )}
+        </dl>
+        {!d.product && (
+          <>
+            <label htmlFor={ids.name}>Descripción</label>
+            <input
+              id={ids.name}
+              ref={nameBox}
+              className="capture-name"
+              autoComplete="off"
+              maxLength={200}
+              value={d.description}
+              onChange={(e) => update({ description: e.target.value })}
+            />
+            <label className="capture-check" htmlFor={ids.bulk}>
+              <input
+                id={ids.bulk}
+                type="checkbox"
+                checked={d.bulk}
+                onChange={(e) => update({ bulk: e.target.checked })}
+              />
+              Se vende a granel (por kilo)
+            </label>
+          </>
+        )}
+        <div className="capture-checks">
+          <label className="capture-check" htmlFor={ids.vat}>
+            <input
+              id={ids.vat}
+              type="checkbox"
+              checked={d.vat}
+              onChange={(e) => update({ vat: e.target.checked })}
+            />
+            Lleva IVA
+          </label>
+          <label className="capture-check" htmlFor={ids.ieps}>
+            <input
+              id={ids.ieps}
+              type="checkbox"
+              checked={d.ieps}
+              onChange={(e) => update({ ieps: e.target.checked })}
+            />
+            Lleva IEPS
+          </label>
+          {!d.bulk && (
+            <label className="capture-check" htmlFor={ids.boxed}>
+              <input
+                id={ids.boxed}
+                type="checkbox"
+                checked={d.boxed}
+                onChange={(e) =>
+                  update({
+                    boxed: e.target.checked,
+                    inBoxes: e.target.checked,
+                    costPerPack: e.target.checked,
+                  })
+                }
+              />
+              Viene en caja
+            </label>
+          )}
+        </div>
+        {d.boxed && (
+          <div className="capture-box">
+            <label htmlFor={ids.pack}>
+              Piezas por caja
+              <input
+                id={ids.pack}
+                inputMode="numeric"
+                autoComplete="off"
+                placeholder="24"
+                value={d.pack}
+                onChange={(e) => update({ pack: e.target.value })}
+              />
+            </label>
+            <label htmlFor={ids.perPack}>
+              El precio de compra es
+              <select
+                id={ids.perPack}
+                value={d.costPerPack ? 'box' : 'piece'}
+                onChange={(e) => update({ costPerPack: e.target.value === 'box' })}
+              >
+                <option value="box">Por caja</option>
+                <option value="piece">Por pieza</option>
+              </select>
+            </label>
+          </div>
+        )}
+        <div className="capture-prices">
+          <label htmlFor={ids.cost}>
+            {d.boxed && d.costPerPack ? 'Precio de compra por caja' : 'Precio de compra'}
+            <input
+              id={ids.cost}
+              inputMode="decimal"
+              autoComplete="off"
+              placeholder="0.00"
+              value={d.cost}
+              onChange={(e) => update({ cost: e.target.value })}
+            />
+          </label>
+          <label htmlFor={ids.margin}>
+            Ganancia %
+            <input
+              id={ids.margin}
+              inputMode="decimal"
+              autoComplete="off"
+              placeholder="%"
+              value={d.margin}
+              onChange={(e) => update({ margin: e.target.value })}
+            />
+          </label>
+          <label htmlFor={ids.price}>
+            {d.boxed ? 'Precio de venta por pieza' : 'Precio de venta'}
+            <input
+              id={ids.price}
+              inputMode="decimal"
+              autoComplete="off"
+              placeholder="0.00"
+              value={d.price}
+              onChange={(e) => update({ price: e.target.value })}
+            />
+          </label>
+        </div>
+        <p className="inv-hint capture-margin" aria-live="polite">
+          {m === null || !price
+            ? 'Escribe el precio de compra y el de venta, o la ganancia que quieres sacarle.'
+            : [
+                c.costPerPack ? `Cuesta ${costLabel(Math.round(c.cost / c.pack))} por pieza` : '',
+                d.vat || d.ieps
+                  ? `${costLabel(Math.round(unitCost))} por ${unit} con ${taxesLabel(d.vat, d.ieps)}`
+                  : '',
+                `Ganancia de ${pesosOf(Math.round(price - unitCost / 10))} por ${unit} (${percent(m)} sobre el precio de compra)`,
+              ]
+                .filter(Boolean)
+                .join(' · ') + '.'}
+        </p>
+        {d.boxed && (
+          <div className="capture-unit" role="group" aria-label="Capturar en">
+            <button
+              type="button"
+              className={d.inBoxes ? 'primary' : 'secondary'}
+              aria-pressed={d.inBoxes}
+              onClick={() => update({ inBoxes: true })}
+            >
+              Cajas
+            </button>
+            <button
+              type="button"
+              className={d.inBoxes ? 'secondary' : 'primary'}
+              aria-pressed={!d.inBoxes}
+              onClick={() => update({ inBoxes: false })}
+            >
+              Piezas sueltas
+            </button>
+          </div>
+        )}
+        <label htmlFor={ids.count}>
+          {d.inBoxes
+            ? '¿Cuántas cajas llegaron?'
+            : d.bulk
+              ? '¿Cuántos kilos llegaron?'
+              : '¿Cuántas piezas llegaron?'}
+        </label>
+        <input
+          id={ids.count}
+          ref={countBox}
+          className="capture-pieces"
+          inputMode={d.bulk ? 'decimal' : 'numeric'}
+          autoComplete="off"
+          value={d.count}
+          onChange={(e) => update({ count: e.target.value })}
+        />
+        {d.inBoxes && packOf(d.count) > 0 && c.pack > 1 && (
+          <p className="inv-hint capture-margin">
+            Entran {(packOf(d.count) * c.pack).toLocaleString('es-MX')} piezas al inventario.
+          </p>
+        )}
+        <div className="capture-pending-actions">
+          <button type="button" className="secondary" onClick={() => setDraft(null)}>
+            Cancelar
+          </button>
+          <button type="submit" className="primary">
+            {d.product ? 'Aceptar' : 'Guardar producto'}
+          </button>
+        </div>
+      </form>
+    );
+  };
 
   const body = result ? (
     <div className="m-screen" role="dialog" aria-modal="true" aria-label="Ticket capturado">
@@ -470,7 +813,7 @@ export function TicketCaptureScreen({
               result.created &&
                 `${result.created} ${result.created === 1 ? 'producto nuevo dado de alta' : 'productos nuevos dados de alta'}`,
               result.changed &&
-                `${result.changed} ${result.changed === 1 ? 'precio actualizado' : 'precios actualizados'}`,
+                `${result.changed} ${result.changed === 1 ? 'producto actualizado' : 'productos actualizados'}`,
             ]
               .filter(Boolean)
               .join(' · ')}{' '}
@@ -505,125 +848,7 @@ export function TicketCaptureScreen({
       </div>
       <div className="capture-body">
         {draft ? (
-          <form
-            className="capture-pending"
-            onSubmit={accept}
-            aria-label={draft.product ? draft.description : 'Producto nuevo'}
-          >
-            {draft.product ? (
-              <h3>{draft.product.description}</h3>
-            ) : (
-              <>
-                <h3>Producto nuevo</h3>
-                <p className="inv-hint">
-                  Este código no está en el catálogo. Escribe sus datos y quedará dado de alta al
-                  guardar la captura.
-                </p>
-              </>
-            )}
-            <dl>
-              <div>
-                <dt>Código de barras</dt>
-                <dd>
-                  {draft.product?.alt ? `${draft.clave} · ${draft.product.alt}` : draft.clave}
-                </dd>
-              </div>
-              {draft.product && (
-                <div>
-                  <dt>Precio de venta actual</dt>
-                  <dd>{pesosOf(draft.product.price)}</dd>
-                </div>
-              )}
-            </dl>
-            {!draft.product && (
-              <>
-                <label htmlFor={ids.name}>Descripción</label>
-                <input
-                  id={ids.name}
-                  ref={nameBox}
-                  className="capture-name"
-                  autoComplete="off"
-                  maxLength={200}
-                  value={draft.description}
-                  onChange={(e) => setDraft({ ...draft, description: e.target.value })}
-                />
-                <label className="capture-check" htmlFor={ids.bulk}>
-                  <input
-                    id={ids.bulk}
-                    type="checkbox"
-                    checked={draft.bulk}
-                    onChange={(e) => setDraft({ ...draft, bulk: e.target.checked })}
-                  />
-                  Se vende a granel (por kilo)
-                </label>
-              </>
-            )}
-            <div className="capture-prices">
-              <label htmlFor={ids.cost}>
-                Precio de compra
-                <input
-                  id={ids.cost}
-                  inputMode="decimal"
-                  autoComplete="off"
-                  placeholder="0.00"
-                  value={draft.cost}
-                  onChange={(e) => change('cost', e.target.value)}
-                />
-              </label>
-              <label htmlFor={ids.margin}>
-                Ganancia %
-                <input
-                  id={ids.margin}
-                  inputMode="decimal"
-                  autoComplete="off"
-                  placeholder="%"
-                  value={draft.margin}
-                  onChange={(e) => change('margin', e.target.value)}
-                />
-              </label>
-              <label htmlFor={ids.price}>
-                Precio de venta
-                <input
-                  id={ids.price}
-                  inputMode="decimal"
-                  autoComplete="off"
-                  placeholder="0.00"
-                  value={draft.price}
-                  onChange={(e) => change('price', e.target.value)}
-                />
-              </label>
-            </div>
-            <p className="inv-hint capture-margin" aria-live="polite">
-              {(() => {
-                const cost = parseAmount(draft.cost || '0', 3) ?? 0,
-                  price = parseAmount(draft.price || '0', 2) ?? 0,
-                  m = marginOf(cost, price);
-                return m === null || !price
-                  ? 'Escribe el precio de compra y el de venta, o la ganancia que quieres sacarle.'
-                  : `Ganancia de ${pesosOf(Math.round(price - cost / 10))} por ${draft.bulk ? 'kilo' : 'pieza'} (${m.toLocaleString('es-MX', { maximumFractionDigits: 1 })}% sobre el precio de compra).`;
-              })()}
-            </p>
-            <label htmlFor={ids.pieces}>
-              {draft.bulk ? '¿Cuántos kilos llegaron?' : '¿Cuántas piezas llegaron?'}
-            </label>
-            <input
-              id={ids.pieces}
-              ref={piecesBox}
-              className="capture-pieces"
-              inputMode={draft.bulk ? 'decimal' : 'numeric'}
-              autoComplete="off"
-              value={draft.pieces}
-              onChange={(e) => setDraft({ ...draft, pieces: e.target.value })}
-            />
-            <div className="capture-pending-actions">
-              <button type="button" className="secondary" onClick={() => setDraft(null)}>
-                Cancelar
-              </button>
-              <button type="submit" className="primary">
-                {draft.product ? 'Aceptar' : 'Guardar producto'}
-              </button>
-            </div>
-          </form>
+          draftView(draft)
         ) : (
           <>
             <form className="capture-code" onSubmit={submitCode}>
@@ -664,8 +889,8 @@ export function TicketCaptureScreen({
                     <button type="button" onClick={() => open(p, p.clave)}>
                       <strong>{p.description}</strong>
                       <small>
-                        {p.clave} · compra {p.cost ? costLabel(p.cost) : '—'} · venta{' '}
-                        {pesosOf(p.price)}
+                        {p.clave} · compra {p.cost ? costLabel(p.cost) : '—'}
+                        {p.costPerPack ? ` caja de ${p.pack}` : ''} · venta {pesosOf(p.price)}
                       </small>
                     </button>
                   </li>
@@ -681,41 +906,72 @@ export function TicketCaptureScreen({
         )}
         {lines.length > 0 && (
           <ul className="capture-lines" aria-label="Productos del ticket">
-            {lines.map((l) => (
-              <li key={l.key}>
-                <button
-                  type="button"
-                  className="capture-line-open"
-                  aria-label={`Cambiar ${l.description}`}
-                  onClick={() => open(l.product, l.clave)}
-                >
-                  <strong>
-                    {l.description}
-                    {!l.product && <em> · nuevo</em>}
-                  </strong>
-                  <small>
-                    {quantityText(l.quantity, l.bulk)} × {costLabel(l.cost)} · venta{' '}
-                    {pesosOf(l.price)} · {marginLabel(l.cost, l.price)}
-                  </small>
-                </button>
-                <span>{pesosOf(Math.floor((lineMills(l.quantity, l.cost) + 5) / 10))}</span>
-                <button
-                  type="button"
-                  className="m-round"
-                  aria-label={`Quitar ${l.description}`}
-                  onClick={() => {
-                    setLines(lines.filter((x) => x !== l));
-                    setConfirming(false);
-                  }}
-                >
-                  <Trash2 size={18} />
-                </button>
-              </li>
-            ))}
+            {lines.map((l) => {
+              const taxed = taxesLabel(withVat && l.vat, withIeps && l.ieps);
+              return (
+                <li key={l.key}>
+                  <button
+                    type="button"
+                    className="capture-line-open"
+                    aria-label={`Cambiar ${l.description}`}
+                    onClick={() => open(l.product, l.clave)}
+                  >
+                    <strong>
+                      {l.description}
+                      {!l.product && <em> · nuevo</em>}
+                    </strong>
+                    <small>
+                      {countText(l)} × {costLabel(l.cost)}
+                      {l.costPerPack ? ' la caja' : ''}
+                      {taxed ? ` + ${taxed}` : ''} · venta {pesosOf(l.price)} · {marginLabel(l)}
+                    </small>
+                  </button>
+                  <span>{pesosOf(Math.floor((amountOf(l) + 5) / 10))}</span>
+                  <button
+                    type="button"
+                    className="m-round"
+                    aria-label={`Quitar ${l.description}`}
+                    onClick={() => {
+                      setLines(lines.filter((x) => x !== l));
+                      setConfirming(false);
+                    }}
+                  >
+                    <Trash2 size={18} />
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
       <div className="m-screen-foot capture-foot">
+        <div className="capture-taxes" role="group" aria-label="Impuestos del ticket">
+          <span>Los precios del ticket traen:</span>
+          <label className="capture-check" htmlFor={ids.ticketVat}>
+            <input
+              id={ids.ticketVat}
+              type="checkbox"
+              checked={withVat}
+              onChange={(e) => {
+                setWithVat(e.target.checked);
+                setConfirming(false);
+              }}
+            />
+            Con IVA ({VAT}%)
+          </label>
+          <label className="capture-check" htmlFor={ids.ticketIeps}>
+            <input
+              id={ids.ticketIeps}
+              type="checkbox"
+              checked={withIeps}
+              onChange={(e) => {
+                setWithIeps(e.target.checked);
+                setConfirming(false);
+              }}
+            />
+            Con IEPS ({IEPS}%)
+          </label>
+        </div>
         <dl aria-live="polite">
           <div>
             <dt>Capturado</dt>
@@ -733,14 +989,14 @@ export function TicketCaptureScreen({
             </dd>
           </div>
         </dl>
-        {(newProducts > 0 || changedPrices > 0) && (
+        {(newProducts > 0 || changedProducts > 0) && (
           <p className="inv-hint">
             Al guardar:{' '}
             {[
               newProducts &&
                 `${newProducts} ${newProducts === 1 ? 'producto nuevo' : 'productos nuevos'}`,
-              changedPrices &&
-                `${changedPrices} ${changedPrices === 1 ? 'precio cambiado' : 'precios cambiados'}`,
+              changedProducts &&
+                `${changedProducts} ${changedProducts === 1 ? 'producto cambiado' : 'productos cambiados'}`,
             ]
               .filter(Boolean)
               .join(' y ')}{' '}
@@ -749,8 +1005,9 @@ export function TicketCaptureScreen({
         )}
         {confirming && (
           <p className="m-toast error" role="alert">
-            No cuadra por {pesosOf(Math.abs(difference))}: faltan piezas o cambió un precio. Revisa
-            la captura o guárdala así; quedará marcada como «no cuadra».
+            No cuadra por {pesosOf(Math.abs(difference))}: faltan piezas, cambió un precio o el
+            ticket trae impuestos. Revisa la captura o guárdala así; quedará marcada como «no
+            cuadra».
           </p>
         )}
         <button
@@ -793,6 +1050,7 @@ function CaptureView({
       .then(setCapture)
       .catch((e) => setError(e.message));
   }, [branchId, ticket.id]);
+  const taxes = capture && taxesLabel(capture.with_vat, capture.with_ieps);
   return createPortal(
     <div className="m-pos-layers">
       <div className="m-screen" role="dialog" aria-modal="true" aria-label="Captura del ticket">
@@ -816,26 +1074,42 @@ function CaptureView({
                 Capturó {capture.user_name} · {pesosOf(capture.captured_cents)} de{' '}
                 {pesosOf(capture.ticket_cents)} ·{' '}
                 {capture.matched ? 'capturado correctamente' : 'no cuadra'}
+                {taxes ? ` · ticket con ${taxes}` : ''}
               </p>
               <ul className="capture-lines" aria-label="Productos del ticket">
-                {capture.items.map((i: any) => (
-                  <li key={i.line}>
-                    <div>
-                      <strong>{i.description}</strong>
-                      <small>
-                        {i.clave} · {Number(i.quantity_milli) / 1000} ×{' '}
-                        {costLabel(Number(i.cost_mills))}
-                      </small>
-                    </div>
-                    <span>
-                      {pesosOf(
-                        Math.floor(
-                          (lineMills(Number(i.quantity_milli), Number(i.cost_mills)) + 5) / 10,
-                        ),
-                      )}
-                    </span>
-                  </li>
-                ))}
+                {capture.items.map((i: any) => {
+                  const line = {
+                    quantity: Number(i.quantity_milli),
+                    cost: Number(i.cost_mills),
+                    pack: Number(i.pack_pieces ?? 1),
+                    costPerPack: !!i.cost_per_pack,
+                    vat: !!(capture.with_vat && i.vat),
+                    ieps: !!(capture.with_ieps && i.ieps),
+                  };
+                  const mills = i.total_mills == null ? lineTotal(line) : Number(i.total_mills);
+                  return (
+                    <li key={i.line}>
+                      <div>
+                        <strong>{i.description}</strong>
+                        <small>
+                          {i.clave} ·{' '}
+                          {countText({
+                            quantity: line.quantity,
+                            bulk: line.quantity % 1000 !== 0,
+                            pack: line.pack,
+                            inBoxes: !!i.in_boxes,
+                          })}{' '}
+                          × {costLabel(line.cost)}
+                          {line.costPerPack ? ' la caja' : ''}
+                          {taxesLabel(line.vat, line.ieps)
+                            ? ` + ${taxesLabel(line.vat, line.ieps)}`
+                            : ''}
+                        </small>
+                      </div>
+                      <span>{pesosOf(Math.floor((mills + 5) / 10))}</span>
+                    </li>
+                  );
+                })}
               </ul>
             </>
           )}

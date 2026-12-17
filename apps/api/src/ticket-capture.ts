@@ -35,6 +35,25 @@ async function ticketOf(db: any, id: string) {
 // Line totals in thousandths of a peso; the ticket total is rounded to cents once at the end.
 export const lineMills = (quantity: bigint, cost: bigint) => (quantity * cost + 500n) / 1000n;
 export const centsOfMills = (mills: bigint) => (mills + 5n) / 10n;
+// Rates used when a ticket comes with taxes, the same as for shelf prices: IVA 16%, IEPS 8%
+// (SICAR's catalog only says whether a product carries IEPS, not its rate). IVA goes on top of IEPS.
+export const VAT_PERCENT = 16n,
+  IEPS_PERCENT = 8n;
+// Amount of a line in thousandths of a peso: pieces × purchase price (divided among the pieces of
+// the box when the price is per box), plus the taxes the ticket brings.
+export function lineTotal(l: {
+  quantity_milli: bigint;
+  cost_mills: bigint;
+  pack_pieces: bigint;
+  cost_per_pack: boolean;
+  vat: boolean;
+  ieps: boolean;
+}) {
+  const divisor = 1000n * (l.cost_per_pack ? l.pack_pieces : 1n),
+    base = (l.quantity_milli * l.cost_mills + divisor / 2n) / divisor,
+    factor = (l.vat ? 100n + VAT_PERCENT : 100n) * (l.ieps ? 100n + IEPS_PERCENT : 100n);
+  return (base * factor + 5000n) / 10000n;
+}
 
 export const ticketCapture = express.Router();
 
@@ -78,7 +97,7 @@ ticketCapture.get('/supplier-tickets/:id/capture', async (req, res) => {
     await transaction(branch.id, async (db) => {
       const capture = (
         await db.query(
-          `SELECT c.ticket_id,c.matched,c.ticket_cents::text,c.captured_cents::text,c.occurred_at,u.name AS user_name
+          `SELECT c.ticket_id,c.matched,c.ticket_cents::text,c.captured_cents::text,c.occurred_at,c.with_vat,c.with_ieps,u.name AS user_name
            FROM ticket_captures c JOIN users u ON u.id=c.user_id WHERE c.ticket_id=$1`,
           [id],
         )
@@ -86,7 +105,8 @@ ticketCapture.get('/supplier-tickets/:id/capture', async (req, res) => {
       assert(capture, 'NOT_FOUND', 'Este ticket no se ha capturado.', 404);
       const items = (
         await db.query(
-          `SELECT line,product_id,clave,description,quantity_milli::text,cost_mills::text,price_cents::text
+          `SELECT line,product_id,clave,description,quantity_milli::text,cost_mills::text,price_cents::text,
+                  vat,ieps,pack_pieces,cost_per_pack,in_boxes,total_mills::text
            FROM ticket_capture_items WHERE ticket_id=$1 ORDER BY line`,
           [id],
         )
@@ -98,7 +118,8 @@ ticketCapture.get('/supplier-tickets/:id/capture', async (req, res) => {
 
 // A line of the capture: a product of the catalog, or one that is not there yet and is created
 // with this capture (its barcode, description and whether it is sold by weight). The cashier may
-// change the purchase and sale prices; the catalog keeps the new ones.
+// change the purchase and sale prices, the taxes of the product and its supplier box; the catalog
+// keeps the new ones. Quantities are pieces (or kilos): a line counted in boxes sends the pieces.
 const itemSchema = z
   .object({
     product_id: z.uuid().optional(),
@@ -108,23 +129,49 @@ const itemSchema = z
     quantity_milli: z.number().int().positive().max(9_999_999_000),
     cost_mills: z.number().int().min(0).max(1_000_000_000),
     price_cents: z.number().int().min(0).max(100_000_000),
+    vat: z.boolean().default(false),
+    ieps: z.boolean().default(false),
+    pack_pieces: z.number().int().min(1).max(10_000).default(1),
+    cost_per_pack: z.boolean().default(false),
+    in_boxes: z.boolean().default(false),
   })
   .strict()
   .refine((i) => (i.product_id ? !i.clave && !i.description : !!i.clave && !!i.description), {
     message: 'Cada producto lleva su identificador, o código y descripción si es nuevo.',
   });
+type Item = z.infer<typeof itemSchema>;
+// What the catalog keeps of a product, besides its code and description.
+const catalogFields = [
+  'cost_mills',
+  'price_cents',
+  'vat',
+  'ieps',
+  'pack_pieces',
+  'cost_per_pack',
+] as const;
+const fieldsOf = (i: Item) => ({
+  cost_mills: String(i.cost_mills),
+  price_cents: String(i.price_cents),
+  vat: i.vat,
+  ieps: i.ieps,
+  pack_pieces: i.pack_pieces,
+  cost_per_pack: i.cost_per_pack,
+});
 ticketCapture.post('/supplier-tickets/:id/capture', async (req, res) => {
   const user = await identity(req.headers.authorization);
   const input = z
     .object({
       branch_id: z.string().optional(),
+      // The ticket's prices come with IVA, or with IEPS: the products that carry them add them.
+      with_vat: z.boolean().default(false),
+      with_ieps: z.boolean().default(false),
       items: z.array(itemSchema).min(1).max(MAX_CAPTURE_LINES),
     })
     .strict()
     .parse(req.body);
   const branch = await context(user, input.branch_id),
     id = ticketId(req.params.id);
-  const keyOf = (i: z.infer<typeof itemSchema>) => i.product_id ?? `new:${i.clave!.toLowerCase()}`;
+  const keyOf = (i: Item) => i.product_id ?? `new:${i.clave!.toLowerCase()}`;
   assert(
     new Set(input.items.map(keyOf)).size === input.items.length,
     'INVALID_CAPTURE',
@@ -139,10 +186,11 @@ ticketCapture.post('/supplier-tickets/:id/capture', async (req, res) => {
       await db.query('SELECT id FROM tickets WHERE id=$1 FOR UPDATE', [id]);
       const existing = (
         await db.query(
-          `SELECT c.user_id,array_agg(lower(i.clave)||':'||i.quantity_milli||':'||i.cost_mills||':'||i.price_cents ORDER BY i.line) AS lines,
+          `SELECT c.user_id,c.with_vat,c.with_ieps,
+                  array_agg(concat_ws(':',lower(i.clave),i.quantity_milli,i.cost_mills,i.price_cents,i.vat::text,i.ieps::text,i.pack_pieces,i.cost_per_pack::text,i.in_boxes::text) ORDER BY i.line) AS lines,
                   c.matched,c.ticket_cents::text,c.captured_cents::text
            FROM ticket_captures c JOIN ticket_capture_items i ON i.branch_id=c.branch_id AND i.ticket_id=c.ticket_id
-           WHERE c.ticket_id=$1 GROUP BY c.ticket_id,c.user_id,c.matched,c.ticket_cents,c.captured_cents`,
+           WHERE c.ticket_id=$1 GROUP BY c.ticket_id,c.user_id,c.with_vat,c.with_ieps,c.matched,c.ticket_cents,c.captured_cents`,
           [id],
         )
       ).rows[0];
@@ -150,7 +198,8 @@ ticketCapture.post('/supplier-tickets/:id/capture', async (req, res) => {
       // alternate code of a product, which is found by either.
       const found = (
         await db.query(
-          `SELECT id,clave,clave_alterna,description,bulk,active,price_cents::text,cost_mills::text FROM products
+          `SELECT id,clave,clave_alterna,description,bulk,active,price_cents::text,cost_mills::text,
+                  vat,ieps,pack_pieces,cost_per_pack FROM products
            WHERE id=ANY($1::uuid[]) OR lower(clave)=ANY($2::text[]) OR lower(clave_alterna)=ANY($2::text[])
            ORDER BY active FOR UPDATE`,
           [
@@ -164,12 +213,24 @@ ticketCapture.post('/supplier-tickets/:id/capture', async (req, res) => {
         r.clave.toLowerCase() === code || r.clave_alterna.toLowerCase() === code;
       if (existing) {
         // A retry of the same capture gets its result; anything else is a second capture.
-        const sent = input.items.map((i) => {
-          const clave = i.clave ?? byId.get(i.product_id!)?.clave ?? '';
-          return `${clave.toLowerCase()}:${i.quantity_milli}:${i.cost_mills}:${i.price_cents}`;
-        });
+        const sent = input.items.map((i) =>
+          [
+            (i.clave ?? byId.get(i.product_id!)?.clave ?? '').toLowerCase(),
+            i.quantity_milli,
+            i.cost_mills,
+            i.price_cents,
+            i.vat,
+            i.ieps,
+            i.pack_pieces,
+            i.cost_per_pack,
+            i.in_boxes,
+          ].join(':'),
+        );
         assert(
-          existing.user_id === user.id && existing.lines.join(',') === sent.join(','),
+          existing.user_id === user.id &&
+            existing.with_vat === input.with_vat &&
+            existing.with_ieps === input.with_ieps &&
+            existing.lines.join(',') === sent.join(','),
           'ALREADY_CAPTURED',
           'Este ticket ya fue capturado.',
           409,
@@ -196,7 +257,27 @@ ticketCapture.post('/supplier-tickets/:id/capture', async (req, res) => {
             'Un producto del ticket no está en el catálogo.',
             404,
           );
-        else {
+        const bulk = item.product_id ? product.bulk : !!item.bulk,
+          name = item.description ?? product.description;
+        assert(
+          !bulk || (item.pack_pieces === 1 && !item.in_boxes),
+          'INVALID_CAPTURE',
+          `«${name}» se vende a granel: no lleva caja.`,
+          400,
+        );
+        assert(
+          !item.in_boxes || item.quantity_milli % (item.pack_pieces * 1000) === 0,
+          'INVALID_QUANTITY',
+          `«${name}» se capturó en cajas: las piezas deben ser cajas completas de ${item.pack_pieces}.`,
+          400,
+        );
+        assert(
+          !item.cost_per_pack || item.pack_pieces > 1,
+          'INVALID_CAPTURE',
+          `Escribe cuántas piezas trae la caja de «${name}».`,
+          400,
+        );
+        if (!item.product_id) {
           // The catalog on the device may be old: a code that is already sold must be scanned again.
           const code = item.clave!.toLowerCase();
           product = found.find((r) => r.active && sameCode(r, code));
@@ -215,62 +296,75 @@ ticketCapture.post('/supplier-tickets/:id/capture', async (req, res) => {
           // A product withdrawn from the catalog by an import comes back with the new data.
           product = (
             await db.query(
-              `INSERT INTO products(branch_id,id,clave,clave_alterna,description,price_cents,cost_mills,bulk)
-               VALUES($1,gen_random_uuid(),$2,'',$3,$4,$5,$6)
+              `INSERT INTO products(branch_id,id,clave,clave_alterna,description,price_cents,cost_mills,bulk,vat,ieps,pack_pieces,cost_per_pack)
+               VALUES($1,gen_random_uuid(),$2,'',$3,$4,$5,$6,$7,$8,$9,$10)
                ON CONFLICT (branch_id,lower(clave)) DO UPDATE SET clave=EXCLUDED.clave,clave_alterna='',
                  description=EXCLUDED.description,price_cents=EXCLUDED.price_cents,
-                 cost_mills=EXCLUDED.cost_mills,bulk=EXCLUDED.bulk,active=true,updated_at=now()
-               RETURNING id,clave,description,bulk,active,price_cents::text,cost_mills::text`,
+                 cost_mills=EXCLUDED.cost_mills,bulk=EXCLUDED.bulk,vat=EXCLUDED.vat,ieps=EXCLUDED.ieps,
+                 pack_pieces=EXCLUDED.pack_pieces,cost_per_pack=EXCLUDED.cost_per_pack,
+                 active=true,updated_at=now()
+               RETURNING id,clave,description,bulk`,
               [
                 branch.id,
                 item.clave,
                 item.description,
                 item.price_cents,
                 item.cost_mills,
-                !!item.bulk,
+                bulk,
+                item.vat,
+                item.ieps,
+                item.pack_pieces,
+                item.cost_per_pack,
               ],
             )
           ).rows[0];
           created.push({
             clave: product.clave,
             description: product.description,
-            cost_mills: product.cost_mills,
-            price_cents: product.price_cents,
+            ...fieldsOf(item),
           });
+        } else {
+          const after = fieldsOf(item),
+            before = Object.fromEntries(catalogFields.map((f) => [f, product[f]]));
+          if (catalogFields.some((f) => after[f] !== before[f])) {
+            await db.query(
+              `UPDATE products SET cost_mills=$2,price_cents=$3,vat=$4,ieps=$5,pack_pieces=$6,
+                 cost_per_pack=$7,updated_at=now() WHERE id=$1`,
+              [
+                product.id,
+                item.cost_mills,
+                item.price_cents,
+                item.vat,
+                item.ieps,
+                item.pack_pieces,
+                item.cost_per_pack,
+              ],
+            );
+            changed.push({ clave: product.clave, description: product.description, before, after });
+          }
         }
         assert(
-          product.bulk || item.quantity_milli % 1000 === 0,
+          bulk || item.quantity_milli % 1000 === 0,
           'INVALID_QUANTITY',
           `«${product.description}» se captura en piezas enteras.`,
           400,
         );
-        if (
-          item.product_id &&
-          (String(item.cost_mills) !== product.cost_mills ||
-            String(item.price_cents) !== product.price_cents)
-        ) {
-          await db.query(
-            'UPDATE products SET cost_mills=$2,price_cents=$3,updated_at=now() WHERE id=$1',
-            [product.id, item.cost_mills, item.price_cents],
-          );
-          changed.push({
-            clave: product.clave,
-            description: product.description,
-            cost_before: product.cost_mills,
-            cost_after: String(item.cost_mills),
-            price_before: product.price_cents,
-            price_after: String(item.price_cents),
-          });
-        }
-        total += lineMills(BigInt(item.quantity_milli), BigInt(item.cost_mills));
+        const mills = lineTotal({
+          quantity_milli: BigInt(item.quantity_milli),
+          cost_mills: BigInt(item.cost_mills),
+          pack_pieces: BigInt(item.pack_pieces),
+          cost_per_pack: item.cost_per_pack,
+          vat: input.with_vat && item.vat,
+          ieps: input.with_ieps && item.ieps,
+        });
+        total += mills;
         lines.push({
           line: index + 1,
           id: product.id,
           clave: product.clave,
           description: product.description,
-          quantity: item.quantity_milli,
-          cost_mills: item.cost_mills,
-          price_cents: item.price_cents,
+          item,
+          mills,
         });
       }
       const captured = centsOfMills(total),
@@ -278,12 +372,24 @@ ticketCapture.post('/supplier-tickets/:id/capture', async (req, res) => {
         difference = captured - paid,
         matched = (difference < 0n ? -difference : difference) <= CAPTURE_TOLERANCE_CENTS;
       await db.query(
-        'INSERT INTO ticket_captures(branch_id,ticket_id,user_id,ticket_cents,captured_cents,matched,occurred_at) VALUES($1,$2,$3,$4,$5,$6,now())',
-        [branch.id, id, user.id, paid.toString(), captured.toString(), matched],
+        `INSERT INTO ticket_captures(branch_id,ticket_id,user_id,ticket_cents,captured_cents,matched,occurred_at,with_vat,with_ieps)
+         VALUES($1,$2,$3,$4,$5,$6,now(),$7,$8)`,
+        [
+          branch.id,
+          id,
+          user.id,
+          paid.toString(),
+          captured.toString(),
+          matched,
+          input.with_vat,
+          input.with_ieps,
+        ],
       );
       await db.query(
-        `INSERT INTO ticket_capture_items(branch_id,ticket_id,line,product_id,clave,description,quantity_milli,cost_mills,price_cents)
-         SELECT $1,$2,* FROM unnest($3::int[],$4::uuid[],$5::text[],$6::text[],$7::bigint[],$8::bigint[],$9::bigint[])`,
+        `INSERT INTO ticket_capture_items(branch_id,ticket_id,line,product_id,clave,description,quantity_milli,cost_mills,price_cents,
+           vat,ieps,pack_pieces,cost_per_pack,in_boxes,total_mills)
+         SELECT $1,$2,* FROM unnest($3::int[],$4::uuid[],$5::text[],$6::text[],$7::bigint[],$8::bigint[],$9::bigint[],
+           $10::boolean[],$11::boolean[],$12::int[],$13::boolean[],$14::boolean[],$15::bigint[])`,
         [
           branch.id,
           id,
@@ -291,9 +397,15 @@ ticketCapture.post('/supplier-tickets/:id/capture', async (req, res) => {
           lines.map((l) => l.id),
           lines.map((l) => l.clave),
           lines.map((l) => l.description),
-          lines.map((l) => l.quantity),
-          lines.map((l) => l.cost_mills),
-          lines.map((l) => l.price_cents),
+          lines.map((l) => l.item.quantity_milli),
+          lines.map((l) => l.item.cost_mills),
+          lines.map((l) => l.item.price_cents),
+          lines.map((l) => l.item.vat),
+          lines.map((l) => l.item.ieps),
+          lines.map((l) => l.item.pack_pieces),
+          lines.map((l) => l.item.cost_per_pack),
+          lines.map((l) => l.item.in_boxes),
+          lines.map((l) => l.mills.toString()),
         ],
       );
       if (created.length || changed.length) {

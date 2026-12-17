@@ -202,16 +202,23 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
     case 'ticket.capture.products': {
       const pesos = (c: unknown) => `$${(Number(c) / 100).toFixed(2)}`,
         buy = (m: unknown) => `$${(Number(m) / 1000).toFixed(3).replace(/0$/, '')}`;
+      // Purchase price, taxes and supplier box of a product, as the catalog keeps them.
+      const describe = (f: any) =>
+        [
+          `compra ${buy(f.cost_mills)}${f.cost_per_pack ? ' por caja' : ''}`,
+          `venta ${pesos(f.price_cents)}`,
+          Number(f.pack_pieces) > 1 ? `caja de ${f.pack_pieces}` : 'sin caja',
+          [f.vat && 'IVA', f.ieps && 'IEPS'].filter(Boolean).join(' e ') || 'sin impuestos',
+        ].join(' · ');
       add('Proveedor', p.supplier);
       for (const n of (p.created as any[]) || [])
-        add(
-          'Producto dado de alta',
-          `${n.clave} · ${n.description} · compra ${buy(n.cost_mills)} · venta ${pesos(n.price_cents)}`,
-        );
+        add('Producto dado de alta', `${n.clave} · ${n.description} · ${describe(n)}`);
       for (const c of (p.changed as any[]) || [])
         add(
-          'Precio cambiado',
-          `${c.clave} · ${c.description} · compra ${buy(c.cost_before)} → ${buy(c.cost_after)} · venta ${pesos(c.price_before)} → ${pesos(c.price_after)}`,
+          'Producto cambiado',
+          c.before
+            ? `${c.clave} · ${c.description} · antes: ${describe(c.before)} · ahora: ${describe(c.after)}`
+            : `${c.clave} · ${c.description} · compra ${buy(c.cost_before)} → ${buy(c.cost_after)} · venta ${pesos(c.price_before)} → ${pesos(c.price_after)}`,
         );
       break;
     }

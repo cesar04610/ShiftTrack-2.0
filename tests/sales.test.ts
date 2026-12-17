@@ -156,7 +156,7 @@ test('precio al público: suma IEPS 8% e IVA 16% y redondea a centavos', () => {
   a.equal(publicPrice(17_500_000n, false, false).uneven, false);
 });
 
-test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 1, precio de compra y granel', () => {
+test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 1, precio de compra, granel e impuestos', () => {
   const parsed = parseCatalog(
     sicarFile([
       ...[
@@ -178,6 +178,8 @@ test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 
       price_cents: '400',
       cost_mills: '1000',
       bulk: false,
+      vat: false,
+      ieps: true,
     },
     {
       clave: '1000',
@@ -186,6 +188,8 @@ test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 
       price_cents: '5800',
       cost_mills: '1000',
       bulk: true,
+      vat: false,
+      ieps: false,
     },
     {
       clave: '500',
@@ -194,6 +198,8 @@ test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 
       price_cents: '0',
       cost_mills: '1000',
       bulk: false,
+      vat: false,
+      ieps: false,
     },
   ]);
   a.equal(parsed.unpriced, 1);
@@ -267,6 +273,11 @@ test('importación: vista previa sin guardar, permisos, confirmación idempotent
     400,
     0,
     1000,
+    // IVA, IEPS, pieces per supplier box and whether the purchase price is per box.
+    0,
+    1,
+    1,
+    0,
   ]);
   a.deepEqual((await get(`/products?branch_id=${branch}&version=1`, employeeToken)).body, {
     version: 1,

@@ -28,7 +28,8 @@ let server: ReturnType<typeof app.listen>,
   otherToken: string,
   employee: any;
 const products: Record<string, string> = {};
-const prices: Record<string, { cost_mills: number; price_cents: number }> = {};
+// What the catalog keeps of each product, sent unchanged by a capture of catalog products.
+const prices: Record<string, Record<string, unknown>> = {};
 
 async function call(path: string, token: string, body?: unknown) {
   const response = await fetch(`${base}/api/v1${path}`, {
@@ -123,6 +124,8 @@ before(async () => {
     sicarRow('7503', '', 'Chicle', '2.000000', { cost: '3.333' }),
     sicarRow('7504', '', 'Sin costo', '5.000000', { cost: '0' }),
     sicarRow('1000', '', 'Aguacate kg', '58.000000', { bulk: true, cost: '45.000' }),
+    sicarRow('7505', '', 'Refresco', '20.000000', { vat: true, cost: '10.000' }),
+    sicarRow('7506', '', 'Gansito', '20.000000', { vat: true, ieps: true, cost: '10.000' }),
   ]);
   const upload = async (mode: string, extra: Record<string, string> = {}) => {
     const query = new URLSearchParams({ branch_id: branch, mode, ...extra });
@@ -140,12 +143,19 @@ before(async () => {
   await upload('confirm', { operation_id: randomUUID(), preview_hash: preview.preview_hash });
   for (const r of (
     await db.query(
-      'SELECT id,clave,cost_mills::int,price_cents::int FROM products WHERE branch_id=$1',
+      'SELECT id,clave,cost_mills::int,price_cents::int,vat,ieps,pack_pieces,cost_per_pack FROM products WHERE branch_id=$1',
       [branch],
     )
   ).rows) {
     products[r.clave] = r.id;
-    prices[r.id] = { cost_mills: r.cost_mills, price_cents: r.price_cents };
+    prices[r.id] = {
+      cost_mills: r.cost_mills,
+      price_cents: r.price_cents,
+      vat: r.vat,
+      ieps: r.ieps,
+      pack_pieces: r.pack_pieces,
+      cost_per_pack: r.cost_per_pack,
+    };
   }
 });
 after(async () => {
@@ -168,10 +178,14 @@ test('catálogo: se importa el precio de compra de SICAR y viaja a los equipos',
       { clave: '7502', cost_mills: 25000 },
       { clave: '7503', cost_mills: 3333 },
       { clave: '7504', cost_mills: 0 },
+      { clave: '7505', cost_mills: 10000 },
+      { clave: '7506', cost_mills: 10000 },
     ],
   );
   const catalog = await call(`/products?branch_id=${branch}`, employeeToken);
   a.equal(catalog.body.products.find((p: any[]) => p[1] === '7503')[6], 3333);
+  // IVA and IEPS of the product, from the IMPUESTO and IMP IEPS columns of SICAR.
+  a.deepEqual(catalog.body.products.find((p: any[]) => p[1] === '7506').slice(7), [1, 1, 1, 0]);
 });
 
 test('captura: cuadra con el ticket, suma al inventario y no se captura dos veces', async () => {
@@ -394,6 +408,10 @@ test('captura: producto nuevo y precios cambiados quedan en el catálogo con su 
     6000,
     0,
     50000,
+    0,
+    0,
+    1,
+    0,
   ]);
   const audit = (
     await db.query(
@@ -407,7 +425,7 @@ test('captura: producto nuevo y precios cambiados quedan en el catálogo con su 
     ['7509999'],
   );
   a.deepEqual(
-    audit[0].payload.changed.map((c: any) => [c.clave, c.price_before, c.price_after]),
+    audit[0].payload.changed.map((c: any) => [c.clave, c.before.price_cents, c.after.price_cents]),
     [
       ['7501', '1800', '2000'],
       ['7503', '200', '200'],
@@ -419,8 +437,8 @@ test('captura: producto nuevo y precios cambiados quedan en el catálogo con su 
   a.deepEqual([retry.status, retry.body.matched, retry.body.captured_cents], [200, true, '119000']);
   a.equal(await stock('7509999'), '12000');
   a.equal(await version(), before + 1);
-  prices[products['7501']] = { cost_mills: 50_000, price_cents: 2_000 };
-  prices[products['7503']] = { cost_mills: 3_000, price_cents: 200 };
+  Object.assign(prices[products['7501']], { cost_mills: 50_000, price_cents: 2_000 });
+  Object.assign(prices[products['7503']], { cost_mills: 3_000, price_cents: 200 });
 });
 
 test('captura: un código que ya existe, sin precio, repetido o retirado del catálogo', async () => {
@@ -466,4 +484,145 @@ test('captura: un código que ya existe, sin precio, repetido o retirado del cat
     [{ id: products['7504'], description: 'Regresa', active: true, price_cents: 6000 }],
   );
   a.equal(await stock('7504'), '3000');
+});
+
+test('captura con IVA e IEPS: cada producto suma los impuestos que lleva', async () => {
+  // 10 refrescos (IVA) and 10 gansitos (IVA and IEPS) at $10 before taxes.
+  const items: Item[] = [
+    [products['7505'], 10_000],
+    [products['7506'], 10_000],
+  ];
+  const plain = await ticket(20_000);
+  a.deepEqual((await capture(plain, items)).body.captured_cents, '20000');
+  const both = await ticket(24_128);
+  const taxed = await call(`/supplier-tickets/${both}/capture`, employeeToken, {
+    branch_id: branch,
+    with_vat: true,
+    with_ieps: true,
+    items: items.map((i: any) => ({ product_id: i[0], quantity_milli: i[1], ...prices[i[0]] })),
+  });
+  // $116 + $100 × 1.08 × 1.16 = $125.28.
+  a.deepEqual([taxed.body.matched, taxed.body.captured_cents], [true, '24128']);
+  const vatOnly = await ticket(23_200);
+  const vat = await call(`/supplier-tickets/${vatOnly}/capture`, employeeToken, {
+    branch_id: branch,
+    with_vat: true,
+    items: items.map((i: any) => ({ product_id: i[0], quantity_milli: i[1], ...prices[i[0]] })),
+  });
+  a.deepEqual([vat.body.matched, vat.body.captured_cents], [true, '23200']);
+  const detail = await call(`/supplier-tickets/${both}/capture?branch_id=${branch}`, adminToken);
+  a.deepEqual(
+    [detail.body.with_vat, detail.body.with_ieps, detail.body.items.map((i: any) => i.total_mills)],
+    [true, true, ['116000', '125280']],
+  );
+  // The product's taxes can be changed in the capture; the catalog keeps them.
+  const changed = await ticket(1_000);
+  const off = await call(`/supplier-tickets/${changed}/capture`, employeeToken, {
+    branch_id: branch,
+    with_vat: true,
+    items: [
+      {
+        product_id: products['7505'],
+        quantity_milli: 1_000,
+        ...prices[products['7505']],
+        vat: false,
+      },
+    ],
+  });
+  a.deepEqual([off.body.captured_cents, off.body.changed], ['1000', 1]);
+  a.equal(
+    (await db.query('SELECT vat FROM products WHERE id=$1', [products['7505']])).rows[0].vat,
+    false,
+  );
+});
+
+test('compra por caja: las cajas entran como piezas y el precio por caja cuadra con el ticket', async () => {
+  // Tamix: a box of 24 at $52.06, sold at $4.00 a piece. Two boxes cost $104.12.
+  const id = await ticket(10_412);
+  const tamix = {
+    clave: '7509000',
+    description: 'Tamix Picositas',
+    quantity_milli: 48_000,
+    cost_mills: 52_060,
+    price_cents: 400,
+    pack_pieces: 24,
+    cost_per_pack: true,
+    in_boxes: true,
+  };
+  const saved = await capture(id, [tamix]);
+  a.deepEqual([saved.status, saved.body.matched, saved.body.captured_cents], [200, true, '10412']);
+  products['7509000'] = (
+    await db.query('SELECT id FROM products WHERE branch_id=$1 AND clave=$2', [branch, '7509000'])
+  ).rows[0].id;
+  a.equal(await stock('7509000'), '48000');
+  const catalog = await call(`/products?branch_id=${branch}`, employeeToken);
+  a.deepEqual(
+    catalog.body.products.find((p: any[]) => p[1] === '7509000').slice(4),
+    [400, 0, 52060, 0, 0, 24, 1],
+  );
+  const detail = await call(`/supplier-tickets/${id}/capture?branch_id=${branch}`, adminToken);
+  a.deepEqual(
+    [
+      detail.body.items[0].in_boxes,
+      detail.body.items[0].pack_pieces,
+      detail.body.items[0].total_mills,
+    ],
+    [true, 24, '104120'],
+  );
+  // Loose pieces of a product bought by the box: 5 pieces at $52.06 / 24.
+  const loose = await ticket(1_085);
+  const pieces = await capture(loose, [
+    {
+      product_id: products['7509000'],
+      quantity_milli: 5_000,
+      cost_mills: 52_060,
+      price_cents: 400,
+      pack_pieces: 24,
+      cost_per_pack: true,
+    },
+  ]);
+  a.deepEqual(
+    [pieces.body.matched, pieces.body.captured_cents, pieces.body.changed],
+    [true, '1085', 0],
+  );
+  a.equal(await stock('7509000'), '53000');
+  // Price per piece with a box of 12: two boxes are 24 pieces at $25.
+  const perPiece = await ticket(60_000);
+  const box = await capture(perPiece, [
+    {
+      product_id: products['7502'],
+      quantity_milli: 24_000,
+      ...prices[products['7502']],
+      pack_pieces: 12,
+      in_boxes: true,
+    },
+  ]);
+  a.deepEqual([box.body.captured_cents, box.body.changed], ['60000', 1]);
+  // Wrong boxes are refused.
+  const bad = await ticket(1_000);
+  a.equal(
+    (await capture(bad, [{ ...tamix, clave: 'X9', quantity_milli: 30_000 }])).body.code,
+    'INVALID_QUANTITY',
+  );
+  a.equal(
+    (await capture(bad, [{ ...tamix, clave: 'X9', pack_pieces: 1, in_boxes: false }])).body.code,
+    'INVALID_CAPTURE',
+  );
+  a.equal(
+    (
+      await capture(bad, [
+        { ...tamix, clave: 'X9', bulk: true, in_boxes: false, quantity_milli: 1_500 },
+      ])
+    ).body.code,
+    'INVALID_CAPTURE',
+  );
+  a.equal(
+    (
+      await db.query(
+        "SELECT payload FROM audit_events WHERE branch_id=$1 AND action='ticket.capture.products' AND payload->>'ticket_id'=$2",
+        [branch, id],
+      )
+    ).rows[0].payload.detail.some((d: any) => /caja de 24/.test(JSON.stringify(d))),
+    true,
+  );
 });

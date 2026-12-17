@@ -27,6 +27,8 @@ type Product = {
   price_cents: string;
   cost_mills: string;
   bulk: boolean;
+  vat: boolean;
+  ieps: boolean;
 };
 type Issue = { row: number; clave: string; description: string; message: string };
 const header = (value: XlsCell) =>
@@ -115,7 +117,9 @@ export function parseCatalog(file: Buffer) {
     else if (base === null) reject('El precio no es un número válido.');
     else if (seen.has(clave.toLowerCase())) reject('Clave repetida en el archivo.');
     else {
-      const price = publicPrice(base, yes(cell(row, 'vat')), yes(cell(row, 'ieps')));
+      const vat = yes(cell(row, 'vat')),
+        ieps = yes(cell(row, 'ieps'));
+      const price = publicPrice(base, vat, ieps);
       if (price.cents > 100_000_000n) {
         reject('El precio es demasiado alto.');
         continue;
@@ -137,6 +141,9 @@ export function parseCatalog(file: Buffer) {
         // Purchase price as SICAR has it (three decimals), used to check supplier tickets.
         cost_mills: (((micro(cell(row, 'cost')) ?? 0n) + 500n) / 1000n).toString(),
         bulk: yes(cell(row, 'bulk')),
+        // Taxes of the product, also used to compare supplier tickets that come with taxes.
+        vat,
+        ieps,
       });
     }
   }
@@ -181,7 +188,7 @@ sales.post(
       const existing = new Map<string, any>(
         (
           await db.query(
-            'SELECT clave,clave_alterna,description,price_cents::text AS price_cents,cost_mills::text AS cost_mills,bulk,active FROM products',
+            'SELECT clave,clave_alterna,description,price_cents::text AS price_cents,cost_mills::text AS cost_mills,bulk,vat,ieps,active FROM products',
           )
         ).rows.map((r) => [r.clave, r]),
       );
@@ -198,7 +205,9 @@ sales.post(
           old.description !== p.description ||
           old.price_cents !== p.price_cents ||
           old.cost_mills !== p.cost_mills ||
-          old.bulk !== p.bulk
+          old.bulk !== p.bulk ||
+          old.vat !== p.vat ||
+          old.ieps !== p.ieps
         )
           changed++;
       }
@@ -254,16 +263,16 @@ sales.post(
         return done.result;
       }
       await db.query(
-        `INSERT INTO products(branch_id,id,clave,clave_alterna,description,price_cents,cost_mills,bulk)
-         SELECT $1,gen_random_uuid(),t.clave,t.clave_alterna,t.description,t.price_cents,t.cost_mills,t.bulk
-         FROM unnest($2::text[],$3::text[],$4::text[],$5::bigint[],$6::boolean[],$7::bigint[])
-           AS t(clave,clave_alterna,description,price_cents,bulk,cost_mills)
+        `INSERT INTO products(branch_id,id,clave,clave_alterna,description,price_cents,cost_mills,bulk,vat,ieps)
+         SELECT $1,gen_random_uuid(),t.clave,t.clave_alterna,t.description,t.price_cents,t.cost_mills,t.bulk,t.vat,t.ieps
+         FROM unnest($2::text[],$3::text[],$4::text[],$5::bigint[],$6::boolean[],$7::bigint[],$8::boolean[],$9::boolean[])
+           AS t(clave,clave_alterna,description,price_cents,bulk,cost_mills,vat,ieps)
          ON CONFLICT (branch_id,lower(clave)) DO UPDATE SET clave=EXCLUDED.clave,
            clave_alterna=EXCLUDED.clave_alterna,description=EXCLUDED.description,
            price_cents=EXCLUDED.price_cents,cost_mills=EXCLUDED.cost_mills,bulk=EXCLUDED.bulk,
-           active=true,updated_at=now()
-         WHERE (products.clave,products.clave_alterna,products.description,products.price_cents,products.cost_mills,products.bulk,products.active)
-           IS DISTINCT FROM (EXCLUDED.clave,EXCLUDED.clave_alterna,EXCLUDED.description,EXCLUDED.price_cents,EXCLUDED.cost_mills,EXCLUDED.bulk,true)`,
+           vat=EXCLUDED.vat,ieps=EXCLUDED.ieps,active=true,updated_at=now()
+         WHERE (products.clave,products.clave_alterna,products.description,products.price_cents,products.cost_mills,products.bulk,products.vat,products.ieps,products.active)
+           IS DISTINCT FROM (EXCLUDED.clave,EXCLUDED.clave_alterna,EXCLUDED.description,EXCLUDED.price_cents,EXCLUDED.cost_mills,EXCLUDED.bulk,EXCLUDED.vat,EXCLUDED.ieps,true)`,
         [
           branch.id,
           parsed.products.map((p) => p.clave),
@@ -272,6 +281,8 @@ sales.post(
           parsed.products.map((p) => p.price_cents),
           parsed.products.map((p) => p.bulk),
           parsed.products.map((p) => p.cost_mills),
+          parsed.products.map((p) => p.vat),
+          parsed.products.map((p) => p.ieps),
         ],
       );
       // The file is the whole catalog: what it no longer lists stops being sold, but is kept.
@@ -320,7 +331,7 @@ sales.get('/products', async (req, res) => {
         version,
         products: (
           await db.query(
-            'SELECT id,clave,clave_alterna,description,price_cents::int AS price,bulk,cost_mills::float8 AS cost FROM products WHERE active ORDER BY description,clave',
+            'SELECT id,clave,clave_alterna,description,price_cents::int AS price,bulk,cost_mills::float8 AS cost,vat,ieps,pack_pieces,cost_per_pack FROM products WHERE active ORDER BY description,clave',
           )
         ).rows.map((r) => [
           r.id,
@@ -330,6 +341,11 @@ sales.get('/products', async (req, res) => {
           r.price,
           r.bulk ? 1 : 0,
           r.cost,
+          // Taxes and supplier box, for the capture of supplier tickets.
+          r.vat ? 1 : 0,
+          r.ieps ? 1 : 0,
+          r.pack_pieces,
+          r.cost_per_pack ? 1 : 0,
         ]),
       };
     }),

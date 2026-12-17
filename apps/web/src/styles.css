@@ -4952,3 +4952,59 @@ html.m-pos-page body {
 .capture-result p {
   margin: 0;
 }
+.capture-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+.capture-box {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.capture-box label {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.capture-pending .capture-box input,
+.capture-box select {
+  width: 100%;
+  min-width: 0;
+  height: 54px;
+  font-size: 18px;
+}
+.capture-unit {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.capture-unit button {
+  min-height: 44px;
+}
+.capture-taxes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  font-size: 14px;
+}
+.capture-taxes > span {
+  color: var(--muted);
+}
+.capture-taxes .capture-check {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 14px;
+  color: #243042;
+}
+.capture-taxes .capture-check input {
+  width: 20px;
+  height: 20px;
+}

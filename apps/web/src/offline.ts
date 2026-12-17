@@ -832,6 +832,12 @@ export type CatalogProduct = {
   price: number;
   bulk: boolean;
   cost: number;
+  vat: boolean;
+  ieps: boolean;
+  // Pieces in the supplier's box (1 when it does not come in a box) and whether the purchase
+  // price is for the whole box.
+  pack: number;
+  costPerPack: boolean;
 };
 // The product catalog is kept whole on the device so selling works without Internet. It is
 // downloaded again only when an import changed its version.
@@ -853,6 +859,10 @@ export async function loadCatalog(branchId: string): Promise<CatalogProduct[]> {
     bulk: !!p[5],
     // Purchase price in thousandths of a peso; catalogs saved before it existed have none.
     cost: Number(p[6] ?? 0),
+    vat: !!p[7],
+    ieps: !!p[8],
+    pack: Number(p[9] ?? 1) || 1,
+    costPerPack: !!p[10],
   }));
 }
 export async function listPending() {
