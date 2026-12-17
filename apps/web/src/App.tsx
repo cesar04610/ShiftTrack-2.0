@@ -2645,7 +2645,10 @@ export default function App() {
                               canEdit
                               capture={extras.captures[lastTicket.id]}
                               photo={extras.photos[lastTicket.id]}
-                              onChanged={reloadExtras}
+                              onChanged={() => {
+                                reloadExtras();
+                                refresh().catch(() => {});
+                              }}
                               onMessage={setMessage}
                             />
                             <button
@@ -2694,7 +2697,10 @@ export default function App() {
                                   canEdit={!t.voided && (deviceReady || isAdmin)}
                                   capture={extras.captures[t.id]}
                                   photo={extras.photos[t.id]}
-                                  onChanged={reloadExtras}
+                                  onChanged={() => {
+                                    reloadExtras();
+                                    refresh().catch(() => {});
+                                  }}
                                   onMessage={setMessage}
                                 />,
                                 deviceReady && !t.voided && t.actor_user_id === user.id ? (

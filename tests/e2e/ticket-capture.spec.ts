@@ -5,7 +5,7 @@ import { sicarFile, sicarRow } from '../xls-fixture';
 const password = 'ShiftTrack-demo-2026!';
 const api = process.env.E2E_API_URL || 'http://127.0.0.1:8080';
 
-test('caja de proveedores: foto y captura del ticket producto por producto, que suma al inventario', async ({
+test('caja de proveedores: foto y captura del ticket, producto nuevo y ganancia, que suma al inventario', async ({
   page,
 }) => {
   const suffix = randomUUID().slice(0, 8),
@@ -42,8 +42,8 @@ test('caja de proveedores: foto y captura del ticket producto por producto, que 
     ).ok(),
   ).toBeTruthy();
   const file = sicarFile([
-    sicarRow('7501', '', 'Papas sal 45g', '18.000000', { cost: '50.000' }),
-    sicarRow('7502', '', 'Papas limón 45g', '18.000000', { cost: '25.000' }),
+    sicarRow('7501', '', 'Papas sal 45g', '60.000000', { cost: '50.000' }),
+    sicarRow('7502', '', 'Papas limón 45g', '30.000000', { cost: '25.000' }),
   ]);
   const importing = (mode: string, extra = '') =>
     page.request.post(`${api}/api/v1/products/import?branch_id=${branch.id}&mode=${mode}${extra}`, {
@@ -81,14 +81,14 @@ test('caja de proveedores: foto y captura del ticket producto por producto, que 
     .locator('.card')
     .filter({ has: page.getByRole('heading', { name: 'Registrar pago', exact: true }) })
     .getByLabel('Importe · MXN', { exact: true })
-    .fill('1000');
+    .fill('1600');
   await page.getByRole('button', { name: 'Guardar ticket' }).click();
 
   // Right after paying, the photo and the capture are offered; both are optional.
   const saved = page
     .locator('.card')
     .filter({ has: page.getByRole('heading', { name: 'Ticket guardado', exact: true }) });
-  await expect(saved).toContainText('Sabritas · $1,000.00');
+  await expect(saved).toContainText('Sabritas · $1,600.00');
   await expect(page.locator('.pending-panel')).toHaveCount(0);
   await saved.getByRole('button', { name: 'Capturar ticket' }).click();
   const capture = page.getByRole('dialog', { name: 'Capturar ticket' });
@@ -96,8 +96,17 @@ test('caja de proveedores: foto y captura del ticket producto por producto, que 
   // A barcode scanner types the code and Enter; then the pieces and Enter.
   await code.fill('7501');
   await code.press('Enter');
-  await expect(capture.locator('.capture-pending')).toContainText('Precio de compra$50.00');
-  await expect(capture.locator('.capture-pending')).toContainText('Precio de venta$18.00');
+  // Its data: barcode, purchase and sale prices and the profit between them.
+  const pending = capture.locator('.capture-pending');
+  await expect(pending.getByRole('heading', { name: 'Papas sal 45g' })).toBeVisible();
+  await expect(pending).toContainText('Código de barras7501');
+  await expect(pending.getByLabel('Precio de compra')).toHaveValue('50');
+  await expect(pending.getByLabel('Precio de venta')).toHaveValue('60.00');
+  await expect(pending.getByLabel('Ganancia %')).toHaveValue('20');
+  await expect(pending).toContainText(
+    'Ganancia de $10.00 por pieza (20% sobre el precio de compra)',
+  );
+  await expect(capture.getByLabel('¿Cuántas piezas llegaron?')).toBeFocused();
   await capture.getByLabel('¿Cuántas piezas llegaron?').fill('10');
   await capture.getByLabel('¿Cuántas piezas llegaron?').press('Enter');
   await code.fill('limón');
@@ -106,21 +115,56 @@ test('caja de proveedores: foto y captura del ticket producto por producto, que 
   await capture.getByRole('button', { name: 'Aceptar' }).click();
   const foot = capture.locator('.capture-foot');
   await expect(foot).toContainText('Capturado$975.00');
-  await expect(foot).toContainText('Diferencia−$25.00');
+  await expect(
+    capture.getByRole('list', { name: 'Productos del ticket' }).locator('li').first(),
+  ).toContainText('10 piezas × $50.00 · venta $60.00 · ganancia 20%');
+  await expect(foot).toContainText('Diferencia−$625.00');
   // It does not match: the cashier is warned before saving, and finds the missing piece.
   await capture.getByRole('button', { name: 'Guardar captura' }).click();
-  await expect(capture.getByRole('alert')).toContainText('No cuadra por $25.00');
+  await expect(capture.getByRole('alert')).toContainText('No cuadra por $625.00');
+  // Scanning it again adds to the same line; this time the cashier raises its sale price.
   await code.fill('7502');
   await code.press('Enter');
+  await expect(pending.getByLabel('Precio de venta')).toHaveValue('30.00');
+  await pending.getByLabel('Precio de venta').fill('32');
+  await expect(pending.getByLabel('Ganancia %')).toHaveValue('28');
   await capture.getByLabel('¿Cuántas piezas llegaron?').fill('1');
   await capture.getByLabel('¿Cuántas piezas llegaron?').press('Enter');
-  await expect(
-    capture.getByRole('list', { name: 'Productos del ticket' }).locator('li'),
-  ).toHaveCount(2);
+  const lines = capture.getByRole('list', { name: 'Productos del ticket' }).locator('li');
+  await expect(lines).toHaveCount(2);
+  await expect(lines.nth(1)).toContainText('20 piezas × $25.00 · venta $32.00 · ganancia 28%');
+  await expect(foot).toContainText('Diferencia−$600.00');
+
+  // A code that is not in the catalog opens the same window, empty, with only the barcode.
+  await code.fill('7509999');
+  await code.press('Enter');
+  await expect(pending.getByRole('heading', { name: 'Producto nuevo' })).toBeVisible();
+  await expect(pending).toContainText('Código de barras7509999');
+  await expect(pending.getByLabel('Descripción')).toBeFocused();
+  await expect(pending.getByLabel('Precio de compra')).toHaveValue('');
+  await expect(pending.getByLabel('Precio de venta')).toHaveValue('');
+  await pending.getByRole('button', { name: 'Guardar producto' }).click();
+  await expect(capture.getByRole('alert')).toContainText('Escribe la descripción del producto.');
+  await pending.getByLabel('Descripción').fill('Takis fuego 70g');
+  // Bought at $50 and sold with 20% profit: the system gives the $60 sale price.
+  await pending.getByLabel('Precio de compra').fill('50');
+  await pending.getByLabel('Ganancia %').fill('20');
+  await expect(pending.getByLabel('Precio de venta')).toHaveValue('60.00');
+  await capture.getByLabel('¿Cuántas piezas llegaron?').fill('12');
+  await pending.getByRole('button', { name: 'Guardar producto' }).click();
+  await expect(lines).toHaveCount(3);
+  await expect(lines.nth(2)).toContainText('Takis fuego 70g · nuevo');
+  await expect(lines.nth(2)).toContainText('12 piezas × $50.00 · venta $60.00 · ganancia 20%');
   await expect(foot).toContainText('Diferencia$0.00');
+  await expect(capture.locator('.capture-foot')).toContainText(
+    'Al guardar: 1 producto nuevo y 1 precio cambiado en el catálogo.',
+  );
   await capture.getByRole('button', { name: 'Guardar captura' }).click();
   const done = page.getByRole('dialog', { name: 'Ticket capturado' });
   await expect(done.getByRole('status')).toContainText('Capturado correctamente');
+  await expect(done.getByRole('status')).toContainText(
+    '1 producto nuevo dado de alta · 1 precio actualizado en el catálogo.',
+  );
   await done.getByRole('button', { name: 'Listo' }).click();
   await expect(saved.getByText('Capturado correctamente')).toBeVisible();
   await expect(saved.getByRole('button', { name: 'Capturar ticket' })).toHaveCount(0);
@@ -145,6 +189,7 @@ test('caja de proveedores: foto y captura del ticket producto por producto, que 
   await expect(view.locator('li')).toHaveText([
     /Papas sal 45g.*\$500\.00/,
     /Papas limón 45g.*\$500\.00/,
+    /Takis fuego 70g.*\$600\.00/,
   ]);
   await view.getByRole('button', { name: 'Cerrar' }).click();
 
@@ -153,4 +198,17 @@ test('caja de proveedores: foto y captura del ticket producto por producto, que 
   await page.getByLabel('O busca el producto por nombre o clave').fill('7502');
   await page.keyboard.press('Enter');
   await expect(page.locator('.inv-stock strong')).toHaveText('20 piezas');
+  await page.getByRole('button', { name: 'Buscar otro' }).click();
+  await page.getByLabel('O busca el producto por nombre o clave').fill('7509999');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.inv-stock strong')).toHaveText('12 piezas');
+
+  // The catalog keeps the new product and the new price.
+  const catalog = await (
+    await page.request.get(`${api}/api/v1/products?branch_id=${branch.id}`, { headers })
+  ).json();
+  const product = (clave: string) => catalog.products.find((p: any[]) => p[1] === clave);
+  expect(product('7509999').slice(3)).toEqual(['Takis fuego 70g', 6000, 0, 50000]);
+  expect(product('7502')[4]).toBe(3200);
+  expect(product('7501')[4]).toBe(6000);
 });

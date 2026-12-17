@@ -205,7 +205,55 @@ export function TicketExtras({
   );
 }
 
-type Line = { product: CatalogProduct; quantity: number };
+// A line of the capture. A product that is not in the catalog has no product yet: it is created
+// when the capture is saved. Prices are the ones the cashier confirmed, maybe edited.
+type Line = {
+  key: string;
+  product: CatalogProduct | null;
+  clave: string;
+  description: string;
+  bulk: boolean;
+  quantity: number;
+  cost: number;
+  price: number;
+};
+// What the product window holds while the cashier fills it in.
+type Draft = {
+  product: CatalogProduct | null;
+  clave: string;
+  description: string;
+  bulk: boolean;
+  cost: string;
+  price: string;
+  margin: string;
+  pieces: string;
+};
+// Purchase prices in thousandths of a peso, sale prices in cents.
+function parseAmount(text: string, decimals: number) {
+  const clean = text.trim().replace(/[$,\s]/g, '');
+  if (!new RegExp(`^\\d{1,7}(\\.\\d{0,${decimals}})?$`).test(clean)) return null;
+  const [whole, fraction = ''] = clean.split('.');
+  return Number(whole) * 10 ** decimals + Number(fraction.padEnd(decimals, '0') || 0);
+}
+const costText = (mills: number) => (mills ? String(mills / 1000) : '');
+const priceText = (cents: number) => (cents ? (cents / 100).toFixed(2) : '');
+// Profit over the purchase price: bought at $50 and sold at $60 is 20%.
+export function marginOf(costMills: number, priceCents: number) {
+  return costMills > 0 ? ((priceCents * 10 - costMills) / costMills) * 100 : null;
+}
+export function priceFromMargin(costMills: number, percent: number) {
+  return Math.round((costMills * (1 + percent / 100)) / 10);
+}
+const marginText = (costMills: number, priceCents: number) => {
+  const m = marginOf(costMills, priceCents);
+  return m === null || !priceCents ? '' : String(Math.round(m * 10) / 10);
+};
+const marginLabel = (costMills: number, priceCents: number) => {
+  const m = marginOf(costMills, priceCents);
+  return m === null || !priceCents
+    ? 'ganancia —'
+    : `ganancia ${m.toLocaleString('es-MX', { maximumFractionDigits: 1 })}%`;
+};
 
 export function TicketCaptureScreen({
   ticket,
@@ -222,84 +270,143 @@ export function TicketCaptureScreen({
 }) {
   const { products, index } = useCatalog(branchId, catalogVersion);
   const [query, setQuery] = useState(''),
-    [pending, setPending] = useState<CatalogProduct | null>(null),
-    [pieces, setPieces] = useState(''),
+    [draft, setDraft] = useState<Draft | null>(null),
     [lines, setLines] = useState<Line[]>([]),
     [message, setMessage] = useState(''),
     [scanning, setScanning] = useState(false),
     [confirming, setConfirming] = useState(false),
     [saving, setSaving] = useState(false),
-    [result, setResult] = useState<Capture | null>(null);
+    [result, setResult] = useState<(Capture & { created?: number; changed?: number }) | null>(null);
   const codeBox = useRef<HTMLInputElement>(null),
-    piecesBox = useRef<HTMLInputElement>(null);
-  const codeId = useId(),
-    piecesId = useId();
-  const found = useMemo(() => (pending ? [] : index.search(query, 30)), [index, query, pending]);
+    piecesBox = useRef<HTMLInputElement>(null),
+    nameBox = useRef<HTMLInputElement>(null);
+  const ids = {
+    code: useId(),
+    name: useId(),
+    cost: useId(),
+    price: useId(),
+    margin: useId(),
+    pieces: useId(),
+    bulk: useId(),
+  };
+  const found = useMemo(() => (draft ? [] : index.search(query, 30)), [index, query, draft]);
   useBackButton(true, () => {
     if (scanning) setScanning(false);
+    else if (draft) setDraft(null);
     else if (!saving) onClose();
   });
   useEffect(() => {
     codeBox.current?.focus();
   }, []);
+  // Known products go straight to the pieces, as with SICAR; new ones start with the description.
+  const draftKey = draft ? `${draft.product?.id ?? 'new'}:${draft.clave}` : '';
   useEffect(() => {
-    if (pending) piecesBox.current?.focus();
-  }, [pending]);
+    if (!draftKey) return;
+    (draftKey.startsWith('new:') ? nameBox : piecesBox).current?.focus();
+  }, [draftKey]);
 
   const paid = Number(ticket.amount_cents),
-    capturedMills = lines.reduce((sum, l) => sum + lineMills(l.quantity, l.product.cost), 0),
+    capturedMills = lines.reduce((sum, l) => sum + lineMills(l.quantity, l.cost), 0),
     captured = Math.floor((capturedMills + 5) / 10),
     difference = captured - paid,
     matched = Math.abs(difference) <= TOLERANCE_CENTS;
 
-  function choose(product: CatalogProduct) {
-    setPending(product);
-    setPieces('');
+  function open(product: CatalogProduct | null, code: string) {
+    // A product already in the capture keeps the prices typed for it.
+    const same = lines.find((l) =>
+      product ? l.product?.id === product.id : l.clave.toLowerCase() === code.toLowerCase(),
+    );
+    const cost = same?.cost ?? product?.cost ?? 0,
+      price = same?.price ?? product?.price ?? 0;
+    setDraft({
+      product: same?.product ?? product,
+      clave: same?.clave ?? product?.clave ?? code.trim(),
+      description: same?.description ?? product?.description ?? '',
+      bulk: same?.bulk ?? product?.bulk ?? false,
+      cost: costText(cost),
+      price: priceText(price),
+      margin: marginText(cost, price),
+      pieces: '',
+    });
     setQuery('');
     setMessage('');
     setConfirming(false);
   }
   function scan(code: string): ScanResult {
     const hit = index.find(code);
-    if (!hit) return { ok: false, text: `Producto no encontrado: ${code}` };
-    choose(hit);
+    open(hit ?? null, code);
     setScanning(false);
-    return { ok: true, text: hit.description };
+    return { ok: true, text: hit ? hit.description : `Producto nuevo: ${code}` };
   }
   function submitCode(event: FormEvent) {
     event.preventDefault();
-    const hit = index.find(query) ?? (found.length === 1 ? found[0] : undefined);
-    if (hit) choose(hit);
-    else if (query.trim())
+    const typed = query.trim();
+    if (!typed) return;
+    const hit = index.find(typed) ?? (found.length === 1 ? found[0] : undefined);
+    if (hit) open(hit, typed);
+    // A code that is not in the catalog opens the same window, empty, to register the product.
+    else if (/^[0-9A-Za-z-]{3,60}$/.test(typed) && /\d/.test(typed)) open(null, typed);
+    else
       setMessage(
         found.length
           ? 'Toca el producto en la lista.'
-          : `Producto no encontrado: ${query.trim()}. Solo se capturan productos del catálogo.`,
+          : 'No se encontró. Para dar de alta un producto nuevo, escanea o escribe su código de barras.',
       );
+  }
+  function change(field: 'cost' | 'price' | 'margin', text: string) {
+    if (!draft) return;
+    const next = { ...draft, [field]: text };
+    const cost = parseAmount(field === 'cost' ? text : draft.cost, 3) ?? 0;
+    if (field === 'margin') {
+      const percent = Number(text.replace(',', '.').replace('%', ''));
+      if (text.trim() && Number.isFinite(percent) && cost > 0)
+        next.price = priceText(priceFromMargin(cost, percent));
+    } else next.margin = marginText(cost, parseAmount(next.price, 2) ?? 0);
+    setDraft(next);
   }
   function accept(event: FormEvent) {
     event.preventDefault();
-    if (!pending) return;
-    const clean = pieces.trim().replace(',', '.'),
-      ok = pending.bulk ? /^\d{1,6}(\.\d{1,3})?$/.test(clean) : /^\d{1,6}$/.test(clean),
+    if (!draft) return;
+    const cost = parseAmount(draft.cost || '0', 3),
+      price = parseAmount(draft.price || '0', 2),
+      clean = draft.pieces.trim().replace(',', '.'),
+      ok = draft.bulk ? /^\d{1,6}(\.\d{1,3})?$/.test(clean) : /^\d{1,6}$/.test(clean),
       quantity = ok ? Math.round(Number(clean) * 1000) : 0;
-    if (!quantity) {
-      setMessage(
-        pending.bulk ? 'Escribe los kilos, por ejemplo 2.5.' : 'Escribe cuántas piezas llegaron.',
-      );
+    const problem = !draft.description.trim()
+      ? 'Escribe la descripción del producto.'
+      : cost === null
+        ? 'El precio de compra no es válido (hasta tres decimales).'
+        : price === null
+          ? 'El precio de venta no es válido.'
+          : !draft.product && !price
+            ? 'Escribe el precio de venta, o la ganancia que quieres sacarle.'
+            : !quantity
+              ? draft.bulk
+                ? 'Escribe los kilos, por ejemplo 2.5.'
+                : 'Escribe cuántas piezas llegaron.'
+              : '';
+    if (problem) {
+      setMessage(problem);
       return;
     }
-    const same = lines.find((l) => l.product.id === pending.id);
+    const key = draft.product?.id ?? `new:${draft.clave.toLowerCase()}`,
+      same = lines.find((l) => l.key === key);
     if (!same && lines.length >= 200) {
       setMessage('Un ticket admite hasta 200 productos distintos.');
       return;
     }
-    setLines(
-      same
-        ? lines.map((l) => (l === same ? { ...l, quantity: l.quantity + quantity } : l))
-        : [...lines, { product: pending, quantity }],
-    );
-    setPending(null);
+    const line: Line = {
+      key,
+      product: draft.product,
+      clave: draft.clave,
+      description: draft.description.trim(),
+      bulk: draft.bulk,
+      quantity: (same?.quantity ?? 0) + quantity,
+      cost: cost!,
+      price: price!,
+    };
+    setLines(same ? lines.map((l) => (l === same ? line : l)) : [...lines, line]);
+    setDraft(null);
     setMessage('');
     setConfirming(false);
     setTimeout(() => codeBox.current?.focus(), 0);
@@ -315,11 +422,20 @@ export function TicketCaptureScreen({
     try {
       const r = await request(`/supplier-tickets/${ticket.id}/capture`, {
         branch_id: branchId,
-        items: lines.map((l) => [l.product.id, l.quantity]),
+        items: lines.map((l) => ({
+          ...(l.product
+            ? { product_id: l.product.id }
+            : { clave: l.clave, description: l.description, bulk: l.bulk }),
+          quantity_milli: l.quantity,
+          cost_mills: l.cost,
+          price_cents: l.price,
+        })),
       });
       setResult(r);
       onSaved();
     } catch (e) {
+      // The device catalog was old: reload it so the product can be scanned again.
+      if (e instanceof ApiError && e.code === 'PRODUCT_EXISTS') onSaved();
       setMessage(
         e instanceof ApiError && e.code === 'NETWORK'
           ? 'No se pudo guardar: no hay conexión. Tu captura sigue aquí; intenta de nuevo.'
@@ -329,6 +445,10 @@ export function TicketCaptureScreen({
       setSaving(false);
     }
   }
+  const changedPrices = lines.filter(
+    (l) => l.product && (l.cost !== l.product.cost || l.price !== l.product.price),
+  ).length;
+  const newProducts = lines.filter((l) => !l.product).length;
 
   const body = result ? (
     <div className="m-screen" role="dialog" aria-modal="true" aria-label="Ticket capturado">
@@ -344,6 +464,19 @@ export function TicketCaptureScreen({
             ` · diferencia ${pesosOf(Math.abs(Number(result.captured_cents) - Number(result.ticket_cents)))}`}
         </p>
         <p>Las piezas ya se sumaron al inventario.</p>
+        {!!(result.created || result.changed) && (
+          <p>
+            {[
+              result.created &&
+                `${result.created} ${result.created === 1 ? 'producto nuevo dado de alta' : 'productos nuevos dados de alta'}`,
+              result.changed &&
+                `${result.changed} ${result.changed === 1 ? 'precio actualizado' : 'precios actualizados'}`,
+            ]
+              .filter(Boolean)
+              .join(' · ')}{' '}
+            en el catálogo.
+          </p>
+        )}
       </div>
       <div className="m-screen-foot">
         <button type="button" className="primary" onClick={onClose}>
@@ -371,50 +504,133 @@ export function TicketCaptureScreen({
         </div>
       </div>
       <div className="capture-body">
-        {pending ? (
-          <form className="capture-pending" onSubmit={accept}>
-            <h3>{pending.description}</h3>
+        {draft ? (
+          <form
+            className="capture-pending"
+            onSubmit={accept}
+            aria-label={draft.product ? draft.description : 'Producto nuevo'}
+          >
+            {draft.product ? (
+              <h3>{draft.product.description}</h3>
+            ) : (
+              <>
+                <h3>Producto nuevo</h3>
+                <p className="inv-hint">
+                  Este código no está en el catálogo. Escribe sus datos y quedará dado de alta al
+                  guardar la captura.
+                </p>
+              </>
+            )}
             <dl>
               <div>
-                <dt>Código</dt>
-                <dd>{pending.alt ? `${pending.clave} · ${pending.alt}` : pending.clave}</dd>
+                <dt>Código de barras</dt>
+                <dd>
+                  {draft.product?.alt ? `${draft.clave} · ${draft.product.alt}` : draft.clave}
+                </dd>
               </div>
-              <div>
-                <dt>Precio de compra</dt>
-                <dd>{pending.cost ? costLabel(pending.cost) : 'Sin precio de compra'}</dd>
-              </div>
-              <div>
-                <dt>Precio de venta</dt>
-                <dd>{pesosOf(pending.price)}</dd>
-              </div>
+              {draft.product && (
+                <div>
+                  <dt>Precio de venta actual</dt>
+                  <dd>{pesosOf(draft.product.price)}</dd>
+                </div>
+              )}
             </dl>
-            <label htmlFor={piecesId}>
-              {pending.bulk ? '¿Cuántos kilos llegaron?' : '¿Cuántas piezas llegaron?'}
+            {!draft.product && (
+              <>
+                <label htmlFor={ids.name}>Descripción</label>
+                <input
+                  id={ids.name}
+                  ref={nameBox}
+                  className="capture-name"
+                  autoComplete="off"
+                  maxLength={200}
+                  value={draft.description}
+                  onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+                />
+                <label className="capture-check" htmlFor={ids.bulk}>
+                  <input
+                    id={ids.bulk}
+                    type="checkbox"
+                    checked={draft.bulk}
+                    onChange={(e) => setDraft({ ...draft, bulk: e.target.checked })}
+                  />
+                  Se vende a granel (por kilo)
+                </label>
+              </>
+            )}
+            <div className="capture-prices">
+              <label htmlFor={ids.cost}>
+                Precio de compra
+                <input
+                  id={ids.cost}
+                  inputMode="decimal"
+                  autoComplete="off"
+                  placeholder="0.00"
+                  value={draft.cost}
+                  onChange={(e) => change('cost', e.target.value)}
+                />
+              </label>
+              <label htmlFor={ids.margin}>
+                Ganancia %
+                <input
+                  id={ids.margin}
+                  inputMode="decimal"
+                  autoComplete="off"
+                  placeholder="%"
+                  value={draft.margin}
+                  onChange={(e) => change('margin', e.target.value)}
+                />
+              </label>
+              <label htmlFor={ids.price}>
+                Precio de venta
+                <input
+                  id={ids.price}
+                  inputMode="decimal"
+                  autoComplete="off"
+                  placeholder="0.00"
+                  value={draft.price}
+                  onChange={(e) => change('price', e.target.value)}
+                />
+              </label>
+            </div>
+            <p className="inv-hint capture-margin" aria-live="polite">
+              {(() => {
+                const cost = parseAmount(draft.cost || '0', 3) ?? 0,
+                  price = parseAmount(draft.price || '0', 2) ?? 0,
+                  m = marginOf(cost, price);
+                return m === null || !price
+                  ? 'Escribe el precio de compra y el de venta, o la ganancia que quieres sacarle.'
+                  : `Ganancia de ${pesosOf(Math.round(price - cost / 10))} por ${draft.bulk ? 'kilo' : 'pieza'} (${m.toLocaleString('es-MX', { maximumFractionDigits: 1 })}% sobre el precio de compra).`;
+              })()}
+            </p>
+            <label htmlFor={ids.pieces}>
+              {draft.bulk ? '¿Cuántos kilos llegaron?' : '¿Cuántas piezas llegaron?'}
             </label>
             <input
-              id={piecesId}
+              id={ids.pieces}
               ref={piecesBox}
-              inputMode={pending.bulk ? 'decimal' : 'numeric'}
+              className="capture-pieces"
+              inputMode={draft.bulk ? 'decimal' : 'numeric'}
               autoComplete="off"
-              value={pieces}
-              onChange={(e) => setPieces(e.target.value)}
+              value={draft.pieces}
+              onChange={(e) => setDraft({ ...draft, pieces: e.target.value })}
             />
             <div className="capture-pending-actions">
-              <button type="button" className="secondary" onClick={() => setPending(null)}>
+              <button type="button" className="secondary" onClick={() => setDraft(null)}>
                 Cancelar
               </button>
               <button type="submit" className="primary">
-                Aceptar
+                {draft.product ? 'Aceptar' : 'Guardar producto'}
               </button>
             </div>
           </form>
         ) : (
           <>
             <form className="capture-code" onSubmit={submitCode}>
-              <label htmlFor={codeId}>Escanea o escribe el código, o busca por nombre</label>
+              <label htmlFor={ids.code}>Escanea o escribe el código, o busca por nombre</label>
               <div>
                 <input
-                  id={codeId}
+                  id={ids.code}
                   ref={codeBox}
                   type="search"
                   enterKeyHint="search"
@@ -437,18 +653,19 @@ export function TicketCaptureScreen({
             </form>
             {products && !products.length && (
               <p className="inv-hint">
-                Esta sucursal todavía no tiene catálogo. Un administrador debe importarlo en
-                Productos.
+                Esta sucursal todavía no tiene catálogo. Puedes dar de alta cada producto escaneando
+                su código.
               </p>
             )}
             {query.trim() && found.length > 0 && (
               <ul className="inv-results" aria-label="Productos encontrados">
                 {found.map((p) => (
                   <li key={p.id}>
-                    <button type="button" onClick={() => choose(p)}>
+                    <button type="button" onClick={() => open(p, p.clave)}>
                       <strong>{p.description}</strong>
                       <small>
-                        {p.clave} · compra {p.cost ? costLabel(p.cost) : '—'}
+                        {p.clave} · compra {p.cost ? costLabel(p.cost) : '—'} · venta{' '}
+                        {pesosOf(p.price)}
                       </small>
                     </button>
                   </li>
@@ -465,19 +682,27 @@ export function TicketCaptureScreen({
         {lines.length > 0 && (
           <ul className="capture-lines" aria-label="Productos del ticket">
             {lines.map((l) => (
-              <li key={l.product.id}>
-                <div>
-                  <strong>{l.product.description}</strong>
+              <li key={l.key}>
+                <button
+                  type="button"
+                  className="capture-line-open"
+                  aria-label={`Cambiar ${l.description}`}
+                  onClick={() => open(l.product, l.clave)}
+                >
+                  <strong>
+                    {l.description}
+                    {!l.product && <em> · nuevo</em>}
+                  </strong>
                   <small>
-                    {quantityText(l.quantity, l.product.bulk)} ×{' '}
-                    {l.product.cost ? costLabel(l.product.cost) : 'sin precio de compra'}
+                    {quantityText(l.quantity, l.bulk)} × {costLabel(l.cost)} · venta{' '}
+                    {pesosOf(l.price)} · {marginLabel(l.cost, l.price)}
                   </small>
-                </div>
-                <span>{pesosOf(Math.floor((lineMills(l.quantity, l.product.cost) + 5) / 10))}</span>
+                </button>
+                <span>{pesosOf(Math.floor((lineMills(l.quantity, l.cost) + 5) / 10))}</span>
                 <button
                   type="button"
                   className="m-round"
-                  aria-label={`Quitar ${l.product.description}`}
+                  aria-label={`Quitar ${l.description}`}
                   onClick={() => {
                     setLines(lines.filter((x) => x !== l));
                     setConfirming(false);
@@ -508,13 +733,32 @@ export function TicketCaptureScreen({
             </dd>
           </div>
         </dl>
+        {(newProducts > 0 || changedPrices > 0) && (
+          <p className="inv-hint">
+            Al guardar:{' '}
+            {[
+              newProducts &&
+                `${newProducts} ${newProducts === 1 ? 'producto nuevo' : 'productos nuevos'}`,
+              changedPrices &&
+                `${changedPrices} ${changedPrices === 1 ? 'precio cambiado' : 'precios cambiados'}`,
+            ]
+              .filter(Boolean)
+              .join(' y ')}{' '}
+            en el catálogo.
+          </p>
+        )}
         {confirming && (
           <p className="m-toast error" role="alert">
             No cuadra por {pesosOf(Math.abs(difference))}: faltan piezas o cambió un precio. Revisa
             la captura o guárdala así; quedará marcada como «no cuadra».
           </p>
         )}
-        <button type="button" className="primary" disabled={!lines.length || saving} onClick={save}>
+        <button
+          type="button"
+          className="primary"
+          disabled={!lines.length || saving || !!draft}
+          onClick={save}
+        >
           {saving ? 'Guardando…' : confirming ? 'Guardar aunque no cuadre' : 'Guardar captura'}
         </button>
       </div>

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { assert } from '../../../packages/domain/index.js';
 import { identity } from './security.js';
 import { context, transaction } from './db.js';
+import { writeAudit } from './audit-detail.js';
 import { mediaDir as localDir } from './storage.js';
 
 // Optional extras of a supplier ticket at the supplier register: a photo of the paper ticket and
@@ -95,20 +96,41 @@ ticketCapture.get('/supplier-tickets/:id/capture', async (req, res) => {
   );
 });
 
+// A line of the capture: a product of the catalog, or one that is not there yet and is created
+// with this capture (its barcode, description and whether it is sold by weight). The cashier may
+// change the purchase and sale prices; the catalog keeps the new ones.
+const itemSchema = z
+  .object({
+    product_id: z.uuid().optional(),
+    clave: z.string().trim().min(1).max(60).optional(),
+    description: z.string().trim().min(1).max(200).optional(),
+    bulk: z.boolean().optional(),
+    quantity_milli: z.number().int().positive().max(9_999_999_000),
+    cost_mills: z.number().int().min(0).max(1_000_000_000),
+    price_cents: z.number().int().min(0).max(100_000_000),
+  })
+  .strict()
+  .refine((i) => (i.product_id ? !i.clave && !i.description : !!i.clave && !!i.description), {
+    message: 'Cada producto lleva su identificador, o código y descripción si es nuevo.',
+  });
 ticketCapture.post('/supplier-tickets/:id/capture', async (req, res) => {
   const user = await identity(req.headers.authorization);
   const input = z
     .object({
       branch_id: z.string().optional(),
-      items: z
-        .array(z.tuple([z.uuid(), z.number().int().positive().max(9_999_999_000)]))
-        .min(1)
-        .max(MAX_CAPTURE_LINES),
+      items: z.array(itemSchema).min(1).max(MAX_CAPTURE_LINES),
     })
     .strict()
     .parse(req.body);
   const branch = await context(user, input.branch_id),
     id = ticketId(req.params.id);
+  const keyOf = (i: z.infer<typeof itemSchema>) => i.product_id ?? `new:${i.clave!.toLowerCase()}`;
+  assert(
+    new Set(input.items.map(keyOf)).size === input.items.length,
+    'INVALID_CAPTURE',
+    'Un producto aparece dos veces en la captura.',
+    400,
+  );
   res.json(
     await transaction(branch.id, async (db) => {
       const ticket = await ticketOf(db, id);
@@ -117,18 +139,37 @@ ticketCapture.post('/supplier-tickets/:id/capture', async (req, res) => {
       await db.query('SELECT id FROM tickets WHERE id=$1 FOR UPDATE', [id]);
       const existing = (
         await db.query(
-          `SELECT c.user_id,array_agg(i.product_id::text||':'||i.quantity_milli ORDER BY i.line) AS lines,
+          `SELECT c.user_id,array_agg(lower(i.clave)||':'||i.quantity_milli||':'||i.cost_mills||':'||i.price_cents ORDER BY i.line) AS lines,
                   c.matched,c.ticket_cents::text,c.captured_cents::text
            FROM ticket_captures c JOIN ticket_capture_items i ON i.branch_id=c.branch_id AND i.ticket_id=c.ticket_id
            WHERE c.ticket_id=$1 GROUP BY c.ticket_id,c.user_id,c.matched,c.ticket_cents,c.captured_cents`,
           [id],
         )
       ).rows[0];
+      // Products are locked so a price is not changed twice at once. A new code may already be the
+      // alternate code of a product, which is found by either.
+      const found = (
+        await db.query(
+          `SELECT id,clave,clave_alterna,description,bulk,active,price_cents::text,cost_mills::text FROM products
+           WHERE id=ANY($1::uuid[]) OR lower(clave)=ANY($2::text[]) OR lower(clave_alterna)=ANY($2::text[])
+           ORDER BY active FOR UPDATE`,
+          [
+            input.items.map((i) => i.product_id).filter(Boolean),
+            input.items.filter((i) => i.clave).map((i) => i.clave!.toLowerCase()),
+          ],
+        )
+      ).rows;
+      const byId = new Map<string, any>(found.map((r) => [r.id, r]));
+      const sameCode = (r: any, code: string) =>
+        r.clave.toLowerCase() === code || r.clave_alterna.toLowerCase() === code;
       if (existing) {
         // A retry of the same capture gets its result; anything else is a second capture.
+        const sent = input.items.map((i) => {
+          const clave = i.clave ?? byId.get(i.product_id!)?.clave ?? '';
+          return `${clave.toLowerCase()}:${i.quantity_milli}:${i.cost_mills}:${i.price_cents}`;
+        });
         assert(
-          existing.user_id === user.id &&
-            existing.lines.join(',') === input.items.map(([p, q]) => `${p}:${q}`).join(','),
+          existing.user_id === user.id && existing.lines.join(',') === sent.join(','),
           'ALREADY_CAPTURED',
           'Este ticket ya fue capturado.',
           409,
@@ -138,29 +179,100 @@ ticketCapture.post('/supplier-tickets/:id/capture', async (req, res) => {
           matched: existing.matched,
           ticket_cents: existing.ticket_cents,
           captured_cents: existing.captured_cents,
+          created: 0,
+          changed: 0,
         };
       }
-      const known = new Map<string, any>(
-        (
-          await db.query(
-            'SELECT id,clave,description,bulk,active,price_cents,cost_mills FROM products WHERE id=ANY($1::uuid[])',
-            [input.items.map((i) => i[0])],
-          )
-        ).rows.map((r) => [r.id, r]),
-      );
+      const created: Record<string, unknown>[] = [],
+        changed: Record<string, unknown>[] = [];
       let total = 0n;
-      const lines = input.items.map(([productId, quantity], index) => {
-        const product = known.get(productId);
-        assert(product?.active, 'NOT_FOUND', 'Un producto del ticket no está en el catálogo.', 404);
+      const lines = [];
+      for (const [index, item] of input.items.entries()) {
+        let product = item.product_id ? byId.get(item.product_id) : undefined;
+        if (item.product_id)
+          assert(
+            product?.active,
+            'NOT_FOUND',
+            'Un producto del ticket no está en el catálogo.',
+            404,
+          );
+        else {
+          // The catalog on the device may be old: a code that is already sold must be scanned again.
+          const code = item.clave!.toLowerCase();
+          product = found.find((r) => r.active && sameCode(r, code));
+          assert(
+            !product,
+            'PRODUCT_EXISTS',
+            `El código ${item.clave} ya está en el catálogo como «${product?.description}». Escanéalo de nuevo.`,
+            409,
+          );
+          assert(
+            item.price_cents > 0,
+            'INVALID_PRICE',
+            `Escribe el precio de venta de «${item.description}».`,
+            400,
+          );
+          // A product withdrawn from the catalog by an import comes back with the new data.
+          product = (
+            await db.query(
+              `INSERT INTO products(branch_id,id,clave,clave_alterna,description,price_cents,cost_mills,bulk)
+               VALUES($1,gen_random_uuid(),$2,'',$3,$4,$5,$6)
+               ON CONFLICT (branch_id,lower(clave)) DO UPDATE SET clave=EXCLUDED.clave,clave_alterna='',
+                 description=EXCLUDED.description,price_cents=EXCLUDED.price_cents,
+                 cost_mills=EXCLUDED.cost_mills,bulk=EXCLUDED.bulk,active=true,updated_at=now()
+               RETURNING id,clave,description,bulk,active,price_cents::text,cost_mills::text`,
+              [
+                branch.id,
+                item.clave,
+                item.description,
+                item.price_cents,
+                item.cost_mills,
+                !!item.bulk,
+              ],
+            )
+          ).rows[0];
+          created.push({
+            clave: product.clave,
+            description: product.description,
+            cost_mills: product.cost_mills,
+            price_cents: product.price_cents,
+          });
+        }
         assert(
-          product.bulk || quantity % 1000 === 0,
+          product.bulk || item.quantity_milli % 1000 === 0,
           'INVALID_QUANTITY',
           `«${product.description}» se captura en piezas enteras.`,
           400,
         );
-        total += lineMills(BigInt(quantity), BigInt(product.cost_mills));
-        return { line: index + 1, quantity, ...product };
-      });
+        if (
+          item.product_id &&
+          (String(item.cost_mills) !== product.cost_mills ||
+            String(item.price_cents) !== product.price_cents)
+        ) {
+          await db.query(
+            'UPDATE products SET cost_mills=$2,price_cents=$3,updated_at=now() WHERE id=$1',
+            [product.id, item.cost_mills, item.price_cents],
+          );
+          changed.push({
+            clave: product.clave,
+            description: product.description,
+            cost_before: product.cost_mills,
+            cost_after: String(item.cost_mills),
+            price_before: product.price_cents,
+            price_after: String(item.price_cents),
+          });
+        }
+        total += lineMills(BigInt(item.quantity_milli), BigInt(item.cost_mills));
+        lines.push({
+          line: index + 1,
+          id: product.id,
+          clave: product.clave,
+          description: product.description,
+          quantity: item.quantity_milli,
+          cost_mills: item.cost_mills,
+          price_cents: item.price_cents,
+        });
+      }
       const captured = centsOfMills(total),
         paid = BigInt(ticket.amount_cents),
         difference = captured - paid,
@@ -184,11 +296,29 @@ ticketCapture.post('/supplier-tickets/:id/capture', async (req, res) => {
           lines.map((l) => l.price_cents),
         ],
       );
+      if (created.length || changed.length) {
+        // The devices download the catalog again, so sales use the new products and prices.
+        await db.query(
+          `INSERT INTO product_catalogs(branch_id,version,product_count,imported_at,imported_by)
+           VALUES($1,1,(SELECT count(*) FROM products WHERE active),now(),NULL)
+           ON CONFLICT(branch_id) DO UPDATE SET version=product_catalogs.version+1,
+             product_count=EXCLUDED.product_count`,
+          [branch.id],
+        );
+        await writeAudit(db, branch.id, user.id, 'ticket.capture.products', {
+          ticket_id: id,
+          supplier: ticket.company,
+          created,
+          changed,
+        });
+      }
       return {
         ticket_id: id,
         matched,
         ticket_cents: paid.toString(),
         captured_cents: captured.toString(),
+        created: created.length,
+        changed: changed.length,
       };
     }),
   );

@@ -199,6 +199,22 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
       add('Dados de baja', p.removed);
       add('Filas omitidas por error', p.invalid);
       break;
+    case 'ticket.capture.products': {
+      const pesos = (c: unknown) => `$${(Number(c) / 100).toFixed(2)}`,
+        buy = (m: unknown) => `$${(Number(m) / 1000).toFixed(3).replace(/0$/, '')}`;
+      add('Proveedor', p.supplier);
+      for (const n of (p.created as any[]) || [])
+        add(
+          'Producto dado de alta',
+          `${n.clave} · ${n.description} · compra ${buy(n.cost_mills)} · venta ${pesos(n.price_cents)}`,
+        );
+      for (const c of (p.changed as any[]) || [])
+        add(
+          'Precio cambiado',
+          `${c.clave} · ${c.description} · compra ${buy(c.cost_before)} → ${buy(c.cost_after)} · venta ${pesos(c.price_before)} → ${pesos(c.price_after)}`,
+        );
+      break;
+    }
     case 'supplier.ticket.create':
       add('Proveedor', supplier(p.supplier_id));
       money_('Importe', p.amount_cents);

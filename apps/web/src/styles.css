@@ -4819,6 +4819,44 @@ html.m-pos-page body {
   font-weight: 700;
   font-size: 24px;
 }
+.capture-prices {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.capture-prices label {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.capture-prices input {
+  width: 100%;
+  min-width: 0;
+  font-size: 18px;
+}
+.capture-pending .capture-check {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  margin: 0;
+}
+.capture-pending .capture-name {
+  text-align: left;
+  font-size: 18px;
+  font-weight: 600;
+}
+.capture-pending .capture-check input {
+  width: 22px;
+  height: 22px;
+}
+.capture-margin {
+  margin: 0;
+}
 .capture-pending-actions {
   display: grid;
   grid-template-columns: 1fr 2fr;
@@ -4846,11 +4884,27 @@ html.m-pos-page body {
 .capture-lines li:first-child {
   border-top: 0;
 }
-.capture-lines li > div {
+.capture-lines li > div,
+.capture-line-open {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
+}
+.capture-line-open {
+  align-items: flex-start;
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.capture-line-open em {
+  color: var(--accent-deep);
+  font-style: normal;
+  font-weight: 600;
 }
 .capture-lines small {
   color: var(--muted);

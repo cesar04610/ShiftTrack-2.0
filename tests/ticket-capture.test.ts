@@ -28,6 +28,7 @@ let server: ReturnType<typeof app.listen>,
   otherToken: string,
   employee: any;
 const products: Record<string, string> = {};
+const prices: Record<string, { cost_mills: number; price_cents: number }> = {};
 
 async function call(path: string, token: string, body?: unknown) {
   const response = await fetch(`${base}/api/v1${path}`, {
@@ -45,8 +46,21 @@ async function ticket(amount: number) {
   );
   return id;
 }
-const capture = (id: string, items: [string, number][], token = employeeToken) =>
-  call(`/supplier-tickets/${id}/capture`, token, { branch_id: branch, items });
+// A pair is a catalog product with its current prices; an object is sent as it is.
+type Item = [string, number] | Record<string, unknown>;
+const capture = (id: string, items: Item[], token = employeeToken) =>
+  call(`/supplier-tickets/${id}/capture`, token, {
+    branch_id: branch,
+    items: items.map((i) =>
+      Array.isArray(i)
+        ? {
+            product_id: i[0],
+            quantity_milli: i[1],
+            ...(prices[i[0]] ?? { cost_mills: 0, price_cents: 100 }),
+          }
+        : i,
+    ),
+  });
 const stock = async (clave: string) =>
   (await call(`/inventory/stock?branch_id=${branch}&ids=${products[clave]}`, employeeToken)).body
     .stock[0].stock_milli;
@@ -124,9 +138,15 @@ before(async () => {
   };
   const preview = await upload('preview');
   await upload('confirm', { operation_id: randomUUID(), preview_hash: preview.preview_hash });
-  for (const r of (await db.query('SELECT id,clave FROM products WHERE branch_id=$1', [branch]))
-    .rows)
+  for (const r of (
+    await db.query(
+      'SELECT id,clave,cost_mills::int,price_cents::int FROM products WHERE branch_id=$1',
+      [branch],
+    )
+  ).rows) {
     products[r.clave] = r.id;
+    prices[r.id] = { cost_mills: r.cost_mills, price_cents: r.price_cents };
+  }
 });
 after(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -167,6 +187,8 @@ test('captura: cuadra con el ticket, suma al inventario y no se captura dos vece
     matched: true,
     ticket_cents: '100000',
     captured_cents: '100000',
+    created: 0,
+    changed: 0,
   });
   a.equal(await stock('7501'), '10000');
   a.equal(await stock('7502'), '20000');
@@ -292,4 +314,156 @@ test('foto del ticket: se guarda, se reemplaza y la ve la sucursal', async () =>
   });
   a.equal(bad.status, 400);
   a.equal((await photo(id, otherToken)).status, 403);
+});
+
+test('captura: producto nuevo y precios cambiados quedan en el catálogo con su bitácora', async () => {
+  const version = async () =>
+    Number(
+      (await db.query('SELECT version FROM product_catalogs WHERE branch_id=$1', [branch])).rows[0]
+        .version,
+    );
+  const before = await version();
+  const id = await ticket(119_000);
+  const items = [
+    // Bought at $50 with 20% profit: $60.
+    {
+      clave: '7509999',
+      description: 'Takis fuego 70g',
+      quantity_milli: 12_000,
+      cost_mills: 50_000,
+      price_cents: 6_000,
+    },
+    // The supplier raised the price of the plain chips to $50 → $50 stays, sale goes to $20.
+    {
+      product_id: products['7501'],
+      quantity_milli: 10_000,
+      cost_mills: 50_000,
+      price_cents: 2_000,
+    },
+    // The chewing gum was bought cheaper.
+    { product_id: products['7503'], quantity_milli: 30_000, cost_mills: 3_000, price_cents: 200 },
+  ];
+  const saved = await capture(id, items);
+  a.equal(saved.status, 200);
+  a.deepEqual(
+    [saved.body.matched, saved.body.captured_cents, saved.body.created, saved.body.changed],
+    [true, '119000', 1, 2],
+  );
+  a.equal(await version(), before + 1);
+  const rows = (
+    await db.query(
+      'SELECT clave,description,cost_mills::int,price_cents::int,bulk,active FROM products WHERE branch_id=$1 AND clave = ANY($2) ORDER BY clave',
+      [branch, ['7501', '7503', '7509999']],
+    )
+  ).rows;
+  a.deepEqual(rows, [
+    {
+      clave: '7501',
+      description: 'Papas sal 45g',
+      cost_mills: 50000,
+      price_cents: 2000,
+      bulk: false,
+      active: true,
+    },
+    {
+      clave: '7503',
+      description: 'Chicle',
+      cost_mills: 3000,
+      price_cents: 200,
+      bulk: false,
+      active: true,
+    },
+    {
+      clave: '7509999',
+      description: 'Takis fuego 70g',
+      cost_mills: 50000,
+      price_cents: 6000,
+      bulk: false,
+      active: true,
+    },
+  ]);
+  const created = (
+    await db.query('SELECT id FROM products WHERE branch_id=$1 AND clave=$2', [branch, '7509999'])
+  ).rows[0].id;
+  products['7509999'] = created;
+  a.equal(await stock('7509999'), '12000');
+  // The devices see the new product in the catalog they download.
+  const catalog = await call(`/products?branch_id=${branch}`, employeeToken);
+  a.deepEqual(catalog.body.products.find((p: any[]) => p[1] === '7509999').slice(3), [
+    'Takis fuego 70g',
+    6000,
+    0,
+    50000,
+  ]);
+  const audit = (
+    await db.query(
+      "SELECT payload FROM audit_events WHERE branch_id=$1 AND action='ticket.capture.products'",
+      [branch],
+    )
+  ).rows;
+  a.equal(audit.length, 1);
+  a.deepEqual(
+    audit[0].payload.created.map((c: any) => c.clave),
+    ['7509999'],
+  );
+  a.deepEqual(
+    audit[0].payload.changed.map((c: any) => [c.clave, c.price_before, c.price_after]),
+    [
+      ['7501', '1800', '2000'],
+      ['7503', '200', '200'],
+    ],
+  );
+  a.ok(audit[0].payload.detail?.length, 'la bitácora lleva el detalle legible');
+  // A retry gets the same result, now that the product exists, and changes nothing more.
+  const retry = await capture(id, items);
+  a.deepEqual([retry.status, retry.body.matched, retry.body.captured_cents], [200, true, '119000']);
+  a.equal(await stock('7509999'), '12000');
+  a.equal(await version(), before + 1);
+  prices[products['7501']] = { cost_mills: 50_000, price_cents: 2_000 };
+  prices[products['7503']] = { cost_mills: 3_000, price_cents: 200 };
+});
+
+test('captura: un código que ya existe, sin precio, repetido o retirado del catálogo', async () => {
+  const id = await ticket(5_000);
+  const item = (clave: string, extra: Record<string, unknown> = {}) => ({
+    clave,
+    description: 'Algo',
+    quantity_milli: 1_000,
+    cost_mills: 50_000,
+    price_cents: 6_000,
+    ...extra,
+  });
+  const exists = await capture(id, [item('7502')]);
+  a.deepEqual([exists.status, exists.body.code], [409, 'PRODUCT_EXISTS']);
+  a.equal((await capture(id, [item('NUEVO-1', { price_cents: 0 })])).body.code, 'INVALID_PRICE');
+  a.equal((await capture(id, [item('NUEVO-1'), item('nuevo-1')])).body.code, 'INVALID_CAPTURE');
+  a.equal(
+    (
+      await capture(id, [
+        [products['7502'], 1000],
+        [products['7502'], 2000],
+      ])
+    ).body.code,
+    'INVALID_CAPTURE',
+  );
+  // Neither an identifier with a description nor a new product without one.
+  a.equal((await capture(id, [{ ...item('X1'), product_id: products['7502'] }])).status, 400);
+  a.equal((await capture(id, [{ ...item('X1'), description: undefined }])).status, 400);
+  // The alternate code of a product counts as already registered.
+  await db.query("UPDATE products SET clave_alterna='ALT-7504' WHERE id=$1", [products['7504']]);
+  a.equal((await capture(id, [item('alt-7504')])).body.code, 'PRODUCT_EXISTS');
+  // A product an import withdrew comes back with the data of the capture.
+  await db.query('UPDATE products SET active=false WHERE id=$1', [products['7504']]);
+  const back = await capture(id, [item('7504', { description: 'Regresa', bulk: false })]);
+  a.deepEqual([back.status, back.body.matched, back.body.created], [200, true, 1]);
+  a.deepEqual(
+    (
+      await db.query(
+        'SELECT id,description,active,price_cents::int FROM products WHERE clave=$1 AND branch_id=$2',
+        ['7504', branch],
+      )
+    ).rows,
+    [{ id: products['7504'], description: 'Regresa', active: true, price_cents: 6000 }],
+  );
+  a.equal(await stock('7504'), '3000');
 });
