@@ -83,9 +83,19 @@ test('Mostrador: administrador organiza turnos y trabaja en caja; súper adminis
   );
   await expect(page.getByLabel('Empleado', { exact: true }).first()).toContainText(owner.user.name);
   const monday = board.locator(`.board-slot[data-date="${day(0)}"][data-shift="morning"]`);
-  await board
-    .getByRole('button', { name: `Seleccionar a ${employeeName}`, exact: true })
-    .dragTo(monday);
+  const person = board.getByRole('button', { name: `Seleccionar a ${employeeName}`, exact: true });
+  // The page's cards slide in when it opens (rise-in). A drag started while they still move
+  // misses the chip and never begins, which made this test fail now and then.
+  await expect(person).toBeEnabled();
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getTiming().iterations !== Infinity)
+        .map((a) => a.finished),
+    ),
+  );
+  await person.dragTo(monday);
   const chip = monday.getByRole('button', {
     name: `Editar turno de ${employeeName} lunes Mañana`,
     exact: true,
