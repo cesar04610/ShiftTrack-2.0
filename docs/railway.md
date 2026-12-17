@@ -75,29 +75,32 @@ La API de Railway rechazó `volumeInstanceBackupScheduleUpdate` con «Not Author
 
 ## Migraciones
 
-| Migración | Cambio                                                                                                                         |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| 001       | Tablas base y aislamiento por sucursal (RLS).                                                                                  |
-| 002       | Tareas recurrentes, fotografías, correcciones de proveedores y categorías de gasto; `alerts` y `alert_settings` (hoy sin uso). |
-| 003       | Representante, teléfono y tipo de producto del proveedor; horario vinculado al corte.                                          |
-| 004       | `notification_outbox` (sin uso desde que se retiró el correo).                                                                 |
-| 005       | Sesiones propias (`auth_sessions`).                                                                                            |
-| 006       | Sucursales activas, cantidad de cajas y reservas online (`register_leases`).                                                   |
-| 007       | Sesiones, concesiones y reservas sin vencimiento obligatorio; un corte por registro de entrada.                                |
-| 008       | Empleados por sucursal: `users.deleted_at` y nombre único por sucursal.                                                        |
-| 009       | Orden de las fichas en la pizarra (`schedules.position`).                                                                      |
-| 010       | Permiso para quitar horarios.                                                                                                  |
-| 011       | Nota del corte y vencimiento de fotografías a los 30 días.                                                                     |
-| 012       | Comentario descriptivo de `schedules`, sin cambios de datos.                                                                   |
-| 013       | Las sesiones abiertas antes de esa versión vencen a las 9 horas.                                                               |
-| 014       | Bitácora de alertas (`alert_log`).                                                                                             |
-| 015       | Zona `America/Chihuahua` (UTC-6) para las sucursales que tenían `America/Mazatlan`.                                            |
-| 016       | Tareas por día, caja y turno (`task_setup_items`), origen de cada tarea y permiso para quitar tareas pendientes.               |
-| 017       | Borra `alerts`, `alert_settings` y `notification_outbox` solo si están vacías; con datos, las conserva.                        |
-| 018       | Ventas de respaldo: catálogo de productos (`products`, `product_catalogs`) y ventas (`sales`, `sale_items`).                   |
-| 019       | Notificaciones leídas (`alert_log.read_at`); los avisos existentes se conservan y quedan sin leer.                             |
-| 020       | Conexiones de IA por MCP con OAuth (`oauth_clients`, `oauth_requests`, `oauth_grants`, `oauth_codes`, `oauth_tokens`).         |
-| 021       | La conexión de IA del dueño puede cubrir todas las sucursales (`oauth_grants.branch_id` admite vacío).                         |
+| Migración | Cambio                                                                                                                                                       |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 001       | Tablas base y aislamiento por sucursal (RLS).                                                                                                                |
+| 002       | Tareas recurrentes, fotografías, correcciones de proveedores y categorías de gasto; `alerts` y `alert_settings` (hoy sin uso).                               |
+| 003       | Representante, teléfono y tipo de producto del proveedor; horario vinculado al corte.                                                                        |
+| 004       | `notification_outbox` (sin uso desde que se retiró el correo).                                                                                               |
+| 005       | Sesiones propias (`auth_sessions`).                                                                                                                          |
+| 006       | Sucursales activas, cantidad de cajas y reservas online (`register_leases`).                                                                                 |
+| 007       | Sesiones, concesiones y reservas sin vencimiento obligatorio; un corte por registro de entrada.                                                              |
+| 008       | Empleados por sucursal: `users.deleted_at` y nombre único por sucursal.                                                                                      |
+| 009       | Orden de las fichas en la pizarra (`schedules.position`).                                                                                                    |
+| 010       | Permiso para quitar horarios.                                                                                                                                |
+| 011       | Nota del corte y vencimiento de fotografías a los 30 días.                                                                                                   |
+| 012       | Comentario descriptivo de `schedules`, sin cambios de datos.                                                                                                 |
+| 013       | Las sesiones abiertas antes de esa versión vencen a las 9 horas.                                                                                             |
+| 014       | Bitácora de alertas (`alert_log`).                                                                                                                           |
+| 015       | Zona `America/Chihuahua` (UTC-6) para las sucursales que tenían `America/Mazatlan`.                                                                          |
+| 016       | Tareas por día, caja y turno (`task_setup_items`), origen de cada tarea y permiso para quitar tareas pendientes.                                             |
+| 017       | Borra `alerts`, `alert_settings` y `notification_outbox` solo si están vacías; con datos, las conserva.                                                      |
+| 018       | Ventas de respaldo: catálogo de productos (`products`, `product_catalogs`) y ventas (`sales`, `sale_items`).                                                 |
+| 019       | Notificaciones leídas (`alert_log.read_at`); los avisos existentes se conservan y quedan sin leer.                                                           |
+| 020       | Conexiones de IA por MCP con OAuth (`oauth_clients`, `oauth_requests`, `oauth_grants`, `oauth_codes`, `oauth_tokens`).                                       |
+| 021       | La conexión de IA del dueño puede cubrir todas las sucursales (`oauth_grants.branch_id` admite vacío).                                                       |
+| 023       | Inventario: conteos por producto (`inventory_counts`), solo inserción.                                                                                       |
+| 024       | Precio de compra del catálogo (`products.cost_mills`), captura de tickets (`ticket_captures`, `ticket_capture_items`) y fotos de tickets en `media_objects`. |
+| 025       | IVA/IEPS y caja de proveedor en productos; casillas de impuestos del ticket y forma de captura de cada renglón.                                              |
 
 **Permisos de tablas nuevas:** `provision.js` aplica `infra/runtime-role.sql` después de migrar, pero el pre-deploy automático (`migrate.js`) no lo hace. Una migración que cree tablas debe otorgar sus permisos a `shifttrack_app` con el bloque condicional de las migraciones 006, 010 y 014 (`IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='shifttrack_app')`). La 016 otorga además `DELETE` sobre `tasks`. Si la tabla necesita `DELETE`, agrégala también a `infra/runtime-role.sql` y a la lista local de `scripts/migrate.ts`.
 
