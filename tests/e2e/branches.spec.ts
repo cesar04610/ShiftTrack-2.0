@@ -68,8 +68,10 @@ test('configurar tres cajas, impedir ocupación duplicada y eliminar con contras
   const otherPage = await other.newPage();
   await otherPage.goto('/');
   await signIn(otherPage, second);
-  await selectBox(otherPage, 2);
-  await expect(otherPage.getByRole('alert')).toContainText('ya está ocupada');
+  // The register someone else holds is not offered.
+  await expect(
+    otherPage.getByLabel('Selecciona tu caja', { exact: true }).locator('option'),
+  ).toHaveText(['Seleccionar…', 'Caja 1', 'Caja 3 · Proveedores']);
   await selectBox(otherPage, 1);
   await expect(
     otherPage.getByRole('heading', { name: 'Horario', exact: true, level: 1 }),

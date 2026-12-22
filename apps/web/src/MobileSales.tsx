@@ -6,7 +6,9 @@ import type { CatalogProduct } from './offline';
 import {
   addLine,
   carts,
+  kilosWarning,
   lineTotal,
+  parseKilos,
   pesos,
   quantityLabel,
   TurnSales,
@@ -150,11 +152,16 @@ export default function MobileSales({
     setLines(lines.filter((l) => l !== line));
   }
   function openQuantity(line: Line) {
-    setAmount(String(line.product.bulk ? line.quantity : line.quantity / 1000));
+    setAmount(String(line.quantity / 1000));
     setLayer({ type: 'quantity', key: line.key });
   }
-  const amountValue = /^\d{1,6}$/.test(amount.trim()) ? Number(amount.trim()) : 0,
-    newQuantity = editing ? (editing.product.bulk ? amountValue : amountValue * 1000) : 0;
+  const newQuantity = !editing
+    ? 0
+    : editing.product.bulk
+      ? parseKilos(amount)
+      : /^\d{1,4}$/.test(amount.trim())
+        ? Number(amount.trim()) * 1000
+        : 0;
   function saveQuantity(event?: FormEvent) {
     event?.preventDefault();
     if (!editing || newQuantity <= 0 || newQuantity > 9_999_000) return;
@@ -425,17 +432,19 @@ export default function MobileSales({
               >
                 <h2 id={`${id}-qty`}>{editing.product.description}</h2>
                 <label htmlFor={`${id}-amount`}>
-                  {editing.product.bulk ? 'Cantidad en gramos' : 'Cantidad de piezas'}
+                  {editing.product.bulk ? 'Cantidad en kilos' : 'Cantidad de piezas'}
                 </label>
                 <input
                   id={`${id}-amount`}
                   autoFocus
-                  inputMode="numeric"
+                  inputMode={editing.product.bulk ? 'decimal' : 'numeric'}
                   enterKeyHint="done"
                   autoComplete="off"
                   value={amount}
                   onFocus={(e) => e.target.select()}
-                  onChange={(e) => setAmount(e.target.value.replace(/\D/g, ''))}
+                  onChange={(e) =>
+                    setAmount(e.target.value.replace(editing.product.bulk ? /[^\d.,]/g : /\D/g, ''))
+                  }
                 />
                 {editing.product.bulk && (
                   <div className="m-chips" aria-label="Cantidades comunes">
@@ -443,8 +452,8 @@ export default function MobileSales({
                       <button
                         type="button"
                         key={g}
-                        aria-pressed={amountValue === g}
-                        onClick={() => setAmount(String(g))}
+                        aria-pressed={newQuantity === g}
+                        onClick={() => setAmount(String(g / 1000))}
                       >
                         {g === 1000 ? '1 kg' : `${g} g`}
                       </button>
@@ -459,11 +468,16 @@ export default function MobileSales({
                       <strong>{pesos(lineTotal(newQuantity, editing.product.price))}</strong>
                     </>
                   ) : editing.product.bulk ? (
-                    'Escribe los gramos. Un kilo son 1000.'
+                    'Escribe los kilos: 0.3 son 300 gramos, 0.5 es medio kilo.'
                   ) : (
                     'Escribe un número entero de piezas.'
                   )}
                 </p>
+                {editing.product.bulk && kilosWarning(newQuantity) && (
+                  <div className="notice warning" role="alert">
+                    {kilosWarning(newQuantity)}
+                  </div>
+                )}
                 <div className="m-sheet-actions">
                   <button type="button" className="secondary" onClick={() => setLayer(null)}>
                     Cancelar

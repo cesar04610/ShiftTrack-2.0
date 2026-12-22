@@ -26,7 +26,7 @@ test.use({
     ],
   },
 });
-test('venta en teléfono: cámara, búsqueda, gramos, cobro con billete y botón atrás', async ({
+test('venta en teléfono: cámara, búsqueda, kilos, cobro con billete y botón atrás', async ({
   page,
 }) => {
   const suffix = randomUUID().slice(0, 8),
@@ -101,12 +101,15 @@ test('venta en teléfono: cámara, búsqueda, gramos, cobro con billete y botón
   await expect(lines).toHaveCount(1);
   await expect(total).toHaveText('$43.00');
 
-  // Search by name; a bulk product enters as one kilo and takes grams.
+  // Search by name; a bulk product enters as one kilo and is weighed in kilos.
   await page.getByRole('button', { name: 'Buscar producto' }).click();
   await page.getByLabel('Buscar por nombre o clave').fill('aguacate');
   await page.getByRole('button', { name: /Aguacate kg/ }).click();
   await page.getByRole('button', { name: /Cantidad de Aguacate kg/ }).click();
+  await page.getByLabel('Cantidad en kilos').fill('0.5');
+  await expect(page.getByRole('dialog', { name: 'Aguacate kg' })).toContainText('0.500 kg');
   await page.getByRole('button', { name: '750 g' }).click();
+  await expect(page.getByLabel('Cantidad en kilos')).toHaveValue('0.75');
   await expect(page.getByRole('dialog', { name: 'Aguacate kg' })).toContainText('$43.50');
   await page.getByRole('button', { name: 'Aceptar' }).click();
   // A typed code goes straight to the sale, and + adds pieces.

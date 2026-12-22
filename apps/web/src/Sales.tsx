@@ -87,6 +87,17 @@ function catalogIndex(products: CatalogProduct[]) {
     },
   };
 }
+// Bulk products are weighed in kilos, as in SICAR: 0.3 is 300 grams. Up to three decimals (a gram);
+// a comma works as the point. Returns thousandths of a kilo, or 0 when it is not a valid amount.
+export function parseKilos(text: string) {
+  const match = /^(\d{0,4})(?:[.,](\d{0,3}))?$/.exec(text.trim());
+  return match ? Number(match[1] || 0) * 1000 + Number((match[2] || '').padEnd(3, '0')) : 0;
+}
+// Whoever is used to typing grams would sell 300 kilos instead of 300 grams.
+export const kilosWarning = (quantity: number) =>
+  quantity >= 50_000
+    ? `Son ${quantity / 1000} kilos. Si son gramos, escribe ${quantity / 1_000_000}.`
+    : '';
 export function useCatalog(branchId: string, version: number | undefined) {
   const [products, setProducts] = useState<CatalogProduct[] | null>(null);
   useEffect(() => {
@@ -200,6 +211,7 @@ function DesktopSales({
   const { products, index } = useCatalog(branchId, catalogVersion);
   const [lines, setLines] = useState<Line[]>(() => carts.get(cartKey) || []),
     [selected, setSelected] = useState<number | null>(null),
+    [lastId, setLastId] = useState<string | null>(null),
     [code, setCode] = useState(''),
     [error, setError] = useState(''),
     [modal, setModal] = useState<Modal>(null),
@@ -210,7 +222,8 @@ function DesktopSales({
     [query, setQuery] = useState(''),
     [highlight, setHighlight] = useState(0),
     [amount, setAmount] = useState('');
-  const codeInput = useRef<HTMLInputElement>(null),
+  const scannedAt = useRef(0),
+    codeInput = useRef<HTMLInputElement>(null),
     receivedInput = useRef<HTMLInputElement>(null),
     finishButton = useRef<HTMLButtonElement>(null),
     inputId = useId();
@@ -244,26 +257,47 @@ function DesktopSales({
       return false;
     }
     setLines(next);
+    setLastId(product.id);
     setSelected(null);
     setError('');
     return true;
+  }
+  // Enter with nothing typed: one more piece of the selected product or, with none selected, of the
+  // last one scanned. Bulk products are weighed, so Enter does not add a kilo to them.
+  function addPiece() {
+    // Some scanners end the code with two Enters; the second one is not the cashier's.
+    if (performance.now() - scannedAt.current < 80) return;
+    // After an error the next Enter only clears it: the last product is not the one just scanned.
+    if (error) return setError('');
+    const line =
+      lines.find((l) => l.key === selected) ??
+      [...lines].reverse().find((l) => l.product.id === lastId) ??
+      lines.at(-1);
+    if (!line || line.product.bulk || line.quantity + 1000 > 9_999_000) return;
+    setLines(lines.map((l) => (l === line ? { ...l, quantity: l.quantity + 1000 } : l)));
   }
   function submitCode(event: FormEvent) {
     event.preventDefault();
     const text = code.trim();
     setCode('');
-    if (!text) return;
+    if (!text) return addPiece();
+    scannedAt.current = performance.now();
     const product = index.find(text);
     if (product) addProduct(product);
     else setError(`Producto no encontrado: ${text}`);
   }
   function openQuantity(line: Line | undefined) {
     if (!line) return;
-    setAmount(String(line.product.bulk ? line.quantity : line.quantity / 1000));
+    setAmount(String(line.quantity / 1000));
     setModal({ type: 'quantity', key: line.key });
   }
-  const amountValue = /^\d{1,6}$/.test(amount.trim()) ? Number(amount.trim()) : 0,
-    newQuantity = editing ? (editing.product.bulk ? amountValue : amountValue * 1000) : 0;
+  const newQuantity = !editing
+    ? 0
+    : editing.product.bulk
+      ? parseKilos(amount)
+      : /^\d{1,4}$/.test(amount.trim())
+        ? Number(amount.trim()) * 1000
+        : 0;
   function saveQuantity(event: FormEvent) {
     event.preventDefault();
     if (!editing || newQuantity <= 0 || newQuantity > 9_999_000) return;
@@ -271,6 +305,8 @@ function DesktopSales({
     setModal(null);
   }
   function remove() {
+    // Leaves the button, so the next Enter does not delete again.
+    codeInput.current?.focus();
     if (selected != null) {
       setLines(lines.filter((l) => l.key !== selected));
       setSelected(null);
@@ -344,6 +380,17 @@ function DesktopSales({
       return;
     }
     if (!canSell) return;
+    if (event.key === 'Enter') {
+      const inControl = document.activeElement?.closest('input,button,a,select,textarea');
+      // Holding Enter counts once; after a click elsewhere Enter still belongs to the code box.
+      if (event.repeat) event.preventDefault();
+      else if (!inControl) {
+        event.preventDefault();
+        codeInput.current?.focus();
+        codeInput.current?.form?.requestSubmit();
+      }
+      return;
+    }
     const position = lines.findIndex((l) => l.key === selected);
     if (event.key === 'F2') {
       setQuery('');
@@ -553,12 +600,12 @@ function DesktopSales({
           <form onSubmit={saveQuantity}>
             <div className="field">
               <label htmlFor={`${inputId}-quantity`}>
-                {editing.product.bulk ? 'Cantidad en gramos' : 'Cantidad de piezas'}
+                {editing.product.bulk ? 'Cantidad en kilos' : 'Cantidad de piezas'}
               </label>
               <input
                 id={`${inputId}-quantity`}
                 autoFocus
-                inputMode="numeric"
+                inputMode={editing.product.bulk ? 'decimal' : 'numeric'}
                 autoComplete="off"
                 value={amount}
                 onFocus={(e) => e.target.select()}
@@ -572,11 +619,16 @@ function DesktopSales({
                   Importe: <strong>{pesos(lineTotal(newQuantity, editing.product.price))}</strong>
                 </>
               ) : editing.product.bulk ? (
-                'Escribe los gramos, sin decimales. Un kilo son 1000.'
+                'Escribe los kilos: 0.3 son 300 gramos, 0.5 es medio kilo.'
               ) : (
                 'Escribe un número entero de piezas.'
               )}
             </p>
+            {editing.product.bulk && kilosWarning(newQuantity) && (
+              <div className="notice warning" role="alert">
+                {kilosWarning(newQuantity)}
+              </div>
+            )}
             <div className="import-actions">
               <button type="submit" className="primary" disabled={newQuantity <= 0}>
                 Aceptar (Enter)

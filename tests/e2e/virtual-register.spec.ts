@@ -6,6 +6,7 @@ const api = process.env.E2E_API_URL || 'http://127.0.0.1:8080';
 
 test('caja virtual: el administrador solo ve cajas libres y, con todas ocupadas, vende en la virtual', async ({
   page,
+  browser,
 }) => {
   const suffix = randomUUID().slice(0, 8);
   const signIn = async (username: string) => ({
@@ -29,6 +30,7 @@ test('caja virtual: el administrador solo ve cajas libres y, con todas ocupadas,
     [`uno-${suffix}`, 'employee'],
     [`dos-${suffix}`, 'employee'],
     [`tres-${suffix}`, 'employee'],
+    [`cuatro-${suffix}`, 'employee'],
   ])
     expect(
       (
@@ -78,6 +80,21 @@ test('caja virtual: el administrador solo ve cajas libres y, con todas ocupadas,
   await register.selectOption('4');
   await expect(register).toHaveValue('4');
   await expect(register).toBeEnabled();
+
+  // An employee arriving now is told that every register is taken; the virtual one is not offered.
+  const other = await browser.newContext(),
+    late = await other.newPage();
+  await late.goto('/');
+  await late.getByLabel('Usuario', { exact: true }).fill(`cuatro-${suffix}`);
+  await late.getByLabel('Contraseña', { exact: true }).fill(password);
+  await late.getByRole('button', { name: 'Iniciar sesión', exact: true }).click();
+  await expect(late.getByText('Todas las cajas están ocupadas', { exact: false })).toBeVisible();
+  await expect(late.getByLabel('Selecciona tu caja', { exact: true }).locator('option')).toHaveText(
+    ['Seleccionar…'],
+  );
+  await expect(late.getByRole('button', { name: 'Entrar a esta caja' })).toBeDisabled();
+  if (process.env.SHOT) await late.screenshot({ path: process.env.SHOT });
+  await other.close();
 
   // With the virtual register the administrator gets the selling menu and sells.
   await page.getByRole('button', { name: 'Ventas', exact: true }).click();

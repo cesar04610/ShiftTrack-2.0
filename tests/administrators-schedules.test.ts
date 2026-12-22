@@ -644,6 +644,12 @@ test('caja virtual: solo administradores, solo con todas las cajas ocupadas, y l
     [2, false],
     [3, true],
   ]);
+  // An employee sees which registers are taken, without who holds them.
+  a.deepEqual((await call(`/registers?branch_id=${store}`, undefined, 'v-emp1')).body, [
+    { register_number: 1, mine: true },
+    { register_number: 2, mine: false },
+    { register_number: 3, mine: false },
+  ]);
   // Its heartbeat keeps it, even after a register is freed.
   a.equal((await pick('v-emp1', null)).status, 403);
   await sql.query('DELETE FROM register_leases WHERE branch_id=$1 AND register_number=1', [store]);

@@ -423,25 +423,28 @@ app.post('/api/v1/registers/heartbeat', async (req, res) =>
 );
 app.get('/api/v1/registers', async (req, res) => {
   const user = await identity(req.headers.authorization);
-  admin(user);
   const deviceId = z.uuid().optional().parse(req.query.device_id) ?? null;
   const branch = await context(user, req.query.branch_id as string);
-  res.json(
-    await transaction(
-      branch.id,
-      async (db) =>
-        (
-          await db.query(
-            // `mine` marks the register of this session, or the one this user left open on this same
-            // device and can take back; it is not shown to them as taken.
-            `SELECT r.register_number,u.name,u.username,
+  const rows = await transaction(
+    branch.id,
+    async (db) =>
+      (
+        await db.query(
+          // `mine` marks the register of this session, or the one this user left open on this same
+          // device and can take back; it is not shown to them as taken.
+          `SELECT r.register_number,u.name,u.username,
                     (r.session_hash=$1 OR (r.user_id=$2 AND r.device_id=$3::uuid)) IS TRUE AS mine
              FROM register_leases r JOIN users u ON u.id=r.user_id
              WHERE r.expires_at IS NULL OR r.expires_at>now() ORDER BY r.register_number`,
-            [digest(req.headers.authorization!.slice(7)), user.id, deviceId],
-          )
-        ).rows,
-    ),
+          [digest(req.headers.authorization!.slice(7)), user.id, deviceId],
+        )
+      ).rows,
+  );
+  // An employee only needs to know which registers are free, not who holds the others.
+  res.json(
+    user.role === 'employee'
+      ? rows.map(({ register_number, mine }) => ({ register_number, mine }))
+      : rows,
   );
 });
 app.post(

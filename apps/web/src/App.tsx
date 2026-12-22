@@ -1114,10 +1114,11 @@ const labels: Record<string, string> = {
 };
 const registerLabel = (number: number | string, count: number) =>
   Number(number) > count ? `Caja virtual ${number}` : `Caja ${number}`;
-// Registers an administrator can pick: the free ones of the store (all of them while nobody holds
-// any), and the virtual register after them (4 when the store has 3) only when all are taken.
+// Registers someone can pick: the free ones of the store (all of them while nobody holds
+// any), and, for administrators, the virtual register after them (4 when the store has 3) only when all are
+// taken.
 // The one they already hold always stays in the list.
-function adminRegisters(count: number, taken: number[] | null, current: number | null) {
+function freeRegisters(count: number, taken: number[] | null, current: number | null) {
   const real = Array.from({ length: count }, (_, i) => i + 1);
   const free = taken ? real.filter((n) => !taken.includes(n) || n === current) : real;
   const full = !!taken && real.every((n) => taken.includes(n));
@@ -1125,6 +1126,80 @@ function adminRegisters(count: number, taken: number[] | null, current: number |
   if ((full && !taken.includes(count + 1)) || current === count + 1)
     list.push({ number: count + 1, virtual: true });
   return list;
+}
+// The employee's register list. Someone else may take a register while it is open: the choice is then
+// cleared, never moved to another register.
+function RegisterPicker({
+  options,
+  full,
+  onOpen,
+  onSubmit,
+}: {
+  options: { value: string; label: string }[];
+  full: boolean;
+  onOpen: () => void;
+  onSubmit: (number: number) => Promise<void>;
+}) {
+  const [chosen, setChosen] = useState(''),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState(''),
+    id = useId();
+  const value = options.some((o) => o.value === chosen) ? chosen : '';
+  return (
+    <form
+      className="form"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        setError('');
+        try {
+          await onSubmit(Number(value));
+        } catch (e) {
+          setError((e as Error).message);
+          onOpen();
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <div className="fields">
+        <div className="field">
+          <label htmlFor={id}>Selecciona tu caja</label>
+          <select
+            id={id}
+            required
+            value={value}
+            onFocus={onOpen}
+            onPointerDown={onOpen}
+            onChange={(e) => setChosen(e.target.value)}
+          >
+            <option value="" disabled>
+              Seleccionar…
+            </option>
+            {options.map((o) => (
+              <option value={o.value} key={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+      {full && !options.length && (
+        <div className="notice warning" role="status">
+          Todas las cajas están ocupadas. Espera a que se libere una o pide a un administrador que
+          la libere en Configuración.
+        </div>
+      )}
+      {error && (
+        <div className="error" role="alert">
+          {error}
+        </div>
+      )}
+      <button className="primary" disabled={busy || !value}>
+        {busy ? 'Guardando…' : 'Entrar a esta caja'}
+      </button>
+    </form>
+  );
 }
 export default function App() {
   const [user, setUser] = useState<User | null>(null),
@@ -1271,7 +1346,7 @@ export default function App() {
       request(`/registers?branch_id=${branchId}`).then(setOccupiedRegisters).catch(notify);
   }, [user, page, branchId]);
   async function loadTakenRegisters() {
-    if (!user || user.role === 'employee' || !branchId || !online) return;
+    if (!user || !branchId || !online || !hasOnlineSession()) return;
     let taken: number[] | null = null;
     try {
       const device = (await getDevice(branchId)).id;
@@ -1285,10 +1360,12 @@ export default function App() {
   }
   useEffect(() => {
     setTakenRegisters(null);
+    // An employee already in a register does not change it here.
+    if (user?.role === 'employee' && registerPicked) return;
     loadTakenRegisters();
     const timer = setInterval(loadTakenRegisters, 30_000);
     return () => clearInterval(timer);
-  }, [user, branchId, online]);
+  }, [user, branchId, online, registerPicked]);
   useEffect(() => {
     if (!user || !registerNumber || !online || !hasOnlineSession()) return;
     let cancelled = false;
@@ -1731,7 +1808,7 @@ export default function App() {
                 }}
               >
                 <option value="">Sin caja</option>
-                {adminRegisters(
+                {freeRegisters(
                   b?.register_count || branches.find((x) => x.id === branchId)?.register_count || 1,
                   takenRegisters,
                   registerNumber,
@@ -1927,40 +2004,31 @@ export default function App() {
             <Card title="Caja de trabajo">
               <p>
                 {online
-                  ? 'Selecciona tu caja. Si otra sesión ya la ocupa, el sistema te pedirá elegir otra.'
+                  ? 'Selecciona tu caja. Solo aparecen las que están libres.'
                   : 'Sin conexión no se puede comprobar si otra persona ocupa la caja. Solo puedes usar la última caja que preparaste con Internet.'}
               </p>
-              <Form
-                fields={[
-                  {
-                    name: 'register_number',
-                    label: 'Selecciona tu caja',
-                    options: online
-                      ? Array.from(
-                          {
-                            length:
-                              b?.register_count ||
-                              branches.find((x) => x.id === branchId)?.register_count ||
-                              1,
-                          },
-                          (_, i) => ({
-                            value: String(i + 1),
-                            label: `Caja ${i + 1}${i + 1 === b?.supplier_register ? ' · Proveedores' : ''}`,
-                          }),
-                        )
-                      : preparedRegister()
-                        ? [
-                            {
-                              value: String(preparedRegister()),
-                              label: `Caja ${preparedRegister()}`,
-                            },
-                          ]
-                        : [],
-                  },
-                ]}
-                label="Entrar a esta caja"
-                onSubmit={async (v) => {
-                  const number = Number(v.register_number);
+              <RegisterPicker
+                options={
+                  online
+                    ? freeRegisters(
+                        b?.register_count ||
+                          branches.find((x) => x.id === branchId)?.register_count ||
+                          1,
+                        takenRegisters,
+                        null,
+                      )
+                        .filter((n) => !n.virtual)
+                        .map((n) => ({
+                          value: String(n.number),
+                          label: `Caja ${n.number}${n.number === b?.supplier_register ? ' · Proveedores' : ''}`,
+                        }))
+                    : preparedRegister()
+                      ? [{ value: String(preparedRegister()), label: `Caja ${preparedRegister()}` }]
+                      : []
+                }
+                full={online}
+                onOpen={loadTakenRegisters}
+                onSubmit={async (number) => {
                   const result = await selectRegister(number, online, branchId);
                   setRegisterNumber(number);
                   setRegisterChosen(true);

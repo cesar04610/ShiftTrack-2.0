@@ -81,16 +81,84 @@ test('ventas de respaldo: catálogo de SICAR, venta con teclado, cobro, venta si
   await scan('1000');
   await expect(lines).toHaveCount(3);
   await expect(lines.nth(0)).toContainText('2');
+  // Each Enter adds one piece to the product just scanned, wherever it is in the list...
+  const cola = page.getByRole('button', { name: /Cantidad de Coca cola/ }),
+    tamix = page.getByRole('button', { name: /Cantidad de Tamix/ });
+  await scan('7501055302925');
+  await expect(cola).toHaveText('3');
+  await page.waitForTimeout(150);
+  await page.keyboard.press('Enter');
+  await expect(cola).toHaveText('4');
+  await page.keyboard.press('Enter');
+  await expect(cola).toHaveText('5');
+  await expect(tamix).toHaveText('1');
+  // ...but not the second Enter that some scanners send with the code, nor a held key.
+  await page.evaluate(() => {
+    const input = document.activeElement as HTMLInputElement;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+      input,
+      '7501055302925',
+    );
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return new Promise<void>((done) =>
+      setTimeout(() => {
+        input.form!.requestSubmit();
+        setTimeout(() => {
+          input.form!.requestSubmit();
+          done();
+        }, 10);
+      }, 50),
+    );
+  });
+  await expect(cola).toHaveText('6');
+  await page.waitForTimeout(150);
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  await expect(cola).toHaveText('7');
+  // A click elsewhere does not stop Enter; with a product selected, Enter adds to that one.
+  await page.getByRole('heading', { name: 'Ventas', exact: true, level: 1 }).click();
+  await page.keyboard.press('Enter');
+  await expect(cola).toHaveText('8');
+  await lines.nth(1).getByText('Tamix Picositas').click();
+  await page.keyboard.press('Enter');
+  await expect(tamix).toHaveText('2');
+  await tamix.click();
+  await page.keyboard.type('1');
+  await page.keyboard.press('Enter');
+  await cola.click();
+  await page.keyboard.type('2');
+  await page.keyboard.press('Enter');
+  await expect(cola).toHaveText('2');
+  await scan('1000');
+  await expect(lines).toHaveCount(4);
+  await lines.nth(3).getByText('Aguacate kg').click();
+  await page.keyboard.press('F6');
+  await expect(lines).toHaveCount(3);
   await expect(total).toHaveText('$148.00');
   await scan('no-existe');
   await expect(page.getByRole('alert')).toHaveText('Producto no encontrado: no-existe');
   await scan('500');
   await expect(page.getByRole('alert')).toContainText('no tiene precio en el catálogo');
   await expect(lines).toHaveCount(3);
-  // F5 weighs the last product: 750 grams of a bulk product.
+  // Enter never adds a kilo to a bulk product, and the first Enter after an error only clears it.
+  await page.waitForTimeout(150);
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await page.keyboard.press('Enter');
+  await expect(lines.nth(2)).toContainText('1.000 kg');
+  // F5 weighs the last product, in kilos as in SICAR: 0.75 is 750 grams.
   await page.keyboard.press('F5');
   await expect(page.getByRole('dialog', { name: 'Aguacate kg' })).toBeVisible();
-  await page.keyboard.type('750');
+  const weigh = page.getByRole('dialog', { name: 'Aguacate kg' });
+  await page.keyboard.type('300');
+  await expect(weigh.getByRole('alert')).toHaveText('Son 300 kilos. Si son gramos, escribe 0.3.');
+  await weigh.getByLabel('Cantidad en kilos').fill('0.3');
+  await expect(weigh).toContainText('0.300 kg');
+  await weigh.getByLabel('Cantidad en kilos').fill('1,5');
+  await expect(weigh).toContainText('1.500 kg');
+  await weigh.getByLabel('Cantidad en kilos').fill('.75');
   await page.keyboard.press('Enter');
   await expect(lines.nth(2)).toContainText('0.750 kg');
   await expect(total).toHaveText('$133.50');
