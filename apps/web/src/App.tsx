@@ -1,5 +1,6 @@
 import { useState, useEffect, useId, useRef, type FormEvent, type ReactNode } from 'react';
 import {
+  ArrowLeft,
   Store,
   LayoutDashboard,
   Users,
@@ -39,13 +40,22 @@ import {
   type User,
   type Command,
 } from '../../../packages/domain/index.js';
-import { request, ApiError, download, imageUrl, hasOnlineSession } from './api';
+import {
+  request,
+  ApiError,
+  download,
+  imageUrl,
+  hasOnlineSession,
+  probe,
+  serverReached,
+} from './api';
 import SupplierImport from './SupplierImport';
 import SearchSelect from './SearchSelect';
 import Reports from './Reports';
 import AiConnections from './AiConnections';
 import Metrics from './Metrics';
-import SalesScreen, { ProductsAdmin, TurnSales, turnSales } from './Sales';
+import SalesScreen, { ProductsAdmin, TurnSales, turnSales, usePhone } from './Sales';
+import OfflineReadiness, { ReadyLine } from './OfflineReadiness';
 import InventoryScreen from './Inventory';
 import { TicketExtras, WithTicketExtras, type TicketInfo } from './SupplierTickets';
 import UserBoard from './UserBoard';
@@ -65,6 +75,11 @@ import {
   selectRegister,
   leaveRegister,
   preparedRegister,
+  suppliersPrepared,
+  reconnect,
+  reconnectRefused,
+  clockIn,
+  clockOut,
   type Pending,
 } from './offline';
 type Field = {
@@ -1112,18 +1127,26 @@ const labels: Record<string, string> = {
   admin: 'Administrador',
   employee: 'Empleado',
 };
+const refusedMessage =
+  'Volvió Internet, pero tu usuario o contraseña cambiaron. Cierra sesión y vuelve a entrar para seguir. Lo que ya guardaste se conserva.';
 const registerLabel = (number: number | string, count: number) =>
   Number(number) > count ? `Caja virtual ${number}` : `Caja ${number}`;
 // Registers someone can pick: the free ones of the store (all of them while nobody holds
 // any), and, for administrators, the virtual register after them (4 when the store has 3) only when all are
 // taken.
 // The one they already hold always stays in the list.
-function freeRegisters(count: number, taken: number[] | null, current: number | null) {
+function freeRegisters(
+  count: number,
+  taken: number[] | null,
+  current: number | null,
+  offline = false,
+) {
   const real = Array.from({ length: count }, (_, i) => i + 1);
   const free = taken ? real.filter((n) => !taken.includes(n) || n === current) : real;
   const full = !!taken && real.every((n) => taken.includes(n));
   const list = free.map((n) => ({ number: n, virtual: false }));
-  if ((full && !taken.includes(count + 1)) || current === count + 1)
+  // Without Internet nobody knows which are taken, so all of them and the virtual one are offered.
+  if (offline || (full && !taken.includes(count + 1)) || current === count + 1)
     list.push({ number: count + 1, virtual: true });
   return list;
 }
@@ -1217,6 +1240,9 @@ export default function App() {
     [occupiedRegisters, setOccupiedRegisters] = useState<any[]>([]),
     // Registers that other sessions hold, for the administrator's register list; null if unknown.
     [takenRegisters, setTakenRegisters] = useState<number[] | null>(null),
+    // Set while the server has not confirmed the register, chosen without Internet: '' until it is
+    // asked, then why it said no. Selling continues either way; null when it is confirmed.
+    [unclaimed, setUnclaimed] = useState<string | null>(null),
     [releasingRegister, setReleasingRegister] = useState<number | null>(null),
     [data, setData] = useState<any>(null),
     [page, setPage] = useState('Inicio'),
@@ -1264,6 +1290,40 @@ export default function App() {
     setData(loaded);
     setPending(loadedPending);
   }
+  const live = useRef({ online, registerNumber, unclaimed });
+  live.current = { online, registerNumber, unclaimed };
+  const phone = usePhone();
+  // After working without Internet: opens the session again and asks the server for the register.
+  async function goOnline() {
+    if (!user || !branchId) return;
+    const mine = () =>
+      currentScope.current.user === user.id && currentScope.current.branch === branchId;
+    if (!hasOnlineSession()) {
+      const session = await reconnect();
+      if (!session || !mine()) return;
+      setSessionEnd(session.sessionEnd);
+      const list = await request('/branches');
+      await db.caches.put({ id: `branches:${user.id}`, value: list });
+      if (!mine()) return;
+      setBranches(list);
+    }
+    const { registerNumber: register, unclaimed: waiting } = live.current;
+    if (waiting === null) return;
+    try {
+      if (register != null) {
+        const result = await selectRegister(register, true, branchId);
+        const device = (await getDevice(branchId)).id;
+        if (!mine() || live.current.registerNumber !== register) return;
+        setPrepared(result.prepared);
+        setDeviceId(device);
+      } else if (user.role !== 'employee')
+        await request('/registers/select', { branch_id: branchId, register_number: null });
+      if (mine()) setUnclaimed(null);
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.code === 'NETWORK') throw e;
+      if (mine()) setUnclaimed(e.message);
+    }
+  }
   async function synchronize() {
     // Offline, syncing falls back to the saved copy without an error; that must not mark the app
     // as connected, or an employee who signed in offline would be asked to sign in again.
@@ -1271,12 +1331,19 @@ export default function App() {
       setOnline(false);
       return;
     }
+    // The modem may be on without Internet: ask first, without holding the screen.
+    if (!live.current.online && !(await probe())) return;
     setBusy(true);
     try {
-      await sync();
+      // What was captured without Internet goes first, the entry among it.
+      await sync().catch((e) => {
+        if (e instanceof ApiError && e.code === 'NETWORK') throw e;
+        notify(e);
+      });
+      await goOnline();
       await refresh();
       // The connection may have dropped while syncing: report the state it ends in.
-      setOnline(navigator.onLine);
+      setOnline(navigator.onLine && serverReached());
     } catch (e) {
       if (e instanceof ApiError && e.code === 'NETWORK') setOnline(false);
       else notify(e);
@@ -1286,12 +1353,14 @@ export default function App() {
   }
   useEffect(() => {
     if (user && branchId) {
-      refresh().catch(notify);
+      // Without Internet, straight to the saved copy instead of waiting for the server.
+      refresh(live.current.online).catch(notify);
     }
   }, [user, branchId]);
   useEffect(() => {
     const listener = () => {
-      setOnline(navigator.onLine);
+      // Back in the network is not yet back online: synchronize finds out.
+      if (!navigator.onLine || !user) setOnline(navigator.onLine);
       if (navigator.onLine && user) synchronize();
     };
     window.addEventListener('online', listener);
@@ -1367,7 +1436,7 @@ export default function App() {
     return () => clearInterval(timer);
   }, [user, branchId, online, registerPicked]);
   useEffect(() => {
-    if (!user || !registerNumber || !online || !hasOnlineSession()) return;
+    if (!user || !registerNumber || !online || unclaimed !== null || !hasOnlineSession()) return;
     let cancelled = false;
     const renew = async () => {
       try {
@@ -1391,7 +1460,7 @@ export default function App() {
       cancelled = true;
       clearInterval(interval);
     };
-  }, [user, branchId, registerNumber, online]);
+  }, [user, branchId, registerNumber, online, unclaimed]);
   async function signIn(values: Record<string, string>) {
     let result;
     try {
@@ -1406,11 +1475,14 @@ export default function App() {
     setSessionEnd(result.sessionEnd);
     setRegisterNumber(null);
     setRegisterChosen(false);
+    setUnclaimed(null);
     setData(null);
+    // Known before the screen loads its data.
+    setOnline(!result.offline);
+    if (result.offline) await clockIn(result.user, result.user.branch_id!).catch(notify);
     setUser(result.user);
     setPrepared(result.prepared);
     setDeviceId((await getDevice()).id);
-    setOnline(!result.offline);
     setPage(result.user.role === 'employee' ? 'Horario' : 'Inicio');
     let list;
     if (result.offline) {
@@ -1429,7 +1501,10 @@ export default function App() {
     setLoginNotice(notice);
   }
   async function signOut() {
+    // With Internet the server records the exit; without it, this computer does.
+    if (user && !online) await clockOut(user, branchId).catch(() => {});
     await logout();
+    setUnclaimed(null);
     setSessionEnd(null);
     setLoginNotice('');
     setRegisterNumber(null);
@@ -1454,10 +1529,7 @@ export default function App() {
     }
   }
   async function command(type: Command['type'], values: Record<string, string>, photo?: Blob) {
-    if (online && !hasOnlineSession())
-      throw new Error(
-        'Inicia sesión nuevamente con conexión para validar tu caja antes de capturar nuevos movimientos. Tus pendientes se conservan.',
-      );
+    if (reconnectRefused()) throw new Error(refusedMessage);
     if (!registerNumber || !prepared)
       throw new Error('Selecciona una caja con conexión para registrar movimientos.');
     await enqueue(type, values, user!, branchId, photo);
@@ -1467,10 +1539,7 @@ export default function App() {
   }
   // A sale is saved on this device first, like every capture, and sent when there is connection.
   async function sell(values: Record<string, string>) {
-    if (online && !hasOnlineSession())
-      throw new Error(
-        'Inicia sesión nuevamente con conexión para validar tu caja antes de registrar ventas. Tus pendientes se conservan.',
-      );
+    if (reconnectRefused()) throw new Error(refusedMessage);
     if (!registerNumber || !prepared)
       throw new Error('Selecciona una caja con conexión para registrar ventas.');
     await enqueue('sale.create', values, user!, branchId);
@@ -1530,6 +1599,7 @@ export default function App() {
             <span className={online ? 'dot' : 'dot amber'} />
             {online ? 'Acceso conectado' : 'Sin conexión · acceso previamente preparado'}
           </div>
+          <ReadyLine />
         </div>
         <p className="login-footer">Turnos · Tareas · Proveedores · Caja</p>
       </div>
@@ -1548,7 +1618,7 @@ export default function App() {
       (!isAdmin || label !== 'Inventario') &&
       (label !== 'Caja proveedores' ||
         isAdmin ||
-        (prepared && registerNumber === data?.branch.supplier_register)),
+        (prepared && suppliersPrepared() && registerNumber === data?.branch.supplier_register)),
   );
   const managementNav = adminNav.filter(
     ([label]) => label !== 'Notificaciones' || user.role === 'superadmin',
@@ -1563,8 +1633,10 @@ export default function App() {
     (managementNav.some(([label]) => label === page) &&
       (isAdmin || !nav.some(([label]) => label === page)));
   const b = data?.branch,
-    deviceReady = prepared && registerNumber === b?.supplier_register,
-    canCapture = prepared && registerNumber != null;
+    deviceReady = prepared && suppliersPrepared() && registerNumber === b?.supplier_register,
+    canCapture = prepared && registerNumber != null,
+    // On a computer the sale takes the whole window; the arrow at the top returns to the menu.
+    fullSale = page === 'Ventas' && !phone && registerChosen;
   // The balance comes from the server's totals: the list below only carries recent movements.
   const treasury = data?.treasury || [],
     cash = data?.treasury_totals
@@ -1619,7 +1691,7 @@ export default function App() {
     />
   );
   return (
-    <div className={`app ${isAdmin ? '' : 'employee-app'}`}>
+    <div className={`app ${isAdmin ? '' : 'employee-app'} ${fullSale ? 'full-sale' : ''}`}>
       {mobile && (
         <div className="sidebar-backdrop" aria-hidden="true" onClick={() => setMobile(false)} />
       )}
@@ -1730,14 +1802,27 @@ export default function App() {
       <div className="workspace">
         <header className="topbar">
           <div className="topbar-left">
-            <button
-              className="icon-button mobile-menu"
-              aria-label="Abrir menú"
-              onClick={() => setMobile(!mobile)}
-            >
-              <Menu />
-            </button>
-            <Store size={18} />
+            {fullSale ? (
+              <button
+                className="icon-button back-to-menu"
+                aria-label="Regresar al menú"
+                title="Regresar al menú"
+                onClick={() => setPage(isAdmin ? 'Inicio' : 'Horario')}
+              >
+                <ArrowLeft size={22} />
+              </button>
+            ) : (
+              <>
+                <button
+                  className="icon-button mobile-menu"
+                  aria-label="Abrir menú"
+                  onClick={() => setMobile(!mobile)}
+                >
+                  <Menu />
+                </button>
+                <Store size={18} />
+              </>
+            )}
             {user.role === 'superadmin' ? (
               <select
                 aria-label="Sucursal"
@@ -1754,6 +1839,7 @@ export default function App() {
                     .then(() => {
                       setRegisterNumber(null);
                       setRegisterChosen(false);
+                      setUnclaimed(null);
                       setPrepared(false);
                       setBranchId(next);
                       setData(null);
@@ -1781,16 +1867,28 @@ export default function App() {
                 aria-label="Caja de trabajo"
                 className="register-select"
                 value={registerNumber ?? ''}
-                disabled={busy || !online}
+                disabled={busy && online}
                 // The list follows who holds each register right when it is opened.
                 onFocus={loadTakenRegisters}
                 onPointerDown={loadTakenRegisters}
                 onChange={(e) => {
                   const next = e.target.value ? Number(e.target.value) : null;
+                  if (!online) {
+                    // Any register; the server hears about it when the Internet returns.
+                    (next == null ? Promise.resolve() : selectRegister(next, false, branchId))
+                      .then(() => {
+                        setRegisterNumber(next);
+                        setUnclaimed('');
+                        if (next != null) setPrepared(true);
+                      })
+                      .catch(notify);
+                    return;
+                  }
                   setBusy(true);
                   (async () => {
                     if (registerNumber != null) await leaveRegister(branchId, online);
                     setRegisterNumber(null);
+                    setUnclaimed(null);
                     setPrepared(false);
                     if (next != null) {
                       const result = await selectRegister(next, online, branchId);
@@ -1812,6 +1910,7 @@ export default function App() {
                   b?.register_count || branches.find((x) => x.id === branchId)?.register_count || 1,
                   takenRegisters,
                   registerNumber,
+                  !online,
                 ).map((n) => (
                   <option value={n.number} key={n.number}>
                     {n.virtual ? `Caja virtual ${n.number}` : `Caja ${n.number}`}
@@ -1899,10 +1998,15 @@ export default function App() {
               conservan.
             </div>
           )}
-          {!!registerNumber && online && !hasOnlineSession() && (
-            <div className="notice">
-              Recuperaste la conexión. Los pendientes pueden sincronizarse; inicia sesión de nuevo
-              para validar la ocupación de tu caja antes de registrar nuevos movimientos.
+          {reconnectRefused() && (
+            <div className="notice warning" role="alert">
+              {refusedMessage}
+            </div>
+          )}
+          {!!registerNumber && online && unclaimed && (
+            <div className="notice warning" role="status">
+              {unclaimed} Tú puedes seguir vendiendo: tus ventas se guardan como Caja{' '}
+              {registerNumber}.
             </div>
           )}
           {!!registerNumber && !prepared && (
@@ -2005,31 +2109,24 @@ export default function App() {
               <p>
                 {online
                   ? 'Selecciona tu caja. Solo aparecen las que están libres.'
-                  : 'Sin conexión no se puede comprobar si otra persona ocupa la caja. Solo puedes usar la última caja que preparaste con Internet.'}
+                  : 'Sin conexión no se puede comprobar si otra persona ocupa la caja. Elige la caja en la que estás.'}
               </p>
               <RegisterPicker
-                options={
-                  online
-                    ? freeRegisters(
-                        b?.register_count ||
-                          branches.find((x) => x.id === branchId)?.register_count ||
-                          1,
-                        takenRegisters,
-                        null,
-                      )
-                        .filter((n) => !n.virtual)
-                        .map((n) => ({
-                          value: String(n.number),
-                          label: `Caja ${n.number}${n.number === b?.supplier_register ? ' · Proveedores' : ''}`,
-                        }))
-                    : preparedRegister()
-                      ? [{ value: String(preparedRegister()), label: `Caja ${preparedRegister()}` }]
-                      : []
-                }
+                options={freeRegisters(
+                  b?.register_count || branches.find((x) => x.id === branchId)?.register_count || 1,
+                  online ? takenRegisters : null,
+                  null,
+                )
+                  .filter((n) => !n.virtual)
+                  .map((n) => ({
+                    value: String(n.number),
+                    label: `Caja ${n.number}${n.number === b?.supplier_register ? ' · Proveedores' : ''}`,
+                  }))}
                 full={online}
                 onOpen={loadTakenRegisters}
                 onSubmit={async (number) => {
                   const result = await selectRegister(number, online, branchId);
+                  setUnclaimed(online ? null : '');
                   setRegisterNumber(number);
                   setRegisterChosen(true);
                   setPrepared(result.prepared);
@@ -3423,6 +3520,11 @@ export default function App() {
                       </button>
                     </>
                   )}
+                </Card>
+              )}
+              {page === 'Configuración' && isAdmin && b?.active && (
+                <Card title="Vender sin Internet en esta computadora">
+                  <OfflineReadiness key={branchId} branchId={branchId} users={data?.users || []} />
                 </Card>
               )}
               {page === 'Configuración' && isAdmin && b?.active && (

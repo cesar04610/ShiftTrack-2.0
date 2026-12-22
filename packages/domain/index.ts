@@ -96,7 +96,11 @@ export const offlineTypes = [
   'task.complete',
   'shortage.create',
   'sale.create',
+  'clock.in',
+  'clock.out',
 ] as const;
+// Attendance captured without Internet comes with any offline access, also those issued before it.
+export const isAttendance = (type: string) => type === 'clock.in' || type === 'clock.out';
 export type Command = {
   operation_id: string;
   schema_version: 1;

@@ -182,7 +182,7 @@ export type SalesProps = {
 // A phone (touch screen, narrow) gets its own screen made for fingers and the camera; a
 // computer keeps the SICAR-like keyboard screen.
 const PHONE = '(pointer: coarse) and (max-width: 1023px)';
-function usePhone() {
+export function usePhone() {
   const [phone, setPhone] = useState(() => !!window.matchMedia?.(PHONE).matches);
   useEffect(() => {
     const query = window.matchMedia?.(PHONE);

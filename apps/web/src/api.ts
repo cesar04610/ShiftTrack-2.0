@@ -53,7 +53,25 @@ export class ApiError extends Error {
     super(message);
   }
 }
-export async function request(path: string, body?: unknown, authorization?: string) {
+// Whether the last request reached the server. The browser says it is connected as soon as the
+// modem is on, even when there is no Internet behind it.
+let reached = true;
+export const serverReached = () => reached;
+// A quick check, so nobody waits for a request that will not be answered.
+export async function probe() {
+  if (!navigator.onLine) return false;
+  try {
+    return (await request('/health', undefined, undefined, 3_000)).status === 'ok';
+  } catch {
+    return false;
+  }
+}
+export async function request(
+  path: string,
+  body?: unknown,
+  authorization?: string,
+  timeout = 15_000,
+) {
   const token = authorization ?? (accessToken ? `Bearer ${accessToken}` : undefined);
   let response: Response;
   try {
@@ -61,16 +79,32 @@ export async function request(path: string, body?: unknown, authorization?: stri
       method: body === undefined ? 'GET' : 'POST',
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: token } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(timeout),
     });
   } catch {
+    reached = false;
     throw new ApiError('NETWORK', 'No se pudo conectar con el servidor.');
   }
-  const result = await response.json();
+  let result: any;
+  try {
+    result = await response.json();
+  } catch {
+    if (response.status === 429)
+      throw new ApiError('RATE_LIMIT', 'Demasiados intentos. Espera unos minutos.');
+    // A page of the modem or of the hosting instead of an answer: the server was not reached.
+    reached = false;
+    throw new ApiError('NETWORK', 'No se pudo conectar con el servidor.');
+  }
+  reached = true;
   if (!response.ok) throw new ApiError(result.code, result.message, result);
   return result;
 }
-export async function onlineLogin(username: string, password: string, branchId?: string) {
+export async function onlineLogin(
+  username: string,
+  password: string,
+  branchId?: string,
+  wanted: (user: any) => boolean = () => true,
+) {
   const result = await request('/auth/login', {
     username,
     password,
@@ -82,6 +116,11 @@ export async function onlineLogin(username: string, password: string, branchId?:
       'Selecciona la sucursal en la que vas a trabajar.',
       result,
     );
+  if (!wanted(result.user)) {
+    // The person signed out while this was on its way.
+    await request('/auth/logout', {}, `Bearer ${result.access_token}`).catch(() => {});
+    return null;
+  }
   storeToken(result.access_token);
   return result;
 }

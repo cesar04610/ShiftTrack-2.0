@@ -412,7 +412,8 @@ test('venta: se guarda con sus renglones, valida totales y pago, y no se duplica
   await rejected({ total_cents: '13000', received_cents: '13000' }, 'INVALID_SALE');
   await rejected({ received_cents: '13349' }, 'INVALID_SALE');
   await rejected({ payment: 'card', received_cents: '20000' }, 'INVALID_SALE');
-  await rejected({ register_number: '2' }, 'FORBIDDEN');
+  // Any register of the store is accepted; one that does not exist is not.
+  await rejected({ register_number: '99' }, 'FORBIDDEN');
   await rejected({ items: '[]' }, /./);
   await rejected({ items: 'no es json' }, 'INVALID_SALE');
   await rejected(

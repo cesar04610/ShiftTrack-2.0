@@ -708,7 +708,7 @@ app.get('/api/v1/snapshot', async (req, res) => {
       if (user.role !== 'employee') {
         result.users = (
           await db.query(
-            'SELECT id,username,name,role,branch_id,active,deleted_at FROM users WHERE branch_id=$1 OR role=$2',
+            'SELECT id,username,name,role,branch_id,active,deleted_at,auth_version FROM users WHERE branch_id=$1 OR role=$2',
             [b.id, 'superadmin'],
           )
         ).rows;

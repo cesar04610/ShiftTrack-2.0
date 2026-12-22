@@ -4,7 +4,7 @@ La aplicación gestiona sucursales, empleados, cajas, asistencia, cortes, provee
 
 Cada sucursal configura sus cajas y la caja de proveedores. Una caja no puede estar ocupada por dos sesiones online. Administradores y superadministradores pueden entrar sin caja; los pagos de proveedores requieren seleccionar la caja configurada. Al elegir caja solo se ofrecen las libres, a empleados y administradores. A estos últimos, si todas están ocupadas se les ofrece una caja virtual, numerada después de la última (4 en una tienda de 3), exclusiva de administradores y una por sucursal. La baja de sucursal y de empleado conserva el historial.
 
-El inicio de sesión online registra asistencia para empleados y administradores con sucursal. La sesión online vence a las nueve horas. La autorización offline nueva se prepara por empleado y equipo y no vence por tiempo. Sin conexión no puede comprobarse la ocupación de caja; los pendientes se sincronizan cuando se recupera la conexión.
+El inicio de sesión online registra asistencia para empleados y administradores con sucursal. La sesión online vence a las nueve horas. La autorización offline nueva se prepara por empleado y equipo y no vence por tiempo. Sin conexión puede elegirse cualquier caja, porque su ocupación no puede comprobarse; los pagos a proveedores requieren la caja de proveedores preparada con conexión. La entrada y la salida sin conexión se registran en el equipo con su hora. Al recuperar la conexión se envían los pendientes y se reabre la sesión sin interrumpir la venta.
 
 La entrada determina el turno del corte: mañana de 05:00 a antes de 15:00; tarde de 15:00 a antes de 05:00 del día siguiente. Las entradas anteriores a las 05:00 corresponden a la tarde del día anterior.
 

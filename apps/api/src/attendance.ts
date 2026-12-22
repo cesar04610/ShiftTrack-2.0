@@ -1,3 +1,4 @@
+import type pg from 'pg';
 import { pool, transaction } from './db.js';
 import { randomUUID } from 'node:crypto';
 import { shiftBusinessDate } from '../../../packages/domain/index.js';
@@ -51,6 +52,68 @@ export async function clockInAtLogin(user: Person) {
       [user.branch_id, randomUUID(), user.id, shiftBusinessDate(new Date(), branch.timezone)],
     );
   });
+}
+
+// An entry captured without Internet, received later. The device proposes its id: the entry it was
+// already in, or a new one. It never overlaps another entry of the same person.
+export async function clockInOffline(
+  db: pg.PoolClient,
+  branch: { id: string; timezone: string },
+  user: Person,
+  id: string,
+  at: string,
+) {
+  if (!tracked(user)) return;
+  await db.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [user.id]);
+  const current = (
+    await db.query(
+      `SELECT c.id,c.clock_out FROM clock_records c
+       WHERE c.user_id=$1 AND c.clock_in<=$2::timestamptz
+         AND c.clock_in>$2::timestamptz-make_interval(hours=>$4)
+         AND (c.id=$3 OR c.clock_out IS NULL OR c.clock_out>=$2::timestamptz-make_interval(mins=>$5))
+         AND NOT EXISTS(SELECT 1 FROM cuts x WHERE x.clock_record_id=c.id)
+       ORDER BY c.clock_in DESC LIMIT 1`,
+      [user.id, at, id, SESSION_HOURS, REOPEN_MINUTES],
+    )
+  ).rows[0];
+  const next = (
+    await db.query(
+      'SELECT min(clock_in) AS at FROM clock_records WHERE user_id=$1 AND clock_in>$2::timestamptz',
+      [user.id, at],
+    )
+  ).rows[0].at;
+  if (current) {
+    // Still working: the exit the server had recorded was not one.
+    if (current.clock_out && !next)
+      await db.query(
+        `UPDATE clock_records SET clock_out=CASE WHEN clock_in+make_interval(hours=>$2)<=now()
+           THEN greatest(clock_out,$3::timestamptz) END WHERE id=$1`,
+        [current.id, SESSION_HOURS, at],
+      );
+    return;
+  }
+  if ((await db.query('SELECT 1 FROM clock_records WHERE id=$1', [id])).rowCount) return;
+  await db.query(
+    `UPDATE clock_records SET clock_out=LEAST($2::timestamptz,clock_in+make_interval(hours=>$3))
+     WHERE user_id=$1 AND clock_out IS NULL AND clock_in<=$2::timestamptz`,
+    [user.id, at, SESSION_HOURS],
+  );
+  // Received late, it ends where the next entry starts or when a session would have expired.
+  await db.query(
+    `INSERT INTO clock_records(branch_id,id,user_id,business_date,clock_in,clock_out)
+     SELECT $1,$2,$3,$4,$5::timestamptz,CASE WHEN e.ends<=now() THEN e.ends END
+     FROM (SELECT LEAST($6::timestamptz,$5::timestamptz+make_interval(hours=>$7)) AS ends) e`,
+    [branch.id, id, user.id, shiftBusinessDate(at, branch.timezone), at, next, SESSION_HOURS],
+  );
+}
+export async function clockOutOffline(db: pg.PoolClient, user: Person, at: string) {
+  if (!tracked(user)) return;
+  await db.query(
+    `UPDATE clock_records SET clock_out=$2::timestamptz WHERE id=(
+       SELECT id FROM clock_records WHERE user_id=$1 AND clock_in<=$2::timestamptz
+         AND clock_in>$2::timestamptz-make_interval(hours=>$3) ORDER BY clock_in DESC LIMIT 1)`,
+    [user.id, at, SESSION_HOURS],
+  );
 }
 
 // Called after a session was revoked: the exit counts only when no other session remains open.

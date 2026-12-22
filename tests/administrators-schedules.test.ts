@@ -301,7 +301,7 @@ test('administradores pueden registrar entrada, corte y pagos; caja normal no au
       () =>
         apply('cut.create', {
           id: randomUUID(),
-          register_number: '3',
+          register_number: '5',
           sales_cents: '1000',
           card_cents: '0',
           declared_cents: '1000',

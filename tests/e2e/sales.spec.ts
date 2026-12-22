@@ -118,7 +118,7 @@ test('ventas de respaldo: catálogo de SICAR, venta con teclado, cobro, venta si
   await page.keyboard.up('Enter');
   await expect(cola).toHaveText('7');
   // A click elsewhere does not stop Enter; with a product selected, Enter adds to that one.
-  await page.getByRole('heading', { name: 'Ventas', exact: true, level: 1 }).click();
+  await page.locator('.pos-total small').click();
   await page.keyboard.press('Enter');
   await expect(cola).toHaveText('8');
   await lines.nth(1).getByText('Tamix Picositas').click();

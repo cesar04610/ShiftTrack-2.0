@@ -7,10 +7,11 @@ import {
   cutAmounts,
   shiftLabel,
   shiftBusinessDate,
+  isAttendance,
   type Command,
   type User,
 } from '../../../packages/domain/index.js';
-import { request, onlineLogin, logoutSession, ApiError } from './api';
+import { request, onlineLogin, logoutSession, hasOnlineSession, probe, ApiError } from './api';
 type Meta = { id: string; value: any };
 export type Pending = {
   id: string;
@@ -119,8 +120,13 @@ async function activateWriter() {
   });
 }
 let onlineCredentials: { user: User; password: string } | null = null;
+// Who signed in without Internet, to connect again by itself when it returns. Memory only.
+let offlineCredentials: { user: User; password: string; refused?: boolean } | null = null;
+// Changes at every sign-out: work that was on its way for the previous person is dropped.
+let signedIn = 0;
 async function prepareEmployee(user: User, password: string, branchId = user.branch_id!) {
   user = { ...user, branch_id: branchId };
+  const turn = signedIn;
   const device = await getDevice(user.branch_id!);
   const username = user.username;
   await activateWriter();
@@ -154,7 +160,7 @@ async function prepareEmployee(user: User, password: string, branchId = user.bra
       key,
       encoding.encode(JSON.stringify({ key: jwk, check: 'shifttrack-v1' })),
     );
-    session = {
+    const prepared: Prepared = {
       username,
       user,
       grant,
@@ -164,9 +170,12 @@ async function prepareEmployee(user: User, password: string, branchId = user.bra
       lastWall: Date.now(),
       offset: Date.parse(grant.body.issued_at) - Date.now(),
     };
-    await db.users.put({ ...session, username: `${user.branch_id}:${username}` });
+    await db.users.put({ ...prepared, username: `${user.branch_id}:${username}` });
     const legacy = await db.users.get(username);
     if (legacy?.user.id === user.id) await db.users.delete(username);
+    assert(turn === signedIn, 'SIGNED_OUT', 'La sesión se cerró.');
+    // Together: a sale being signed right now uses either the previous access or this one.
+    session = prepared;
     privateKey = pair.privateKey;
     clockAnchor = { server: Date.parse(grant.body.issued_at), mono: performance.now() };
     await db.meta.put({ id: 'wall-highwater', value: Date.now() });
@@ -187,6 +196,11 @@ async function prepareEmployee(user: User, password: string, branchId = user.bra
 export function preparedRegister(): number | undefined {
   return session?.grant.body.register_number ?? undefined;
 }
+// Supplier payments follow one chain of balances, so they need the access of that register, which
+// is only given with Internet. Selling and cuts work at any register.
+export function suppliersPrepared() {
+  return !!session?.grant.body.allowed_commands.includes('supplier.ticket.create');
+}
 export async function selectRegister(
   registerNumber: number,
   connected: boolean,
@@ -194,9 +208,9 @@ export async function selectRegister(
 ) {
   if (!connected) {
     assert(
-      session && privateKey && preparedRegister() === registerNumber,
+      session && privateKey && (!requestedBranch || session.user.branch_id === requestedBranch),
       'REGISTER_NOT_PREPARED',
-      'Sin conexión solo puedes usar la caja que preparaste al iniciar sesión con Internet.',
+      'Se fue la conexión antes de elegir caja. Cierra sesión y vuelve a entrar para trabajar sin Internet.',
     );
     await trustedNow();
     return { prepared: true };
@@ -244,12 +258,29 @@ export async function leaveRegister(branchId: string, connected: boolean) {
 
 export async function login(username: string, password: string, branchId?: string) {
   username = username.trim().toLowerCase();
+  const connected = await probe();
+  if (connected) {
+    // An entry captured without Internet must arrive before this sign-in, or the server would
+    // count two entries for the same shift.
+    const waiting = (await db.outbox.toArray()).some(
+      (x) => isAttendance(x.command.type) && (x.state === 'pending' || x.state === 'sending'),
+    );
+    if (waiting)
+      await Promise.race([
+        sync().catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 8_000)),
+      ]);
+  }
   try {
+    // Without an answer from the server nobody waits: this computer already knows the person.
+    if (!connected && (await db.users.toArray()).some((p) => p.user.username === username))
+      throw new ApiError('NETWORK', 'No se pudo conectar con el servidor.');
     const result = await onlineLogin(username, password, branchId),
       device = await getDevice();
     const user = result.user as User;
     clockAnchor = { server: Date.parse(result.server_time), mono: performance.now() };
     onlineCredentials = { user, password };
+    offlineCredentials = null;
     session = null;
     privateKey = null;
     return {
@@ -320,8 +351,105 @@ export async function login(username: string, password: string, branchId?: strin
       throw e;
     }
     await db.meta.put({ id: `attempts:${username}`, value: { count: 0, until: 0 } });
+    offlineCredentials = { user: prepared.user, password };
     return { user: prepared.user, prepared: true, offline: true, sessionEnd: null };
   }
+}
+export const reconnectRefused = () => !!offlineCredentials?.refused;
+let reconnecting: Promise<{ sessionEnd: number | null } | null> | null = null;
+// The Internet returned for someone who signed in without it: opens their session while they keep
+// working with the access of this computer.
+export function reconnect() {
+  const credentials = offlineCredentials;
+  if (!credentials || credentials.refused || hasOnlineSession()) return Promise.resolve(null);
+  return (reconnecting ||= (async () => {
+    try {
+      const { user, password } = credentials;
+      const result = await onlineLogin(
+        user.username,
+        password,
+        user.role === 'superadmin' ? 'owner' : user.branch_id!,
+        (signed) => offlineCredentials === credentials && signed.id === user.id,
+      );
+      if (!result) return null;
+      onlineCredentials = { user: { ...result.user, branch_id: user.branch_id }, password };
+      offlineCredentials = null;
+      return { sessionEnd: result.expires_at ? Date.parse(result.expires_at) : null };
+    } catch (e) {
+      // The password or the account changed meanwhile: what is captured now would be rejected.
+      if (e instanceof ApiError && e.code === 'INVALID_CREDENTIALS') {
+        credentials.refused = true;
+        return null;
+      }
+      throw e;
+    } finally {
+      reconnecting = null;
+    }
+  })());
+}
+const tracked = (user: User) => !!user.branch_id && user.role !== 'superadmin';
+// Signing in without Internet records the entry on this computer. Restarting in the middle of a
+// shift continues the same entry, as signing in does with Internet.
+export async function clockIn(user: User, branchId: string) {
+  if (!tracked(user)) return;
+  const cached = (await db.caches.get(`snapshot:${branchId}:${user.id}`))?.value,
+    now = Date.now();
+  const last = (cached?.clock || [])
+    .filter((r: any) => r.user_id === user.id && Date.parse(r.clock_in) <= now)
+    .sort((a: any, b: any) => Date.parse(b.clock_in) - Date.parse(a.clock_in))[0];
+  const continues =
+    last &&
+    now - Date.parse(last.clock_in) < 9 * 3_600_000 &&
+    (!last.clock_out || now - Date.parse(last.clock_out) < 15 * 60_000) &&
+    !(cached.cuts || []).some(
+      (c: any) =>
+        c.clock_record_id === last.id ||
+        (c.user_id === user.id &&
+          !c.clock_record_id &&
+          Date.parse(c.occurred_at) >= Date.parse(last.clock_in)),
+    );
+  await enqueue('clock.in', { id: continues ? last.id : crypto.randomUUID() }, user, branchId);
+}
+export async function clockOut(user: User, branchId: string) {
+  if (!tracked(user) || !session || !privateKey) return;
+  await enqueue('clock.out', { id: crypto.randomUUID() }, user, branchId);
+}
+function applyClock(clock: any[], c: Command, zone: string) {
+  if (c.type === 'clock.in') {
+    const entry = clock.find((r) => r.id === c.payload.id);
+    if (entry) entry.clock_out = null;
+    else
+      clock.push({
+        id: c.payload.id,
+        branch_id: c.branch_id,
+        user_id: c.actor_user_id,
+        business_date: shiftBusinessDate(c.occurred_at, zone),
+        clock_in: c.occurred_at,
+        clock_out: null,
+      });
+  } else {
+    const open = clock.filter((r) => r.user_id === c.actor_user_id && !r.clock_out);
+    for (const entry of open) entry.clock_out = c.occurred_at;
+  }
+}
+// What this computer needs to open and sell without Internet, and who can already do it.
+export async function offlineReadiness(branchId: string) {
+  const people = [];
+  for (const p of await db.users.toArray()) {
+    if (p.user.branch_id !== branchId) continue;
+    people.push({
+      user_id: p.user.id,
+      auth_version: Number(p.grant.body.auth_version),
+      prepared_at: p.grant.body.issued_at as string,
+      ready: !!(await db.caches.get(`snapshot:${branchId}:${p.user.id}`)),
+    });
+  }
+  return {
+    app: !!navigator.serviceWorker?.controller,
+    products: (await loadCatalog(branchId).catch(() => [])).length,
+    protected: (await navigator.storage?.persisted?.().catch(() => false)) || false,
+    people,
+  };
 }
 export async function trustedNow() {
   assert(
@@ -352,7 +480,9 @@ export function expiresAt() {
   return session?.grant.body.expires_at as string | undefined;
 }
 export async function logout() {
+  signedIn++;
   onlineCredentials = null;
+  offlineCredentials = null;
   privateKey = null;
   session = null;
   clockAnchor = null;
@@ -388,6 +518,7 @@ export async function snapshot(user: User, branchId: string, refresh = true) {
           const local = previous?.shortages.find((x: any) => x.id === p.id);
           if (local) data.shortages.push(local);
         }
+        if (isAttendance(c.type)) applyClock(data.clock, c, data.branch.timezone);
         if (c.type === 'sale.create' && data.sales && !data.sales.some((x: any) => x.id === p.id))
           data.sales.push(localSale(c));
       }
@@ -442,8 +573,11 @@ export async function enqueue(
     'FORBIDDEN',
     'La sesión no corresponde a esta sucursal.',
   );
+  // The access may be renewed while this is being signed: keep the one it started with.
+  const access = session,
+    signingKey = privateKey;
   assert(
-    session.grant.body.allowed_commands.includes(type),
+    access.grant.body.allowed_commands.includes(type) || isAttendance(type),
     'FORBIDDEN',
     'Operación no preparada en este equipo.',
   );
@@ -488,10 +622,9 @@ export async function enqueue(
         'Caja detenida para corrección administrativa. Conecta para recibir la nueva versión.',
       );
       assert(
-        (session!.grant.body.register_access
-          ? session!.grant.body.register_number === b.supplier_register
-          : b.device_id === device.id) &&
-          b.assignment_epoch === session!.grant.body.assignment_epoch,
+        (access.grant.body.register_access
+          ? access.grant.body.register_number === b.supplier_register
+          : b.device_id === device.id) && b.assignment_epoch === access.grant.body.assignment_epoch,
         'DEVICE_NOT_ASSIGNED',
         'Este equipo no administra esta caja.',
       );
@@ -604,8 +737,8 @@ export async function enqueue(
       branch_id: branchId,
       device_id: device.id,
       actor_user_id: user.id,
-      grant_id: session!.grant.body.grant_id,
-      assignment_epoch: session!.grant.body.assignment_epoch,
+      grant_id: access.grant.body.grant_id,
+      assignment_epoch: access.grant.body.assignment_epoch,
       device_seq: supplier ? Number(b.device_seq) + 1 : 0,
       expected_version: b.version,
       occurred_at,
@@ -637,7 +770,7 @@ export async function enqueue(
       payload.clock_record_id = cutClock.id;
       cutAmounts(payload.sales_cents, payload.card_cents, payload.declared_cents);
     }
-    command.signature = await signature(command, privateKey!);
+    command.signature = await signature(command, signingKey);
     if (supplier) {
       b.balance_cents = balance.toString();
       b.version = (BigInt(b.version) + 1n).toString();
@@ -661,6 +794,7 @@ export async function enqueue(
         if (type === 'shortage.create')
           cached.shortages.push({ ...payload, actor_user_id: user.id, occurred_at });
         if (type === 'sale.create') (cached.sales ||= []).push(localSale(command));
+        if (isAttendance(type)) applyClock((cached.clock ||= []), command, b.timezone);
         if (type === 'cut.create')
           cached.cuts.push({
             ...payload,

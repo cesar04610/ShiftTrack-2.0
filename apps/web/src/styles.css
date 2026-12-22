@@ -3228,6 +3228,94 @@ button.cut-fix {
   }
 }
 
+/* En computadora la venta ocupa toda la ventana; la flecha de arriba regresa al menú. */
+.app.full-sale .sidebar {
+  display: none;
+}
+.app.full-sale .workspace {
+  margin-left: 0;
+}
+/* The notices above (pending, no Internet) take their space from the list, never from the total. */
+@media (min-width: 721px) {
+  .app.full-sale .workspace {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+  }
+  .app.full-sale .topbar {
+    flex: none;
+  }
+  .app.full-sale main {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .app.full-sale main > * {
+    flex: none;
+  }
+  .app.full-sale main > .pos {
+    flex: 1 1 0;
+    height: auto;
+    min-height: 330px;
+  }
+  .app.full-sale .pending-panel,
+  .app.full-sale .notice {
+    margin-bottom: 10px;
+  }
+  .app.full-sale .pending-panel[open] {
+    max-height: 40vh;
+    overflow-y: auto;
+  }
+}
+.app.full-sale main {
+  max-width: none;
+}
+.app.full-sale .page-heading {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.app.full-sale .app-footer {
+  display: none;
+}
+.back-to-menu {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.ready-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.ready-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+}
+.ready-list span.missing {
+  color: #b45309;
+}
+.ready-list span.ok {
+  color: var(--accent);
+  font-weight: 600;
+}
+.ready-line {
+  margin: 10px 0 0;
+  font-size: 12px;
+  text-align: center;
+}
+
 /* Ventas de respaldo: pantalla de caja parecida a SICAR, legible a distancia y manejable con teclado. */
 .workspace:has(.pos) main {
   padding-top: 14px;
