@@ -39,22 +39,32 @@ test('productos: alta, modificación, venta con el precio nuevo y eliminación',
   await search.press('Enter');
   await expect(editor.getByRole('heading', { name: 'Nuevo producto' })).toBeVisible();
   await expect(editor.getByLabel('Clave o código de barras')).toHaveValue('7509999');
-  await editor.getByRole('button', { name: 'Guardar producto' }).click();
+  await editor.getByRole('button', { name: 'Guardar', exact: true }).click();
   await expect(editor.getByRole('alert')).toContainText('Escribe la descripción.');
   await editor.getByLabel('Descripción').fill('Jugo de prueba');
-  await editor.getByLabel('Precio de compra', { exact: false }).fill('10');
-  await editor.getByLabel('Ganancia %').fill('50');
-  await expect(editor.getByLabel('Precio de venta', { exact: true })).toHaveValue('15.00');
+  await editor.getByLabel('Precio de compra', { exact: true }).fill('7.81');
+  // The same product as SICAR's window: 7.81 net sold at 9.00.
+  await editor.getByLabel('Precio venta neto 1').fill('9');
+  await expect(editor.getByLabel('% Utilidad del precio 1')).toHaveValue('15.2');
+  await editor.getByLabel('Precio de compra', { exact: true }).fill('10');
+  await editor.getByLabel('% Utilidad del precio 1').fill('50');
+  await expect(editor.getByLabel('Precio venta neto 1')).toHaveValue('15.00');
+  // From 10 pieces on, each one costs 12.50.
+  await editor.getByLabel('Precio venta neto 2').fill('12.50');
+  await editor.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await expect(editor.getByRole('alert')).toContainText('desde cuántas unidades');
+  await editor.getByLabel('Unidades por mayoreo 2').fill('10');
   if (process.env.SHOT_P) await page.screenshot({ path: `${process.env.SHOT_P}-form.png` });
-  await editor.getByRole('button', { name: 'Guardar producto' }).click();
+  await editor.getByRole('button', { name: 'Guardar', exact: true }).click();
   await expect(page.getByText('«Jugo de prueba» se dio de alta.')).toBeVisible();
   await expect(list).toHaveCount(1);
   await expect(list).toContainText('$15.00');
+  await expect(list).toContainText('Desde 10 pzas: $12.50');
 
   await page.getByRole('button', { name: 'Modificar Jugo de prueba' }).click();
   await editor.getByLabel('Descripción').fill('Jugo de mango');
-  await editor.getByLabel('Precio de venta', { exact: true }).fill('18.50');
-  await editor.getByRole('button', { name: 'Guardar producto' }).click();
+  await editor.getByLabel('Precio venta neto 1').fill('18.50');
+  await editor.getByRole('button', { name: 'Guardar', exact: true }).click();
   await expect(page.getByText('«Jugo de mango» quedó guardado.')).toBeVisible();
   await expect(list).toContainText('$18.50');
   if (process.env.SHOT_P) await page.screenshot({ path: `${process.env.SHOT_P}-list.png` });
@@ -90,6 +100,22 @@ test('productos: alta, modificación, venta con el precio nuevo y eliminación',
   await page.keyboard.press('Enter');
   await expect(page.locator('.pos-lines tbody tr')).toContainText('Jugo de mango');
   await expect(page.locator('.pos-total strong')).toHaveText('$18.50');
+  // Wholesale: with 9 pieces the normal price, with 10 all of them at the wholesale one.
+  // An Enter right after a scan belongs to the scanner, so wait like a person would.
+  await page.waitForTimeout(150);
+  await page.keyboard.press('F5');
+  await page.getByLabel('Cantidad de piezas').fill('9');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.pos-total strong')).toHaveText('$166.50');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.pos-total strong')).toHaveText('$125.00');
+  await expect(page.locator('.pos-lines tbody tr')).toContainText('Mayoreo');
+  await expect(page.locator('.pos-lines tbody tr')).toContainText('$12.50');
+  if (process.env.SHOT_P) await page.screenshot({ path: `${process.env.SHOT_P}-sale.png` });
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: /Terminar venta/ }).click();
+  await expect(page.getByRole('dialog', { name: 'Venta registrada' })).toContainText('$125.00');
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Regresar al menú' }).click();
   await page.getByRole('button', { name: 'Cerrar sesión' }).click();
 

@@ -75,6 +75,7 @@ const blank = {
   ieps: false,
   pack_pieces: 1,
   cost_per_pack: false,
+  wholesale: [] as number[][],
 };
 const create = (product: object, token = adminToken, operation_id = randomUUID()) =>
   call('/products', token, { branch_id: branch, operation_id, product: { ...blank, ...product } });
@@ -190,6 +191,7 @@ test('alta: queda en el catálogo de las cajas, no se duplica y rechaza códigos
     0,
     1,
     0,
+    [],
   ]);
   for (const product of [
     { clave: '900' },
@@ -240,6 +242,43 @@ test('modificar: cambia los datos, avisa si otra persona ya lo cambió y acepta 
   a.equal((await edit(fresh, { clave: '300B' })).status, 200);
 });
 
+test('mayoreo: se guarda por producto, llega a las cajas y valida unidades y precios', async () => {
+  const row = await read((await catalog()).byClave.get('900')![0]);
+  for (const wholesale of [
+    [[1000, 1400]],
+    [[2500, 1400]],
+    [[6000, 1600]],
+    [
+      [12000, 1300],
+      [6000, 1400],
+    ],
+    [[6000, 0]],
+  ])
+    a.equal((await edit(row, { wholesale })).status, 400);
+  const wholesale = [
+    [6000, 1400],
+    [24000, 1250],
+  ];
+  a.equal((await edit(row, { wholesale })).status, 200);
+  a.deepEqual((await catalog()).byClave.get('900')![11], wholesale);
+  const version = (await catalog()).version;
+  a.equal((await edit(row, { wholesale })).status, 200);
+  a.equal((await catalog()).version, version);
+  // The normal price cannot be left below the wholesale one.
+  a.equal((await edit(await read(row.id), { price_cents: 1300 })).body.code, 'INVALID_PRICE');
+});
+
+test('generar clave: propone una libre, sin reutilizar la de un producto eliminado', async () => {
+  const next = async () =>
+    (await call(`/products/next-code?branch_id=${branch}`, adminToken)).body.clave;
+  a.equal(await next(), '1001');
+  const made = await create({ clave: '1001', description: 'Temporal' });
+  a.equal(await next(), '1002');
+  await remove(made.body);
+  a.equal(await next(), '1002');
+  a.equal((await call(`/products/next-code?branch_id=${branch}`, employeeToken)).status, 403);
+});
+
 test('eliminar: deja de venderse, conserva la venta sin Internet pendiente y se puede volver a dar de alta', async () => {
   const row = await read((await catalog()).byClave.get('301')![0]);
   a.equal((await remove(row)).status, 200);
@@ -262,7 +301,9 @@ test('eliminar: deja de venderse, conserva la venta sin Internet pendiente y se 
 
 test('importar de SICAR conserva lo hecho a mano y actualiza lo demás', async () => {
   const summary = await importFile([
-    sicarRow('7501', '750100', 'Kermato litro', '31.000000'),
+    sicarRow('7501', '750100', 'Kermato litro', '31.000000', {
+      tiers: ['29.000000', '12.000'],
+    }),
     sicarRow('300', '', 'Galletas', '99.000000'),
     sicarRow('301', '', 'Chicles', '99.000000'),
     sicarRow('900', '', 'Otro nombre', '99.000000'),
@@ -274,6 +315,8 @@ test('importar de SICAR conserva lo hecho a mano y actualiza lo demás', async (
   const now = await catalog();
   a.deepEqual([...now.byClave.keys()].sort(), ['300B', '7501', '900']);
   a.equal(now.byClave.get('7501')![4], 3100);
+  a.deepEqual(now.byClave.get('7501')![11], [[12000, 2900]]);
+  a.equal(now.byClave.get('900')![11].length, 2);
   a.equal(now.byClave.get('300B')![4], 1400);
   a.equal(now.byClave.get('900')![4], 1500);
 });
@@ -288,10 +331,11 @@ test('auditoría: alta, cambio y baja con su detalle', async () => {
   const count = (action: string) => events.filter((e) => e.action === action).length;
   a.deepEqual(
     [count('product.create'), count('product.update'), count('product.delete')],
-    [2, 2, 2],
+    [3, 3, 3],
   );
   const changed = events
     .filter((e) => e.action === 'product.update')
     .flatMap((e) => e.payload.detail);
+  a.ok(changed.some((l: any) => l.value === '— → desde 6 a $14.00 · desde 24 a $12.50'));
   a.ok(changed.some((l: any) => /venta \$12\.00.*→.*venta \$14\.00/.test(l.value)));
 });

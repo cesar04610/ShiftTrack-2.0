@@ -12,7 +12,7 @@ import {
 import { createPortal } from 'react-dom';
 import { Camera, Pencil, Plus, Trash2 } from 'lucide-react';
 import { ApiError, request } from './api';
-import { pesos, useCatalog } from './Sales';
+import { pesos, useCatalog, wholesaleText } from './Sales';
 import { useBackButton } from './MobileSales';
 import type { ScanResult } from './BarcodeScanner';
 import {
@@ -38,8 +38,11 @@ type Values = {
   ieps: boolean;
   pack_pieces: number;
   cost_per_pack: boolean;
+  wholesale: [number, number][];
 };
 type Saved = Values & { id: string; version: string };
+// Price 1 is the normal one; 2 to 4 are charged from `units` on, as in SICAR.
+type Price = { price: string; margin: string; units: string };
 type Draft = {
   clave: string;
   alt: string;
@@ -50,36 +53,80 @@ type Draft = {
   boxed: boolean;
   pack: string;
   costPerPack: boolean;
+  // The purchase price as typed, with taxes when `net`; `base` is what is saved, without them.
   cost: string;
-  price: string;
-  margin: string;
+  net: boolean;
+  base: number | null;
+  prices: Price[];
 };
 type Editor =
   | { mode: 'new'; draft: Draft; operation: string }
   | { mode: 'edit' | 'delete'; saved: Saved; draft: Draft };
+const taxes = (d: Pick<Draft, 'vat' | 'ieps'>) => pieceCost(1, 1, false, d.vat, d.ieps);
+// What one piece (or kilo) costs with taxes, the base of the profit.
 const costOf = (d: Draft) => {
   const pack = d.boxed ? packOf(d.pack) : 1;
-  return pack
-    ? pieceCost(parseAmount(d.cost || '0', 3) ?? 0, pack, d.boxed && d.costPerPack, d.vat, d.ieps)
-    : 0;
+  return pack ? pieceCost(d.base ?? 0, pack, d.boxed && d.costPerPack, d.vat, d.ieps) : 0;
 };
+const baseOf = (d: Draft) => {
+  const typed = parseAmount(d.cost || '0', 3);
+  return typed === null ? null : Math.round(d.net ? typed / taxes(d) : typed);
+};
+const withMargins = (d: Draft): Draft => ({
+  ...d,
+  prices: d.prices.map((p) => ({
+    ...p,
+    margin: marginText(costOf(d), parseAmount(p.price, 2) ?? 0),
+  })),
+});
 const draftOf = (p?: Values, clave = ''): Draft => {
-  const draft: Draft = {
+  const base = p?.cost_mills ?? 0,
+    kind = { vat: p?.vat ?? false, ieps: p?.ieps ?? false },
+    tiers = p?.wholesale ?? [];
+  return withMargins({
     clave: p?.clave ?? clave,
     alt: p?.clave_alterna ?? '',
     description: p?.description ?? '',
     bulk: p?.bulk ?? false,
-    vat: p?.vat ?? false,
-    ieps: p?.ieps ?? false,
+    ...kind,
     boxed: (p?.pack_pieces ?? 1) > 1,
     pack: (p?.pack_pieces ?? 1) > 1 ? String(p!.pack_pieces) : '',
     costPerPack: p?.cost_per_pack ?? false,
-    cost: costText(p?.cost_mills ?? 0),
-    price: priceText(p?.price_cents ?? 0),
-    margin: '',
-  };
-  return { ...draft, margin: marginText(costOf(draft), p?.price_cents ?? 0) };
+    cost: costText(Math.round(base * taxes(kind))),
+    net: true,
+    base,
+    prices: [
+      { price: priceText(p?.price_cents ?? 0), margin: '', units: '' },
+      ...[0, 1, 2].map((i) => ({
+        price: tiers[i] ? priceText(tiers[i][1]) : '',
+        margin: '',
+        units: tiers[i] ? String(tiers[i][0] / 1000) : '',
+      })),
+    ],
+  });
 };
+// The wholesale prices of the form, or what is missing in them.
+function wholesaleOf(d: Draft, normal: number): [number, number][] | string {
+  const tiers: [number, number][] = [];
+  for (const [i, p] of d.prices.entries()) {
+    if (!i) continue;
+    const name = `Precio ${i + 1}`,
+      price = parseAmount(p.price || '0', 2),
+      units = parseAmount(p.units.replace(',', '.') || '0', 3);
+    if (price === null) return `${name}: el precio no es válido.`;
+    if (units === null || units > 9_999_000) return `${name}: las unidades no son válidas.`;
+    if (!price && !units) continue;
+    if (!price) return `${name}: escribe el precio de venta.`;
+    if (!units) return `${name}: escribe desde cuántas unidades se cobra.`;
+    if (!d.bulk && (units % 1000 || units < 2000))
+      return `${name}: las unidades por mayoreo van en piezas enteras, desde 2.`;
+    if (price > normal) return `${name}: no puede ser mayor que el precio 1.`;
+    if (tiers.length && units <= tiers.at(-1)![0])
+      return `${name}: debe pedir más unidades que el precio anterior.`;
+    tiers.push([units, price]);
+  }
+  return tiers;
+}
 const ROWS = 50;
 
 // The products of the branch, to add, change or withdraw them. The list is the catalog kept on the
@@ -164,14 +211,38 @@ export default function ProductList({
     const next = { ...editor.draft, ...patch };
     if (next.bulk) next.boxed = false;
     if (!next.boxed) next.costPerPack = false;
-    const cost = costOf(next);
-    // Typing the profit computes the sale price; any other change recomputes the profit.
+    // The number typed stays; what changes is how much of it are taxes.
+    if ('cost' in patch || 'net' in patch || 'vat' in patch || 'ieps' in patch)
+      next.base = baseOf(next);
+    setEditor({ ...editor, draft: withMargins(next) });
+  }
+  // Typing the profit computes the sale price, and typing the price computes the profit.
+  function updatePrice(at: number, patch: Partial<Price>) {
+    if (!editor) return;
+    setError('');
+    const d = editor.draft,
+      cost = costOf(d),
+      next = { ...d.prices[at], ...patch };
     if ('margin' in patch) {
       const pct = Number(next.margin.replace(',', '.').replace('%', ''));
       if (next.margin.trim() && Number.isFinite(pct) && cost > 0)
         next.price = priceText(priceFromMargin(cost, pct));
-    } else next.margin = marginText(cost, parseAmount(next.price, 2) ?? 0);
-    setEditor({ ...editor, draft: next });
+    } else if ('price' in patch) next.margin = marginText(cost, parseAmount(next.price, 2) ?? 0);
+    setEditor({
+      ...editor,
+      draft: { ...d, prices: d.prices.map((p, i) => (i === at ? next : p)) },
+    });
+  }
+  async function generateCode() {
+    setBusy(true);
+    try {
+      const { clave } = await request(`/products/next-code?branch_id=${branchId}`);
+      update({ clave });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
   }
   async function finish(text: string) {
     setEditor(null);
@@ -199,8 +270,8 @@ export default function ProductList({
     event.preventDefault();
     if (!editor || busy) return;
     const d = editor.draft,
-      cost = parseAmount(d.cost || '0', 3),
-      price = parseAmount(d.price || '0', 2),
+      cost = d.base,
+      price = parseAmount(d.prices[0].price || '0', 2),
       pack = d.boxed ? packOf(d.pack) : 1,
       unpriced = editor.mode !== 'new' && editor.saved.price_cents === 0;
     const problem = !d.clave.trim()
@@ -208,15 +279,17 @@ export default function ProductList({
       : !d.description.trim()
         ? 'Escribe la descripción.'
         : d.boxed && (pack < 2 || pack > 10000)
-          ? 'Escribe cuántas piezas trae la caja (2 o más).'
+          ? 'Escribe en Factor cuántas piezas trae la caja (2 o más).'
           : cost === null || cost > 1_000_000_000
             ? 'El precio de compra no es válido.'
             : price === null || price > 100_000_000
               ? 'El precio de venta no es válido.'
               : !price && !unpriced
-                ? 'Escribe el precio de venta.'
+                ? 'Escribe el precio 1.'
                 : '';
     if (problem) return setError(problem);
+    const wholesale = wholesaleOf(d, price!);
+    if (typeof wholesale === 'string') return setError(wholesale);
     const product: Values = {
       clave: d.clave.trim(),
       clave_alterna: d.alt.trim(),
@@ -228,6 +301,7 @@ export default function ProductList({
       ieps: d.ieps,
       pack_pieces: pack,
       cost_per_pack: d.boxed && d.costPerPack,
+      wholesale,
     };
     if (editor.mode === 'new')
       void send(
@@ -307,6 +381,7 @@ export default function ProductList({
                 <th>Clave alterna</th>
                 <th>Descripción</th>
                 <th>Precio al público</th>
+                <th>Mayoreo</th>
                 <th>Granel</th>
                 <th>Acciones</th>
               </tr>
@@ -318,6 +393,7 @@ export default function ProductList({
                   <td>{p.alt || '—'}</td>
                   <td>{p.description}</td>
                   <td>{p.price > 0 ? pesos(p.price) : 'Sin precio'}</td>
+                  <td>{wholesaleText(p) || '—'}</td>
                   <td>{p.bulk ? 'Sí' : 'No'}</td>
                   <td>
                     <div className="product-actions">
@@ -409,71 +485,129 @@ export default function ProductList({
                 onChange={(e) => update({ description: e.target.value })}
               />
             </label>
-            <div className="product-checks full">
-              {check('Se vende a granel (por kilo)', d.bulk, (bulk) => update({ bulk }))}
-              {check('Lleva IVA', d.vat, (vat) => update({ vat }))}
-              {check('Lleva IEPS', d.ieps, (ieps) => update({ ieps }))}
-              {!d.bulk &&
-                check('El proveedor lo vende en caja', d.boxed, (boxed) =>
-                  update({ boxed, costPerPack: boxed }),
-                )}
-            </div>
-            {d.boxed && (
-              <>
-                <label>
-                  Piezas por caja
-                  <input
-                    value={d.pack}
-                    inputMode="numeric"
-                    autoComplete="off"
-                    onChange={(e) => update({ pack: e.target.value })}
-                  />
-                </label>
-                <label>
-                  El precio de compra es
-                  <select
-                    value={d.costPerPack ? 'box' : 'piece'}
-                    onChange={(e) => update({ costPerPack: e.target.value === 'box' })}
-                  >
-                    <option value="box">Por caja</option>
-                    <option value="piece">Por pieza</option>
-                  </select>
-                </label>
-              </>
-            )}
-            <div className="product-prices full">
+            <div className="product-units full">
               <label>
-                Precio de compra (sin impuestos)
+                Unidad de compra
+                <select
+                  value={d.bulk ? 'KG' : d.boxed ? 'CAJA' : 'PZA'}
+                  disabled={d.bulk}
+                  onChange={(e) => {
+                    const boxed = e.target.value === 'CAJA';
+                    update({ boxed, costPerPack: boxed });
+                  }}
+                >
+                  {d.bulk && <option value="KG">KG</option>}
+                  <option value="PZA">PZA</option>
+                  <option value="CAJA">CAJA</option>
+                </select>
+              </label>
+              <label>
+                Unidad de venta
+                <select
+                  value={d.bulk ? 'KG' : 'PZA'}
+                  onChange={(e) => update({ bulk: e.target.value === 'KG' })}
+                >
+                  <option value="PZA">PZA</option>
+                  <option value="KG">KG (a granel)</option>
+                </select>
+              </label>
+              <label>
+                {d.boxed ? 'Factor (piezas por caja)' : 'Factor'}
                 <input
+                  value={d.boxed ? d.pack : '1'}
+                  disabled={!d.boxed}
+                  inputMode="numeric"
+                  autoComplete="off"
+                  onChange={(e) => update({ pack: e.target.value })}
+                />
+              </label>
+            </div>
+            <h3 className="full">Precios de venta</h3>
+            <fieldset className="product-taxes">
+              <legend>Impuestos</legend>
+              {check('IVA', d.vat, (vat) => update({ vat }))}
+              {check('IEPS', d.ieps, (ieps) => update({ ieps }))}
+            </fieldset>
+            <div className="product-cost">
+              <label htmlFor={`${title}-cost`}>Precio de compra</label>
+              <div>
+                <input
+                  id={`${title}-cost`}
                   value={d.cost}
                   inputMode="decimal"
                   autoComplete="off"
                   placeholder="0.00"
                   onChange={(e) => update({ cost: e.target.value })}
                 />
-              </label>
-              <label>
-                Ganancia %
-                <input
-                  value={d.margin}
-                  inputMode="decimal"
-                  autoComplete="off"
-                  onChange={(e) => update({ margin: e.target.value })}
-                />
-              </label>
-              <label>
-                {d.bulk ? 'Precio de venta por kilo' : 'Precio de venta'}
-                <input
-                  value={d.price}
-                  inputMode="decimal"
-                  autoComplete="off"
-                  placeholder="0.00"
-                  onChange={(e) => update({ price: e.target.value })}
-                />
-              </label>
+                {d.boxed ? (
+                  <select
+                    aria-label="El precio de compra es"
+                    value={d.costPerPack ? 'box' : 'piece'}
+                    onChange={(e) => update({ costPerPack: e.target.value === 'box' })}
+                  >
+                    <option value="box">x CAJA</option>
+                    <option value="piece">x PZA</option>
+                  </select>
+                ) : (
+                  <span>x {d.bulk ? 'KG' : 'PZA'}</span>
+                )}
+                {check('Neto', d.net, (net) => update({ net }))}
+              </div>
+              <small>
+                {d.net ? 'Neto: con impuestos. ' : ''}Sin impuestos: $
+                {((d.base ?? 0) / 1000).toFixed(3)}
+              </small>
+            </div>
+            <div className="product-prices full">
+              {d.prices.map((p, i) => (
+                <fieldset key={i}>
+                  <legend>Precio {i + 1}</legend>
+                  <label>
+                    % Utilidad
+                    <input
+                      aria-label={`% Utilidad del precio ${i + 1}`}
+                      value={p.margin}
+                      inputMode="decimal"
+                      autoComplete="off"
+                      placeholder="0"
+                      onChange={(e) => updatePrice(i, { margin: e.target.value })}
+                    />
+                  </label>
+                  <p>
+                    Precio venta
+                    <output>
+                      {((parseAmount(p.price || '0', 2) ?? 0) / 100 / taxes(d)).toFixed(2)}
+                    </output>
+                  </p>
+                  <label>
+                    Precio venta neto
+                    <input
+                      aria-label={`Precio venta neto ${i + 1}`}
+                      value={p.price}
+                      inputMode="decimal"
+                      autoComplete="off"
+                      placeholder="0.00"
+                      onChange={(e) => updatePrice(i, { price: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Unidades por mayoreo
+                    <input
+                      aria-label={`Unidades por mayoreo ${i + 1}`}
+                      value={p.units}
+                      disabled={!i}
+                      inputMode={d.bulk ? 'decimal' : 'numeric'}
+                      autoComplete="off"
+                      placeholder="0"
+                      onChange={(e) => updatePrice(i, { units: e.target.value })}
+                    />
+                  </label>
+                </fieldset>
+              ))}
             </div>
             <p className="muted full">
-              El precio de venta es lo que paga el cliente, con impuestos incluidos.
+              Precio venta neto es lo que paga el cliente, con impuestos. Al vender las unidades por
+              mayoreo o más, todas se cobran a ese precio.
             </p>
           </form>
         )}
@@ -483,6 +617,16 @@ export default function ProductList({
           </div>
         )}
         <div className="product-buttons">
+          {editor?.mode === 'new' && (
+            <button
+              type="button"
+              className="secondary product-generate"
+              disabled={busy}
+              onClick={() => void generateCode()}
+            >
+              Generar clave
+            </button>
+          )}
           <button type="button" className="secondary" disabled={busy} onClick={close}>
             Cancelar
           </button>
@@ -503,7 +647,7 @@ export default function ProductList({
             </button>
           ) : (
             <button type="submit" form={`${title}-form`} className="primary" disabled={busy}>
-              {busy ? 'Guardando…' : 'Guardar producto'}
+              {busy ? 'Guardando…' : 'Guardar'}
             </button>
           )}
         </div>

@@ -7,7 +7,9 @@ import {
   addLine,
   carts,
   kilosWarning,
-  lineTotal,
+  lineAmount,
+  unitPrice,
+  wholesaleText,
   parseKilos,
   pesos,
   quantityLabel,
@@ -99,7 +101,7 @@ export default function MobileSales({
     setLinesState(next);
   };
   const id = useId();
-  const total = lines.reduce((sum, l) => sum + lineTotal(l.quantity, l.product.price), 0),
+  const total = lines.reduce((sum, l) => sum + lineAmount(l), 0),
     pieces = lines.reduce((sum, l) => sum + (l.product.bulk ? 1 : l.quantity / 1000), 0);
   const results = useMemo(
     () => (layer?.type === 'search' ? index.search(query, 40) : []),
@@ -199,7 +201,9 @@ export default function MobileSales({
         payment,
         total_cents: String(total),
         received_cents: String(receivedCents),
-        items: JSON.stringify(lines.map((l) => [l.product.id, l.quantity, l.product.price])),
+        items: JSON.stringify(
+          lines.map((l) => [l.product.id, l.quantity, unitPrice(l.product, l.quantity)]),
+        ),
       });
       setLines([]);
       setLayer({ type: 'done', total, received: receivedCents, payment });
@@ -259,13 +263,12 @@ export default function MobileSales({
               <div className="m-line-info">
                 <strong>{line.product.description}</strong>
                 <small>
-                  {line.product.clave} · {pesos(line.product.price)}
+                  {line.product.clave} · {pesos(unitPrice(line.product, line.quantity))}
                   {line.product.bulk ? ' el kilo' : ''}
+                  {unitPrice(line.product, line.quantity) < line.product.price ? ' · Mayoreo' : ''}
                 </small>
               </div>
-              <span className="m-line-total">
-                {pesos(lineTotal(line.quantity, line.product.price))}
-              </span>
+              <span className="m-line-total">{pesos(lineAmount(line))}</span>
               <div className="m-line-actions">
                 {line.product.bulk ? (
                   <button
@@ -403,6 +406,7 @@ export default function MobileSales({
                         <small>
                           {p.clave}
                           {p.bulk ? ' · Granel, precio por kilo' : ''}
+                          {p.wholesale.length ? ` · ${wholesaleText(p)}` : ''}
                         </small>
                       </span>
                       <b>{p.price > 0 ? pesos(p.price) : 'Sin precio'}</b>
@@ -465,7 +469,9 @@ export default function MobileSales({
                     <>
                       {editing.product.bulk && <>{(newQuantity / 1000).toFixed(3)} kg · </>}
                       Importe:{' '}
-                      <strong>{pesos(lineTotal(newQuantity, editing.product.price))}</strong>
+                      <strong>
+                        {pesos(lineAmount({ product: editing.product, quantity: newQuantity }))}
+                      </strong>
                     </>
                   ) : editing.product.bulk ? (
                     'Escribe los kilos: 0.3 son 300 gramos, 0.5 es medio kilo.'

@@ -301,7 +301,7 @@ ticketCapture.post('/supplier-tickets/:id/capture', async (req, res) => {
                ON CONFLICT (branch_id,lower(clave)) DO UPDATE SET clave=EXCLUDED.clave,clave_alterna='',
                  description=EXCLUDED.description,price_cents=EXCLUDED.price_cents,
                  cost_mills=EXCLUDED.cost_mills,bulk=EXCLUDED.bulk,vat=EXCLUDED.vat,ieps=EXCLUDED.ieps,
-                 pack_pieces=EXCLUDED.pack_pieces,cost_per_pack=EXCLUDED.cost_per_pack,
+                 pack_pieces=EXCLUDED.pack_pieces,cost_per_pack=EXCLUDED.cost_per_pack,wholesale='[]',
                  active=true,updated_at=now()
                RETURNING id,clave,description,bulk`,
               [

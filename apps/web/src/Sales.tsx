@@ -24,6 +24,21 @@ const fold = (value: string) => value.normalize('NFD').replace(/[̀-ͯ]/g, '').t
 // Quantities are thousandths: 1000 is one piece or one kilo.
 export const lineTotal = (quantity: number, price: number) =>
   Math.floor((quantity * price + 500) / 1000);
+// The price of each unit in a line: from the wholesale units on, the whole line is charged at that
+// price, as in SICAR. A wholesale price left above the normal one is never charged.
+export const unitPrice = (product: CatalogProduct, quantity: number) =>
+  Math.min(
+    product.price,
+    product.wholesale.filter(([units]) => quantity >= units).at(-1)?.[1] ?? product.price,
+  );
+export const lineAmount = (line: { product: CatalogProduct; quantity: number }) =>
+  lineTotal(line.quantity, unitPrice(line.product, line.quantity));
+export const wholesaleText = (product: Pick<CatalogProduct, 'wholesale' | 'bulk'>) =>
+  product.wholesale
+    .map(
+      ([units, cents]) => `Desde ${units / 1000} ${product.bulk ? 'kg' : 'pzas'}: ${pesos(cents)}`,
+    )
+    .join(' · ');
 export const quantityLabel = (line: { product: CatalogProduct; quantity: number }) =>
   line.product.bulk
     ? `${(line.quantity / 1000).toFixed(3)} kg`
@@ -228,7 +243,7 @@ function DesktopSales({
     receivedInput = useRef<HTMLInputElement>(null),
     finishButton = useRef<HTMLButtonElement>(null),
     inputId = useId();
-  const total = lines.reduce((sum, l) => sum + lineTotal(l.quantity, l.product.price), 0);
+  const total = lines.reduce((sum, l) => sum + lineAmount(l), 0);
   const results = useMemo(
     () => (modal?.type === 'search' ? index.search(query) : []),
     [modal, query, index],
@@ -343,7 +358,9 @@ function DesktopSales({
         payment,
         total_cents: String(total),
         received_cents: String(receivedCents),
-        items: JSON.stringify(lines.map((l) => [l.product.id, l.quantity, l.product.price])),
+        items: JSON.stringify(
+          lines.map((l) => [l.product.id, l.quantity, unitPrice(l.product, l.quantity)]),
+        ),
       });
       setLines([]);
       setSelected(null);
@@ -497,8 +514,13 @@ function DesktopSales({
                 </td>
                 <td>{line.product.clave}</td>
                 <td>{line.product.description}</td>
-                <td className="number">{pesos(line.product.price)}</td>
-                <td className="number">{pesos(lineTotal(line.quantity, line.product.price))}</td>
+                <td className="number">
+                  {unitPrice(line.product, line.quantity) < line.product.price && (
+                    <em className="pos-tag">Mayoreo</em>
+                  )}{' '}
+                  {pesos(unitPrice(line.product, line.quantity))}
+                </td>
+                <td className="number">{pesos(lineAmount(line))}</td>
               </tr>
             ))}
           </tbody>
@@ -578,6 +600,9 @@ function DesktopSales({
                     <td>
                       {p.description}
                       {p.bulk && <em className="pos-tag">Granel</em>}
+                      {p.wholesale.length > 0 && (
+                        <small className="pos-wholesale">{wholesaleText(p)}</small>
+                      )}
                     </td>
                     <td className="number">{p.price > 0 ? pesos(p.price) : 'Sin precio'}</td>
                   </tr>
@@ -617,7 +642,13 @@ function DesktopSales({
               {newQuantity > 0 ? (
                 <>
                   {editing.product.bulk && <>{(newQuantity / 1000).toFixed(3)} kg · </>}
-                  Importe: <strong>{pesos(lineTotal(newQuantity, editing.product.price))}</strong>
+                  {unitPrice(editing.product, newQuantity) < editing.product.price && (
+                    <>Mayoreo a {pesos(unitPrice(editing.product, newQuantity))} · </>
+                  )}
+                  Importe:{' '}
+                  <strong>
+                    {pesos(lineAmount({ product: editing.product, quantity: newQuantity }))}
+                  </strong>
                 </>
               ) : editing.product.bulk ? (
                 'Escribe los kilos: 0.3 son 300 gramos, 0.5 es medio kilo.'
@@ -798,6 +829,7 @@ type Preview = {
     | 'removed'
     | 'kept'
     | 'bulk'
+    | 'wholesale'
     | 'unpriced'
     | 'uneven'
     | 'invalid',
@@ -805,6 +837,7 @@ type Preview = {
   >;
   invalid: { row: number; clave: string; description: string; message: string }[];
   uneven: { row: number; clave: string; description: string; message: string }[];
+  wholesale_issues: { row: number; clave: string; description: string; message: string }[];
   sample: { clave: string; description: string; price_cents: string; bulk: boolean }[];
 };
 const count = (n: number) => n.toLocaleString('es-MX');
@@ -932,10 +965,11 @@ function CatalogImport({
           aquí ese archivo <strong>.xls</strong> tal como sale, sin modificarlo.
         </p>
         <p>
-          Solo se guardan clave, clave alterna, descripción, precio 1 y si se vende a granel. Al
-          precio se le suman IVA (16%) e IEPS (8%) cuando el artículo los tiene marcados. El archivo
-          reemplaza al catálogo: lo que ya no venga en él deja de venderse. No cambia los productos
-          que agregaste, modificaste o eliminaste a mano en Mostrador.
+          Solo se guardan clave, clave alterna, descripción, precio 1, precios de mayoreo (2 a 4) y
+          si se vende a granel. A los precios se les suman IVA (16%) e IEPS (8%) cuando el artículo
+          los tiene marcados. El archivo reemplaza al catálogo: lo que ya no venga en él deja de
+          venderse. No cambia los productos que agregaste, modificaste o eliminaste a mano en
+          Mostrador.
         </p>
         <div className="field import-file">
           <label htmlFor={`${title}-file`}>Archivo de SICAR (.xls · hasta 8 MB)</label>
@@ -981,7 +1015,7 @@ function CatalogImport({
               <p>
                 <strong>{count(s.total)} productos</strong> en el archivo: {count(s.new)} nuevos,{' '}
                 {count(s.changed)} con cambios y {count(s.unchanged)} sin cambios. {count(s.bulk)}{' '}
-                se venden a granel.
+                se venden a granel y {count(s.wholesale)} tienen precio de mayoreo.
               </p>
               <ul>
                 {s.removed > 0 && (
@@ -1017,6 +1051,7 @@ function CatalogImport({
             </div>
             {issues('Filas que se omitirán', preview.invalid, true)}
             {issues('Precios con centavos poco comunes', preview.uneven)}
+            {issues('Precios de mayoreo que no se aplicarán', preview.wholesale_issues, true)}
             <details className="import-issues">
               <summary>Muestra de cómo quedan los primeros productos</summary>
               <div className="table-wrap import-preview">

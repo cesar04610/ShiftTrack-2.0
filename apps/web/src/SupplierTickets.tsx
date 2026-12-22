@@ -15,7 +15,7 @@ import { Camera, Check, ClipboardList, ImagePlus, Trash2, X } from 'lucide-react
 import { money } from '../../../packages/domain/index.js';
 import { ApiError, imageUrl, request, uploadTicketPhoto } from './api';
 import type { CatalogProduct } from './offline';
-import { useCatalog } from './Sales';
+import { useCatalog, wholesaleText } from './Sales';
 import { useBackButton } from './MobileSales';
 import type { ScanResult } from './BarcodeScanner';
 
@@ -606,6 +606,12 @@ export function TicketCaptureScreen({
             </div>
           )}
         </dl>
+        {!!d.product?.wholesale.length && (
+          <p className="inv-hint">
+            Mayoreo: {wholesaleText(d.product)}. No cambia al capturar; un administrador lo ajusta
+            en Productos.
+          </p>
+        )}
         {!d.product && (
           <>
             <label htmlFor={ids.name}>Descripción</label>

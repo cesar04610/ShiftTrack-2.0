@@ -33,6 +33,11 @@ const amount = (v: unknown) => {
 const pesos = (c: unknown) => `$${(Number(c) / 100).toFixed(2)}`,
   buy = (m: unknown) => `$${(Number(m) / 1000).toFixed(3).replace(/0$/, '')}`;
 // Purchase price, taxes and supplier box of a product, as the catalog keeps them.
+// Wholesale prices: from how many units and at what price each.
+const wholesaleTerms = (tiers: unknown) =>
+  ((tiers as [number, number][]) || [])
+    .map(([units, cents]) => `desde ${units / 1000} a ${pesos(cents)}`)
+    .join(' · ');
 const productTerms = (f: any) =>
   [
     `compra ${buy(f.cost_mills)}${f.cost_per_pack ? ' por caja' : ''}`,
@@ -215,6 +220,7 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
       add('Producto', `${p.clave} · ${p.description}`);
       add('Clave alterna', p.clave_alterna);
       add('Precios', productTerms(p));
+      add('Mayoreo', wholesaleTerms(p.wholesale));
       add('A granel', p.bulk ? 'Sí' : 'No');
       break;
     case 'product.update': {
@@ -227,6 +233,7 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
       change('Clave alterna', old.clave_alterna, now.clave_alterna);
       change('Descripción', old.description, now.description);
       change('Precios', productTerms(old), productTerms(now));
+      change('Mayoreo', wholesaleTerms(old.wholesale), wholesaleTerms(now.wholesale));
       change('A granel', old.bulk ? 'Sí' : 'No', now.bulk ? 'Sí' : 'No');
       break;
     }

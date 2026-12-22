@@ -180,6 +180,7 @@ test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 
       bulk: false,
       vat: false,
       ieps: true,
+      wholesale: [],
     },
     {
       clave: '1000',
@@ -190,6 +191,7 @@ test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 
       bulk: true,
       vat: false,
       ieps: false,
+      wholesale: [],
     },
     {
       clave: '500',
@@ -200,6 +202,7 @@ test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 
       bulk: false,
       vat: false,
       ieps: false,
+      wholesale: [],
     },
   ]);
   a.equal(parsed.unpriced, 1);
@@ -221,6 +224,35 @@ test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 
   );
 });
 
+test('catálogo SICAR: precios de mayoreo con impuestos, y se descartan los que no tienen sentido', () => {
+  const tiers = (rows: string[], price = '20.000000', flags = {}) => {
+    const parsed = parseCatalog(
+      sicarFile([sicarRow('1', '', 'Uno', price, { tiers: rows, ...flags })]),
+    );
+    return [parsed.products[0].wholesale, parsed.wholesaleIssues.length];
+  };
+  a.deepEqual(tiers(['18.000000', '6.000', '17.000000', '24.000']), [
+    [
+      [6000, 1800],
+      [24000, 1700],
+    ],
+    0,
+  ]);
+  a.deepEqual(tiers(['10.000000', '6.000'], '20.000000', { vat: true }), [[[6000, 1160]], 0]);
+  // Cheese by weight: the price may go up again at a second amount.
+  a.deepEqual(tiers(['15.000000', '0.500', '16.000000', '0.900'], '18.000000', { bulk: true }), [
+    [
+      [500, 1500],
+      [900, 1600],
+    ],
+    0,
+  ]);
+  a.deepEqual(tiers(['21.000000', '2.000']), [[], 1]);
+  a.deepEqual(tiers(['15.000000', '1.000']), [[], 1]);
+  a.deepEqual(tiers(['15.000000', '0.000', '0.000000', '240.000']), [[], 0]);
+  a.deepEqual(tiers(['13.000000', '12.000', '13.040000', '12.000']), [[[12000, 1300]], 0]);
+});
+
 test('importación: vista previa sin guardar, permisos, confirmación idempotente y reemplazo', async () => {
   const file = catalog();
   a.equal((await upload(file, 'preview', employeeToken)).status, 403);
@@ -235,6 +267,7 @@ test('importación: vista previa sin guardar, permisos, confirmación idempotent
     removed: 0,
     kept: 0,
     bulk: 1,
+    wholesale: 0,
     unpriced: 1,
     uneven: 0,
     invalid: 0,
@@ -279,6 +312,7 @@ test('importación: vista previa sin guardar, permisos, confirmación idempotent
     1,
     1,
     0,
+    [],
   ]);
   a.deepEqual((await get(`/products?branch_id=${branch}&version=1`, employeeToken)).body, {
     version: 1,

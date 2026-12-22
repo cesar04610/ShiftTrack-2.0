@@ -6,6 +6,7 @@ import { assert } from '../../../packages/domain/index.js';
 import { identity } from './security.js';
 import { writeAudit } from './audit-detail.js';
 import { admin, context, transaction } from './db.js';
+import { wholesaleProblem, type Wholesale } from './sales.js';
 
 // Products added, changed or withdrawn by hand by an administrator. A withdrawn product is only
 // deactivated: past sales, counts and tickets still name it. What is touched here is kept by the
@@ -22,14 +23,24 @@ const fields = z
     ieps: z.boolean(),
     pack_pieces: z.number().int().min(1).max(10_000),
     cost_per_pack: z.boolean(),
+    wholesale: z
+      .array(
+        z.tuple([
+          z.number().int().positive().max(9_999_000),
+          z.number().int().positive().max(100_000_000),
+        ]),
+      )
+      .max(3)
+      .default([]),
   })
   .strict();
 type Fields = z.infer<typeof fields>;
 const names = Object.keys(fields.shape) as (keyof Fields)[];
 const columns = `id,clave,clave_alterna,description,price_cents::int AS price_cents,
-  cost_mills::int AS cost_mills,bulk,vat,ieps,pack_pieces,cost_per_pack,active,
+  cost_mills::int AS cost_mills,bulk,vat,ieps,pack_pieces,cost_per_pack,wholesale,active,
   updated_at::text AS version`;
-const valuesOf = (p: Fields) => names.map((name) => p[name]);
+const plain = (v: unknown) => (Array.isArray(v) ? JSON.stringify(v) : v);
+const valuesOf = (p: Fields) => names.map((name) => plain(p[name]));
 const pick = (row: any) => Object.fromEntries(names.map((name) => [name, row[name]])) as Fields;
 
 function clean(input: Fields): Fields {
@@ -51,6 +62,8 @@ function clean(input: Fields): Fields {
     'Escribe cuántas piezas trae la caja.',
     400,
   );
+  const problem = wholesaleProblem(p.wholesale as Wholesale, p.price_cents, p.bulk);
+  assert(!problem, 'INVALID_PRICE', problem, 400);
   return p;
 }
 // Imports and edits of the same catalog are saved one after the other.
@@ -92,6 +105,29 @@ async function lockedProduct(db: pg.PoolClient, id: string) {
 const CHANGED = 'Otra persona cambió este producto. Ciérralo y ábrelo de nuevo para ver lo actual.';
 
 export const products = express.Router();
+// A short code for products without a barcode. Codes of withdrawn products are not reused: adding
+// one of them would bring that product back.
+products.get('/products/next-code', async (req, res) => {
+  const user = await identity(req.headers.authorization);
+  admin(user);
+  const branch = await context(user, req.query.branch_id as string, true);
+  res.json(
+    await transaction(branch.id, async (db) => {
+      const used = new Set(
+        (
+          await db.query(
+            `SELECT ltrim(code,'0') AS code FROM products,
+               unnest(ARRAY[clave,clave_alterna]||coalesce(kept_claves,'{}')) AS code
+             WHERE code ~ '^[0-9]{1,8}$'`,
+          )
+        ).rows.map((r) => r.code),
+      );
+      let next = 1001;
+      while (used.has(String(next))) next++;
+      return { clave: String(next) };
+    }),
+  );
+});
 // The current data of a product, read before editing it: the copy on the device may be old.
 products.get('/products/:id', async (req, res) => {
   const user = await identity(req.headers.authorization);
@@ -178,7 +214,7 @@ products.post('/products/:id', async (req, res) => {
       const old = await lockedProduct(db, id);
       assert(old.active, 'NOT_FOUND', 'Este producto ya no está en el catálogo.', 404);
       // Nothing to change, or a retry of what was already saved.
-      if (names.every((name) => old[name] === p[name])) return old;
+      if (names.every((name) => plain(old[name]) === plain(p[name]))) return old;
       assert(old.version === input.version, 'VERSION_CONFLICT', CHANGED, 409);
       // SICAR brings some products without a price: the rest of their data can still be corrected.
       assert(

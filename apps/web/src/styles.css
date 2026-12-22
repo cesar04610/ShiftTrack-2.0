@@ -5136,17 +5136,91 @@ html.m-pos-page body {
   border-color: #b42318;
 }
 .product-dialog {
-  width: min(680px, calc(100vw - 32px));
+  width: min(860px, calc(100vw - 32px));
+  max-height: calc(100dvh - 24px);
+  padding: 18px 24px;
 }
-.product-form,
-.product-prices {
+.product-form {
   display: grid;
   grid-template-columns: 1fr 1fr;
+  gap: 10px 14px;
+}
+.product-form h3 {
+  margin: 4px 0 0;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+  text-align: center;
+  font-size: 14px;
+}
+.product-form fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.product-form legend {
+  padding: 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+.product-units,
+.product-prices {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
   gap: 14px;
 }
 .product-prices {
-  grid-template-columns: repeat(3, 1fr);
-  align-items: end;
+  grid-template-columns: repeat(4, 1fr);
+}
+.product-form .product-taxes {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 16px 24px;
+}
+.product-taxes legend {
+  margin-bottom: 12px;
+}
+.product-prices fieldset {
+  display: grid;
+  gap: 8px;
+}
+.product-prices legend {
+  margin-bottom: 8px;
+}
+.product-form .product-prices p {
+  display: flex;
+  justify-content: space-between;
+  margin: 0;
+  font-size: 13px;
+}
+.product-prices input {
+  text-align: right;
+}
+.product-cost > label {
+  margin-bottom: 6px;
+}
+.product-cost > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.product-cost > div > input {
+  flex: 1 1 90px;
+}
+.product-cost > div > select {
+  flex: 0 0 104px;
+}
+.product-cost span {
+  white-space: nowrap;
+}
+.product-cost small {
+  color: var(--muted);
+}
+.product-form input:disabled,
+.product-form select:disabled {
+  background: #eef2f6;
+  color: var(--muted);
 }
 .product-form h2,
 .product-form .full {
@@ -5166,21 +5240,23 @@ html.m-pos-page body {
 .product-form select {
   width: 100%;
   min-width: 0;
-  height: 44px;
+  height: 40px;
   font-size: 16px;
 }
-.product-checks {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px 20px;
-}
-.product-checks label {
+.product-form label:has(> input[type='checkbox']) {
   flex-direction: row;
   align-items: center;
 }
-.product-checks input {
+.product-form input[type='checkbox'] {
   width: 20px;
   height: 20px;
+}
+.product-generate {
+  margin-right: auto;
+}
+.pos-wholesale {
+  display: block;
+  color: #b45309;
 }
 .product-buttons {
   display: flex;
@@ -5188,9 +5264,12 @@ html.m-pos-page body {
   gap: 10px;
   margin-top: 20px;
 }
-@media (max-width: 560px) {
-  .product-form,
-  .product-prices {
+@media (max-width: 640px) {
+  .product-form {
     grid-template-columns: 1fr;
+  }
+  .product-units,
+  .product-prices {
+    grid-template-columns: 1fr 1fr;
   }
 }

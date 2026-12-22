@@ -185,7 +185,7 @@ test('catálogo: se importa el precio de compra de SICAR y viaja a los equipos',
   const catalog = await call(`/products?branch_id=${branch}`, employeeToken);
   a.equal(catalog.body.products.find((p: any[]) => p[1] === '7503')[6], 3333);
   // IVA and IEPS of the product, from the IMPUESTO and IMP IEPS columns of SICAR.
-  a.deepEqual(catalog.body.products.find((p: any[]) => p[1] === '7506').slice(7), [1, 1, 1, 0]);
+  a.deepEqual(catalog.body.products.find((p: any[]) => p[1] === '7506').slice(7), [1, 1, 1, 0, []]);
 });
 
 test('captura: cuadra con el ticket, suma al inventario y no se captura dos veces', async () => {
@@ -412,6 +412,7 @@ test('captura: producto nuevo y precios cambiados quedan en el catálogo con su 
     0,
     1,
     0,
+    [],
   ]);
   const audit = (
     await db.query(
@@ -556,10 +557,16 @@ test('compra por caja: las cajas entran como piezas y el precio por caja cuadra 
   ).rows[0].id;
   a.equal(await stock('7509000'), '48000');
   const catalog = await call(`/products?branch_id=${branch}`, employeeToken);
-  a.deepEqual(
-    catalog.body.products.find((p: any[]) => p[1] === '7509000').slice(4),
-    [400, 0, 52060, 0, 0, 24, 1],
-  );
+  a.deepEqual(catalog.body.products.find((p: any[]) => p[1] === '7509000').slice(4), [
+    400,
+    0,
+    52060,
+    0,
+    0,
+    24,
+    1,
+    [],
+  ]);
   const detail = await call(`/supplier-tickets/${id}/capture?branch_id=${branch}`, adminToken);
   a.deepEqual(
     [

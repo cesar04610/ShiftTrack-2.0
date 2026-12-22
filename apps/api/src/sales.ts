@@ -29,7 +29,21 @@ type Product = {
   bulk: boolean;
   vat: boolean;
   ieps: boolean;
+  wholesale: Wholesale;
 };
+// Prices 2 to 4 of SICAR: [units in thousandths, price in cents], from fewer to more units.
+export type Wholesale = [number, number][];
+// What is wrong with some wholesale prices, or '' when they can be used.
+export function wholesaleProblem(tiers: Wholesale, price: number, bulk: boolean) {
+  for (const [i, [units, cents]] of tiers.entries()) {
+    if (!bulk && (units < 2000 || units % 1000))
+      return 'El mayoreo por pieza va en números enteros, desde 2 piezas.';
+    if (i && units <= tiers[i - 1][0])
+      return 'Cada precio de mayoreo debe pedir más unidades que el anterior.';
+    if (cents > price) return 'El precio de mayoreo no puede ser mayor que el precio 1.';
+  }
+  return '';
+}
 type Issue = { row: number; clave: string; description: string; message: string };
 const header = (value: XlsCell) =>
   String(value ?? '')
@@ -40,12 +54,27 @@ const header = (value: XlsCell) =>
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 type Column =
-  'clave' | 'clave_alterna' | 'description' | 'price' | 'cost' | 'bulk' | 'vat' | 'ieps';
+  | 'clave'
+  | 'clave_alterna'
+  | 'description'
+  | 'price'
+  | 'cost'
+  | 'bulk'
+  | 'vat'
+  | 'ieps'
+  | `price${2 | 3 | 4}`
+  | `units${2 | 3 | 4}`;
 const columns: Record<Column, string[]> = {
   clave: ['clave'],
   clave_alterna: ['clave alterna'],
   description: ['descripcion'],
   price: ['precio 1'],
+  price2: ['precio 2'],
+  units2: ['mayoreo 2'],
+  price3: ['precio 3'],
+  units3: ['mayoreo 3'],
+  price4: ['precio 4'],
+  units4: ['mayoreo 4'],
   cost: ['precio compra'],
   bulk: ['granel'],
   vat: ['impuesto'],
@@ -98,6 +127,7 @@ export function parseCatalog(file: Buffer) {
   const products: Product[] = [],
     invalid: Issue[] = [],
     uneven: Issue[] = [],
+    wholesaleIssues: Issue[] = [],
     seen = new Set<string>();
   let unpriced = 0;
   const cell = (row: XlsCell[], key: Column) =>
@@ -133,6 +163,25 @@ export function parseCatalog(file: Buffer) {
           description,
           message: `Se cobrará $${(Number(price.cents) / 100).toFixed(2)}`,
         });
+      const bulk = yes(cell(row, 'bulk')),
+        tiers: Wholesale = [];
+      for (const n of [2, 3, 4] as const) {
+        const units = Number((micro(cell(row, `units${n}`)) ?? 0n) / 1000n),
+          cents = Number(publicPrice(micro(cell(row, `price${n}`)) ?? 0n, vat, ieps).cents);
+        // SICAR leaves 0 in the prices that are not used.
+        if (!units || !cents) continue;
+        const problem = wholesaleProblem([[units, cents]], Number(price.cents), bulk);
+        if (problem)
+          wholesaleIssues.push({
+            row: index + 1,
+            clave,
+            description,
+            message: `Precio ${n} de $${(cents / 100).toFixed(2)} desde ${units / 1000}, precio 1 de $${(Number(price.cents) / 100).toFixed(2)}. ${problem}`,
+          });
+        else tiers.push([units, cents]);
+      }
+      // Two prices for the same units: the lower one.
+      tiers.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
       products.push({
         clave,
         clave_alterna: alternate.toLowerCase() === clave.toLowerCase() ? '' : alternate,
@@ -140,10 +189,11 @@ export function parseCatalog(file: Buffer) {
         price_cents: price.cents.toString(),
         // Purchase price as SICAR has it (three decimals), used to check supplier tickets.
         cost_mills: (((micro(cell(row, 'cost')) ?? 0n) + 500n) / 1000n).toString(),
-        bulk: yes(cell(row, 'bulk')),
+        bulk,
         // Taxes of the product, also used to compare supplier tickets that come with taxes.
         vat,
         ieps,
+        wholesale: tiers.filter((t, i) => !i || t[0] !== tiers[i - 1][0]),
       });
     }
   }
@@ -159,7 +209,7 @@ export function parseCatalog(file: Buffer) {
     `El catálogo admite hasta ${MAX_PRODUCTS.toLocaleString('es-MX')} productos.`,
     400,
   );
-  return { products, invalid, uneven, unpriced };
+  return { products, invalid, uneven, wholesaleIssues, unpriced };
 }
 
 export const sales = express.Router();
@@ -188,7 +238,7 @@ sales.post(
       const existing = new Map<string, any>(
         (
           await db.query(
-            'SELECT clave,clave_alterna,description,price_cents::text AS price_cents,cost_mills::text AS cost_mills,bulk,vat,ieps,active,kept_claves FROM products',
+            'SELECT clave,clave_alterna,description,price_cents::text AS price_cents,cost_mills::text AS cost_mills,bulk,vat,ieps,wholesale,active,kept_claves FROM products',
           )
         ).rows.map((r) => [r.clave, r]),
       );
@@ -211,7 +261,8 @@ sales.post(
           old.cost_mills !== p.cost_mills ||
           old.bulk !== p.bulk ||
           old.vat !== p.vat ||
-          old.ieps !== p.ieps
+          old.ieps !== p.ieps ||
+          JSON.stringify(old.wholesale) !== JSON.stringify(p.wholesale)
         )
           changed++;
       }
@@ -227,6 +278,7 @@ sales.post(
         kept,
         removed,
         bulk: parsed.products.filter((p) => p.bulk).length,
+        wholesale: parsed.products.filter((p) => p.wholesale.length).length,
         unpriced: parsed.unpriced,
         uneven: parsed.uneven.length,
         invalid: parsed.invalid.length,
@@ -236,6 +288,7 @@ sales.post(
           summary,
           invalid: parsed.invalid.slice(0, 100),
           uneven: parsed.uneven.slice(0, 100),
+          wholesale_issues: parsed.wholesaleIssues.slice(0, 100),
           sample: parsed.products.slice(0, 8),
           preview_hash: hash,
         };
@@ -268,16 +321,16 @@ sales.post(
         return done.result;
       }
       await db.query(
-        `INSERT INTO products(branch_id,id,clave,clave_alterna,description,price_cents,cost_mills,bulk,vat,ieps)
-         SELECT $1,gen_random_uuid(),t.clave,t.clave_alterna,t.description,t.price_cents,t.cost_mills,t.bulk,t.vat,t.ieps
-         FROM unnest($2::text[],$3::text[],$4::text[],$5::bigint[],$6::boolean[],$7::bigint[],$8::boolean[],$9::boolean[])
-           AS t(clave,clave_alterna,description,price_cents,bulk,cost_mills,vat,ieps)
+        `INSERT INTO products(branch_id,id,clave,clave_alterna,description,price_cents,cost_mills,bulk,vat,ieps,wholesale)
+         SELECT $1,gen_random_uuid(),t.clave,t.clave_alterna,t.description,t.price_cents,t.cost_mills,t.bulk,t.vat,t.ieps,t.wholesale::jsonb
+         FROM unnest($2::text[],$3::text[],$4::text[],$5::bigint[],$6::boolean[],$7::bigint[],$8::boolean[],$9::boolean[],$10::text[])
+           AS t(clave,clave_alterna,description,price_cents,bulk,cost_mills,vat,ieps,wholesale)
          ON CONFLICT (branch_id,lower(clave)) DO UPDATE SET clave=EXCLUDED.clave,
            clave_alterna=EXCLUDED.clave_alterna,description=EXCLUDED.description,
            price_cents=EXCLUDED.price_cents,cost_mills=EXCLUDED.cost_mills,bulk=EXCLUDED.bulk,
-           vat=EXCLUDED.vat,ieps=EXCLUDED.ieps,active=true,updated_at=now()
-         WHERE (products.clave,products.clave_alterna,products.description,products.price_cents,products.cost_mills,products.bulk,products.vat,products.ieps,products.active)
-           IS DISTINCT FROM (EXCLUDED.clave,EXCLUDED.clave_alterna,EXCLUDED.description,EXCLUDED.price_cents,EXCLUDED.cost_mills,EXCLUDED.bulk,EXCLUDED.vat,EXCLUDED.ieps,true)`,
+           vat=EXCLUDED.vat,ieps=EXCLUDED.ieps,wholesale=EXCLUDED.wholesale,active=true,updated_at=now()
+         WHERE (products.clave,products.clave_alterna,products.description,products.price_cents,products.cost_mills,products.bulk,products.vat,products.ieps,products.wholesale,products.active)
+           IS DISTINCT FROM (EXCLUDED.clave,EXCLUDED.clave_alterna,EXCLUDED.description,EXCLUDED.price_cents,EXCLUDED.cost_mills,EXCLUDED.bulk,EXCLUDED.vat,EXCLUDED.ieps,EXCLUDED.wholesale,true)`,
         [
           branch.id,
           incomingProducts.map((p) => p.clave),
@@ -288,6 +341,7 @@ sales.post(
           incomingProducts.map((p) => p.cost_mills),
           incomingProducts.map((p) => p.vat),
           incomingProducts.map((p) => p.ieps),
+          incomingProducts.map((p) => JSON.stringify(p.wholesale)),
         ],
       );
       // The file is the whole catalog: what it no longer lists stops being sold, but is kept.
@@ -336,7 +390,7 @@ sales.get('/products', async (req, res) => {
         version,
         products: (
           await db.query(
-            'SELECT id,clave,clave_alterna,description,price_cents::int AS price,bulk,cost_mills::float8 AS cost,vat,ieps,pack_pieces,cost_per_pack FROM products WHERE active ORDER BY description,clave',
+            'SELECT id,clave,clave_alterna,description,price_cents::int AS price,bulk,cost_mills::float8 AS cost,vat,ieps,pack_pieces,cost_per_pack,wholesale FROM products WHERE active ORDER BY description,clave',
           )
         ).rows.map((r) => [
           r.id,
@@ -351,6 +405,7 @@ sales.get('/products', async (req, res) => {
           r.ieps ? 1 : 0,
           r.pack_pieces,
           r.cost_per_pack ? 1 : 0,
+          r.wholesale,
         ]),
       };
     }),
