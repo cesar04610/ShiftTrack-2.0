@@ -40,6 +40,7 @@ type Values = {
   cost_per_pack: boolean;
   wholesale: [number, number][];
   category: string;
+  department: string;
 };
 type Saved = Values & { id: string; version: string };
 // Price 1 is the normal one; 2 to 4 are charged from `units` on, as in SICAR.
@@ -49,6 +50,7 @@ type Draft = {
   alt: string;
   description: string;
   category: string;
+  department: string;
   bulk: boolean;
   vat: boolean;
   ieps: boolean;
@@ -90,6 +92,7 @@ const draftOf = (p?: Values, clave = ''): Draft => {
     alt: p?.clave_alterna ?? '',
     description: p?.description ?? '',
     category: p?.category ?? '',
+    department: p?.department ?? '',
     bulk: p?.bulk ?? false,
     ...kind,
     boxed: (p?.pack_pieces ?? 1) > 1,
@@ -131,6 +134,9 @@ function wholesaleOf(d: Draft, normal: number): [number, number][] | string {
   return tiers;
 }
 const ROWS = 50;
+// A filter is '' for all, 'none' for the products without a name, or '=' and the name.
+const fits = (name: string, filter: string) =>
+  !filter || (filter === 'none' ? !name : `=${name}` === filter);
 
 // The products of the branch, to add, change or withdraw them. The list is the catalog kept on the
 // device; saving needs Internet and every register downloads the change by itself.
@@ -148,6 +154,7 @@ export default function ProductList({
   const { products, index } = useCatalog(branchId, catalogVersion);
   const [query, setQuery] = useState(''),
     [category, setCategory] = useState(''),
+    [department, setDepartment] = useState(''),
     [editor, setEditor] = useState<Editor | null>(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
@@ -156,22 +163,29 @@ export default function ProductList({
   const dialog = useRef<HTMLDialogElement>(null),
     title = useId(),
     searchId = useId();
-  const categories = useMemo(
+  const [categories, departments] = useMemo(
     () =>
-      [...new Set((products || []).map((p) => p.category).filter(Boolean))].sort((x, y) =>
-        x.localeCompare(y, 'es'),
+      (['category', 'department'] as const).map((key) =>
+        [...new Set((products || []).map((p) => p[key]).filter(Boolean))].sort((x, y) =>
+          x.localeCompare(y, 'es'),
+        ),
       ),
     [products],
   );
-  // '' shows every category and 'none' the products without one.
   const found = useMemo(() => {
-    if (!category)
+    if (!category && !department)
       return query.trim() ? index.search(query, ROWS) : (products || []).slice(0, ROWS);
     const list = query.trim() ? index.search(query, products?.length) : products || [];
     return list
-      .filter((p) => (category === 'none' ? !p.category : `=${p.category}` === category))
+      .filter((p) => fits(p.category, category) && fits(p.department, department))
       .slice(0, ROWS);
-  }, [index, products, query, category]);
+  }, [index, products, query, category, department]);
+  // In SICAR the category decides the department: choosing one that is in use brings its own.
+  function chooseCategory(value: string) {
+    const name = value.trim().toLowerCase(),
+      known = (products || []).find((p) => p.department && p.category.toLowerCase() === name);
+    update(known && name ? { category: value, department: known.department } : { category: value });
+  }
   useBackButton(scanning, () => setScanning(false));
   useEffect(() => {
     if (editor && !dialog.current?.open) dialog.current?.showModal();
@@ -319,6 +333,7 @@ export default function ProductList({
       cost_per_pack: d.boxed && d.costPerPack,
       wholesale,
       category: d.category.trim(),
+      department: d.department.trim(),
     };
     if (editor.mode === 'new')
       void send(
@@ -342,6 +357,27 @@ export default function ProductList({
       {label}
     </label>
   );
+  const filter = (
+    label: string,
+    all: string,
+    none: string,
+    names: string[],
+    value: string,
+    change: (value: string) => void,
+  ) => (
+    <div className="field product-filter">
+      <label htmlFor={`${searchId}-${label}`}>{label}</label>
+      <select id={`${searchId}-${label}`} value={value} onChange={(e) => change(e.target.value)}>
+        <option value="">{all}</option>
+        <option value="none">{none}</option>
+        {names.map((name) => (
+          <option key={name} value={`=${name}`}>
+            {name}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
   const offline = online ? undefined : 'Conéctate a Internet para cambiar productos.';
   return (
     <section className="card">
@@ -361,22 +397,15 @@ export default function ProductList({
             onChange={(e) => setQuery(e.target.value)}
           />
         </div>
-        <div className="field product-category">
-          <label htmlFor={`${searchId}-category`}>Categoría</label>
-          <select
-            id={`${searchId}-category`}
-            value={category}
-            onChange={(e) => setCategory(e.target.value)}
-          >
-            <option value="">Todas</option>
-            <option value="none">Sin categoría</option>
-            {categories.map((c) => (
-              <option key={c} value={`=${c}`}>
-                {c}
-              </option>
-            ))}
-          </select>
-        </div>
+        {filter('Categoría', 'Todas', 'Sin categoría', categories, category, setCategory)}
+        {filter(
+          'Departamento',
+          'Todos',
+          'Sin departamento',
+          departments,
+          department,
+          setDepartment,
+        )}
         <button
           type="button"
           className="secondary"
@@ -414,7 +443,7 @@ export default function ProductList({
                 <th>Clave alterna</th>
                 <th>Descripción</th>
                 <th>Precio al público</th>
-                <th>Categoría</th>
+                <th>Categoría y departamento</th>
                 <th>Mayoreo</th>
                 <th>Granel</th>
                 <th>Acciones</th>
@@ -427,7 +456,10 @@ export default function ProductList({
                   <td>{p.alt || '—'}</td>
                   <td>{p.description}</td>
                   <td>{p.price > 0 ? pesos(p.price) : 'Sin precio'}</td>
-                  <td>{p.category || '—'}</td>
+                  <td>
+                    {p.category || '—'}
+                    {p.department && <small className="product-department">{p.department}</small>}
+                  </td>
                   <td>{wholesaleText(p) || '—'}</td>
                   <td>{p.bulk ? 'Sí' : 'No'}</td>
                   <td>
@@ -520,7 +552,7 @@ export default function ProductList({
                 onChange={(e) => update({ description: e.target.value })}
               />
             </label>
-            <label className="full">
+            <label>
               Categoría (opcional)
               <input
                 value={d.category}
@@ -528,11 +560,27 @@ export default function ProductList({
                 autoComplete="off"
                 placeholder="Elige una o escribe una nueva"
                 list={`${title}-categories`}
-                onChange={(e) => update({ category: e.target.value })}
+                onChange={(e) => chooseCategory(e.target.value)}
               />
               <datalist id={`${title}-categories`}>
-                {categories.map((c) => (
-                  <option key={c} value={c} />
+                {categories.map((name) => (
+                  <option key={name} value={name} />
+                ))}
+              </datalist>
+            </label>
+            <label>
+              Departamento (opcional)
+              <input
+                value={d.department}
+                maxLength={60}
+                autoComplete="off"
+                placeholder="Elige uno o escribe uno nuevo"
+                list={`${title}-departments`}
+                onChange={(e) => update({ department: e.target.value })}
+              />
+              <datalist id={`${title}-departments`}>
+                {departments.map((name) => (
+                  <option key={name} value={name} />
                 ))}
               </datalist>
             </label>

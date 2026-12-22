@@ -220,6 +220,7 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
       add('Producto', `${p.clave} · ${p.description}`);
       add('Clave alterna', p.clave_alterna);
       add('Categoría', p.category);
+      add('Departamento', p.department);
       add('Precios', productTerms(p));
       add('Mayoreo', wholesaleTerms(p.wholesale));
       add('A granel', p.bulk ? 'Sí' : 'No');
@@ -234,6 +235,7 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
       change('Clave alterna', old.clave_alterna, now.clave_alterna);
       change('Descripción', old.description, now.description);
       change('Categoría', old.category, now.category);
+      change('Departamento', old.department, now.department);
       change('Precios', productTerms(old), productTerms(now));
       change('Mayoreo', wholesaleTerms(old.wholesale), wholesaleTerms(now.wholesale));
       change('A granel', old.bulk ? 'Sí' : 'No', now.bulk ? 'Sí' : 'No');

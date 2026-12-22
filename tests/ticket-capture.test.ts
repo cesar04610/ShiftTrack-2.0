@@ -192,6 +192,7 @@ test('catálogo: se importa el precio de compra de SICAR y viaja a los equipos',
     0,
     [],
     '',
+    '',
   ]);
 });
 
@@ -421,6 +422,7 @@ test('captura: producto nuevo y precios cambiados quedan en el catálogo con su 
     0,
     [],
     '',
+    '',
   ]);
   const audit = (
     await db.query(
@@ -574,6 +576,7 @@ test('compra por caja: las cajas entran como piezas y el precio por caja cuadra 
     24,
     1,
     [],
+    '',
     '',
   ]);
   const detail = await call(`/supplier-tickets/${id}/capture?branch_id=${branch}`, adminToken);

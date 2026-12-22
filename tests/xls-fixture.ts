@@ -162,6 +162,7 @@ export function sicarRow(
     cost?: string;
     tiers?: string[];
     category?: string;
+    department?: string;
   } = {},
 ) {
   const sn = (value?: boolean) => (value ? 'S' : 'N');
@@ -179,7 +180,7 @@ export function sicarRow(
     '5.0000',
     '0.0000',
     '',
-    'SIN DEFINIR',
+    flags.department ?? 'SIN DEFINIR',
     flags.category ?? 'SIN DEFINIR',
     'N',
     sn(flags.bulk),

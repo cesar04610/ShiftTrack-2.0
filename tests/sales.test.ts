@@ -182,6 +182,7 @@ test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 
       ieps: true,
       wholesale: [],
       category: '',
+      department: '',
     },
     {
       clave: '1000',
@@ -194,6 +195,7 @@ test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 
       ieps: false,
       wholesale: [],
       category: '',
+      department: '',
     },
     {
       clave: '500',
@@ -206,6 +208,7 @@ test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 
       ieps: false,
       wholesale: [],
       category: '',
+      department: '',
     },
   ]);
   a.equal(parsed.unpriced, 1);
@@ -316,6 +319,7 @@ test('importación: vista previa sin guardar, permisos, confirmación idempotent
     1,
     0,
     [],
+    '',
     '',
   ]);
   a.deepEqual((await get(`/products?branch_id=${branch}&version=1`, employeeToken)).body, {

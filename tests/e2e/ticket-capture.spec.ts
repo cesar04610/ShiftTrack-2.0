@@ -262,6 +262,7 @@ test('caja de proveedores: foto y captura del ticket, producto nuevo y ganancia,
     0,
     [],
     '',
+    '',
   ]);
   expect(product('7509000').slice(3)).toEqual([
     'Tamix Picositas',
@@ -273,6 +274,7 @@ test('caja de proveedores: foto y captura del ticket, producto nuevo y ganancia,
     24,
     1,
     [],
+    '',
     '',
   ]);
   expect(product('7502')[4]).toBe(3200);

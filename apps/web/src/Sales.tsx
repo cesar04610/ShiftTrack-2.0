@@ -966,10 +966,10 @@ function CatalogImport({
         </p>
         <p>
           Solo se guardan clave, clave alterna, descripción, precio 1, precios de mayoreo (2 a 4),
-          categoría y si se vende a granel. A los precios se les suman IVA (16%) e IEPS (8%) cuando
-          el artículo los tiene marcados. El archivo reemplaza al catálogo: lo que ya no venga en él
-          deja de venderse. No cambia los productos que agregaste, modificaste o eliminaste a mano
-          en Mostrador.
+          categoría, departamento y si se vende a granel. A los precios se les suman IVA (16%) e
+          IEPS (8%) cuando el artículo los tiene marcados. El archivo reemplaza al catálogo: lo que
+          ya no venga en él deja de venderse. No cambia los productos que agregaste, modificaste o
+          eliminaste a mano en Mostrador.
         </p>
         <div className="field import-file">
           <label htmlFor={`${title}-file`}>Archivo de SICAR (.xls · hasta 8 MB)</label>

@@ -32,6 +32,7 @@ type Product = {
   wholesale: Wholesale;
   // Empty when SICAR has none (SIN DEFINIR).
   category: string;
+  department: string;
 };
 // Prices 2 to 4 of SICAR: [units in thousandths, price in cents], from fewer to more units.
 export type Wholesale = [number, number][];
@@ -64,6 +65,7 @@ type Column =
   | 'bulk'
   | 'vat'
   | 'category'
+  | 'department'
   | 'ieps'
   | `price${2 | 3 | 4}`
   | `units${2 | 3 | 4}`;
@@ -83,6 +85,7 @@ const columns: Record<Column, string[]> = {
   vat: ['impuesto'],
   ieps: ['imp ieps'],
   category: ['categoria'],
+  department: ['departamento'],
 };
 const text = (value: XlsCell) =>
   typeof value === 'number'
@@ -167,7 +170,10 @@ export function parseCatalog(file: Buffer) {
           description,
           message: `Se cobrará $${(Number(price.cents) / 100).toFixed(2)}`,
         });
-      const category = text(cell(row, 'category')),
+      const named = (key: Column) => {
+          const value = text(cell(row, key));
+          return /^sin definir$/i.test(value) ? '' : value.slice(0, 60);
+        },
         bulk = yes(cell(row, 'bulk')),
         tiers: Wholesale = [];
       for (const n of [2, 3, 4] as const) {
@@ -199,7 +205,8 @@ export function parseCatalog(file: Buffer) {
         vat,
         ieps,
         wholesale: tiers.filter((t, i) => !i || t[0] !== tiers[i - 1][0]),
-        category: /^sin definir$/i.test(category) ? '' : category.slice(0, 60),
+        category: named('category'),
+        department: named('department'),
       });
     }
   }
@@ -244,7 +251,7 @@ sales.post(
       const existing = new Map<string, any>(
         (
           await db.query(
-            'SELECT clave,clave_alterna,description,price_cents::text AS price_cents,cost_mills::text AS cost_mills,bulk,vat,ieps,wholesale,category,active,kept_claves FROM products',
+            'SELECT clave,clave_alterna,description,price_cents::text AS price_cents,cost_mills::text AS cost_mills,bulk,vat,ieps,wholesale,category,department,active,kept_claves FROM products',
           )
         ).rows.map((r) => [r.clave, r]),
       );
@@ -269,8 +276,9 @@ sales.post(
           old.vat !== p.vat ||
           old.ieps !== p.ieps ||
           JSON.stringify(old.wholesale) !== JSON.stringify(p.wholesale) ||
-          // A category chosen in Mostrador is kept; SICAR only fills the empty ones.
-          (!old.category && p.category)
+          // A category or department chosen in Mostrador is kept; SICAR only fills the empty ones.
+          (!old.category && p.category) ||
+          (!old.department && p.department)
         )
           changed++;
       }
@@ -329,17 +337,18 @@ sales.post(
         return done.result;
       }
       await db.query(
-        `INSERT INTO products(branch_id,id,clave,clave_alterna,description,price_cents,cost_mills,bulk,vat,ieps,wholesale,category)
-         SELECT $1,gen_random_uuid(),t.clave,t.clave_alterna,t.description,t.price_cents,t.cost_mills,t.bulk,t.vat,t.ieps,t.wholesale::jsonb,t.category
-         FROM unnest($2::text[],$3::text[],$4::text[],$5::bigint[],$6::boolean[],$7::bigint[],$8::boolean[],$9::boolean[],$10::text[],$11::text[])
-           AS t(clave,clave_alterna,description,price_cents,bulk,cost_mills,vat,ieps,wholesale,category)
+        `INSERT INTO products(branch_id,id,clave,clave_alterna,description,price_cents,cost_mills,bulk,vat,ieps,wholesale,category,department)
+         SELECT $1,gen_random_uuid(),t.clave,t.clave_alterna,t.description,t.price_cents,t.cost_mills,t.bulk,t.vat,t.ieps,t.wholesale::jsonb,t.category,t.department
+         FROM unnest($2::text[],$3::text[],$4::text[],$5::bigint[],$6::boolean[],$7::bigint[],$8::boolean[],$9::boolean[],$10::text[],$11::text[],$12::text[])
+           AS t(clave,clave_alterna,description,price_cents,bulk,cost_mills,vat,ieps,wholesale,category,department)
          ON CONFLICT (branch_id,lower(clave)) DO UPDATE SET clave=EXCLUDED.clave,
            clave_alterna=EXCLUDED.clave_alterna,description=EXCLUDED.description,
            price_cents=EXCLUDED.price_cents,cost_mills=EXCLUDED.cost_mills,bulk=EXCLUDED.bulk,
            vat=EXCLUDED.vat,ieps=EXCLUDED.ieps,wholesale=EXCLUDED.wholesale,
-           category=coalesce(nullif(products.category,''),EXCLUDED.category),active=true,updated_at=now()
-         WHERE (products.clave,products.clave_alterna,products.description,products.price_cents,products.cost_mills,products.bulk,products.vat,products.ieps,products.wholesale,products.category,products.active)
-           IS DISTINCT FROM (EXCLUDED.clave,EXCLUDED.clave_alterna,EXCLUDED.description,EXCLUDED.price_cents,EXCLUDED.cost_mills,EXCLUDED.bulk,EXCLUDED.vat,EXCLUDED.ieps,EXCLUDED.wholesale,coalesce(nullif(products.category,''),EXCLUDED.category),true)`,
+           category=coalesce(nullif(products.category,''),EXCLUDED.category),
+           department=coalesce(nullif(products.department,''),EXCLUDED.department),active=true,updated_at=now()
+         WHERE (products.clave,products.clave_alterna,products.description,products.price_cents,products.cost_mills,products.bulk,products.vat,products.ieps,products.wholesale,products.category,products.department,products.active)
+           IS DISTINCT FROM (EXCLUDED.clave,EXCLUDED.clave_alterna,EXCLUDED.description,EXCLUDED.price_cents,EXCLUDED.cost_mills,EXCLUDED.bulk,EXCLUDED.vat,EXCLUDED.ieps,EXCLUDED.wholesale,coalesce(nullif(products.category,''),EXCLUDED.category),coalesce(nullif(products.department,''),EXCLUDED.department),true)`,
         [
           branch.id,
           incomingProducts.map((p) => p.clave),
@@ -352,6 +361,7 @@ sales.post(
           incomingProducts.map((p) => p.ieps),
           incomingProducts.map((p) => JSON.stringify(p.wholesale)),
           incomingProducts.map((p) => p.category),
+          incomingProducts.map((p) => p.department),
         ],
       );
       // The file is the whole catalog: what it no longer lists stops being sold, but is kept.
@@ -400,7 +410,7 @@ sales.get('/products', async (req, res) => {
         version,
         products: (
           await db.query(
-            'SELECT id,clave,clave_alterna,description,price_cents::int AS price,bulk,cost_mills::float8 AS cost,vat,ieps,pack_pieces,cost_per_pack,wholesale,category FROM products WHERE active ORDER BY description,clave',
+            'SELECT id,clave,clave_alterna,description,price_cents::int AS price,bulk,cost_mills::float8 AS cost,vat,ieps,pack_pieces,cost_per_pack,wholesale,category,department FROM products WHERE active ORDER BY description,clave',
           )
         ).rows.map((r) => [
           r.id,
@@ -417,6 +427,7 @@ sales.get('/products', async (req, res) => {
           r.cost_per_pack ? 1 : 0,
           r.wholesale,
           r.category,
+          r.department,
         ]),
       };
     }),

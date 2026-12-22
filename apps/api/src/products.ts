@@ -32,25 +32,29 @@ const fields = z
       )
       .max(3)
       .default([]),
-    // Left out by a screen that does not know it: an edit then keeps the current one.
+    // Left out by a screen that does not know them: an edit then keeps the current ones.
     category: z.string().trim().max(60).optional(),
+    department: z.string().trim().max(60).optional(),
   })
   .strict();
 type Input = z.infer<typeof fields>;
-type Fields = Input & { category: string };
+type Groups = { category: string; department: string };
+type Fields = Input & Groups;
+const groupName = (value: string) => value.replace(/\s+/g, ' ').replace(/^sin definir$/i, '');
 const names = Object.keys(fields.shape) as (keyof Fields)[];
 const columns = `id,clave,clave_alterna,description,price_cents::int AS price_cents,
-  cost_mills::int AS cost_mills,bulk,vat,ieps,pack_pieces,cost_per_pack,wholesale,category,active,
+  cost_mills::int AS cost_mills,bulk,vat,ieps,pack_pieces,cost_per_pack,wholesale,category,department,active,
   updated_at::text AS version`;
 const plain = (v: unknown) => (Array.isArray(v) ? JSON.stringify(v) : v);
 const valuesOf = (p: Fields) => names.map((name) => plain(p[name]));
 const pick = (row: any) => Object.fromEntries(names.map((name) => [name, row[name]])) as Fields;
 
-function clean(input: Input, category = ''): Fields {
+function clean(input: Input, old: Groups = { category: '', department: '' }): Fields {
   const p = {
     ...input,
     description: input.description.replace(/\s+/g, ' '),
-    category: (input.category ?? category).replace(/\s+/g, ' ').replace(/^sin definir$/i, ''),
+    category: groupName(input.category ?? old.category),
+    department: groupName(input.department ?? old.department),
     clave_alterna:
       input.clave_alterna.toLowerCase() === input.clave.toLowerCase() ? '' : input.clave_alterna,
   };
@@ -77,16 +81,21 @@ async function lockCatalog(db: pg.PoolClient, branch: string) {
   assert(row?.active, 'BRANCH_INACTIVE', 'Esta sucursal está desactivada.', 403);
 }
 // «cerveza» and «Cerveza» are the same category: the spelling already in use wins.
-async function sameCategory(db: pg.PoolClient, category: string, self?: string) {
-  if (!category) return '';
+async function sameName(
+  db: pg.PoolClient,
+  column: keyof Groups,
+  name: string,
+  self?: string,
+): Promise<string> {
+  if (!name) return '';
   const used = (
     await db.query(
-      `SELECT category FROM products WHERE active AND lower(category)=lower($1)
-         AND id IS DISTINCT FROM $2::uuid GROUP BY category ORDER BY count(*) DESC,category LIMIT 1`,
-      [category, self ?? null],
+      `SELECT ${column} AS name FROM products WHERE active AND lower(${column})=lower($1)
+         AND id IS DISTINCT FROM $2::uuid GROUP BY ${column} ORDER BY count(*) DESC,${column} LIMIT 1`,
+      [name, self ?? null],
     )
   ).rows[0];
-  return used?.category ?? category;
+  return used?.name ?? name;
 }
 // A scanned code must lead to a single product, whether it is its main or its alternate code.
 async function freeCodes(db: pg.PoolClient, codes: string[], self?: string) {
@@ -189,7 +198,8 @@ products.post('/products', async (req, res) => {
         return done.result;
       }
       await freeCodes(db, [p.clave, p.clave_alterna]);
-      p.category = await sameCategory(db, p.category);
+      p.category = await sameName(db, 'category', p.category);
+      p.department = await sameName(db, 'department', p.department);
       // A withdrawn product with the same code comes back with the new data and its history.
       const saved = (
         await db.query(
@@ -229,8 +239,9 @@ products.post('/products/:id', async (req, res) => {
       await lockCatalog(db, branch.id);
       const old = await lockedProduct(db, id);
       assert(old.active, 'NOT_FOUND', 'Este producto ya no está en el catálogo.', 404);
-      const p = clean(input.product, old.category);
-      p.category = await sameCategory(db, p.category, id);
+      const p = clean(input.product, old);
+      p.category = await sameName(db, 'category', p.category, id);
+      p.department = await sameName(db, 'department', p.department, id);
       // Nothing to change, or a retry of what was already saved.
       if (names.every((name) => plain(old[name]) === plain(p[name]))) return old;
       assert(old.version === input.version, 'VERSION_CONFLICT', CHANGED, 409);
@@ -262,9 +273,10 @@ products.post('/products/:id', async (req, res) => {
         `La clave ${p.clave} fue de «${withdrawn?.description}», un producto eliminado. Usa otra clave o da de alta esa.`,
         409,
       );
-      // SICAR keeps updating a product whose only change here is its category.
+      // SICAR keeps updating a product whose only change here is its category or department.
       const byHand = names.some(
-        (name) => name !== 'category' && plain(old[name]) !== plain(p[name]),
+        (name) =>
+          name !== 'category' && name !== 'department' && plain(old[name]) !== plain(p[name]),
       );
       const saved = (
         await db.query(
