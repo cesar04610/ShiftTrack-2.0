@@ -243,15 +243,15 @@ type Draft = {
 const VAT = 16,
   IEPS = 8;
 // Purchase prices in thousandths of a peso, sale prices in cents.
-function parseAmount(text: string, decimals: number) {
+export function parseAmount(text: string, decimals: number) {
   const clean = text.trim().replace(/[$,\s]/g, '');
   if (!new RegExp(`^\\d{1,7}(\\.\\d{0,${decimals}})?$`).test(clean)) return null;
   const [whole, fraction = ''] = clean.split('.');
   return Number(whole) * 10 ** decimals + Number(fraction.padEnd(decimals, '0') || 0);
 }
-const costText = (mills: number) => (mills ? String(mills / 1000) : '');
-const priceText = (cents: number) => (cents ? (cents / 100).toFixed(2) : '');
-const packOf = (text: string) => (/^\d{1,5}$/.test(text.trim()) ? Number(text.trim()) : 0);
+export const costText = (mills: number) => (mills ? String(mills / 1000) : '');
+export const priceText = (cents: number) => (cents ? (cents / 100).toFixed(2) : '');
+export const packOf = (text: string) => (/^\d{1,5}$/.test(text.trim()) ? Number(text.trim()) : 0);
 // Amount of a line in thousandths of a peso, as the server computes it: pieces × purchase price
 // (shared among the pieces of the box when the price is per box), plus the ticket's taxes.
 export function lineTotal(l: {
@@ -288,7 +288,7 @@ export function marginOf(costMills: number, priceCents: number) {
 export function priceFromMargin(costMills: number, percent: number) {
   return Math.round((costMills * (1 + percent / 100)) / 10);
 }
-const marginText = (costMills: number, priceCents: number) => {
+export const marginText = (costMills: number, priceCents: number) => {
   const m = marginOf(costMills, priceCents);
   return m === null || !priceCents ? '' : String(Math.round(m * 10) / 10);
 };

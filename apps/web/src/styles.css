@@ -3626,9 +3626,6 @@ button.cut-fix {
   font-weight: 600;
   font-size: 13px;
 }
-.catalog-lookup {
-  margin-top: 20px;
-}
 .sale-list {
   margin-top: 16px;
   border-top: 1px solid var(--line);
@@ -5095,4 +5092,105 @@ html.m-pos-page body {
 .capture-taxes .capture-check input {
   width: 20px;
   height: 20px;
+}
+
+/* Productos: lista, alta y modificación a mano. */
+.product-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.product-tools .field {
+  flex: 1 1 260px;
+  margin: 0;
+}
+.product-tools button {
+  min-height: 44px;
+}
+.product-tools button,
+.product-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.product-tools ~ .import-success,
+.product-tools ~ .error,
+.product-tools ~ .notice {
+  margin-bottom: 14px;
+}
+.product-list {
+  max-height: 60vh;
+  overflow: auto;
+}
+.product-actions {
+  display: flex;
+  gap: 8px;
+}
+.product-actions .product-delete {
+  color: #b42318;
+}
+.product-buttons .danger {
+  background: #b42318;
+  border-color: #b42318;
+}
+.product-dialog {
+  width: min(680px, calc(100vw - 32px));
+}
+.product-form,
+.product-prices {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+.product-prices {
+  grid-template-columns: repeat(3, 1fr);
+  align-items: end;
+}
+.product-form h2,
+.product-form .full {
+  grid-column: 1 / -1;
+}
+.product-form p.full {
+  margin: 0;
+}
+.product-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.product-form input:not([type='checkbox']),
+.product-form select {
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  font-size: 16px;
+}
+.product-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+}
+.product-checks label {
+  flex-direction: row;
+  align-items: center;
+}
+.product-checks input {
+  width: 20px;
+  height: 20px;
+}
+.product-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+}
+@media (max-width: 560px) {
+  .product-form,
+  .product-prices {
+    grid-template-columns: 1fr;
+  }
 }

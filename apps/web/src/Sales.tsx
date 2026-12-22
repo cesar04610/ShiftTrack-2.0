@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type React
 import { money, parseMoney } from '../../../packages/domain/index.js';
 import { loadCatalog, type CatalogProduct } from './offline';
 import MobileSales from './MobileSales';
+import ProductList from './Products';
 import { request, uploadCatalog } from './api';
 
 // Backup point of sale, used when SICAR is down. It follows SICAR's keys so cashiers already
@@ -795,6 +796,7 @@ type Preview = {
     | 'changed'
     | 'unchanged'
     | 'removed'
+    | 'kept'
     | 'bulk'
     | 'unpriced'
     | 'uneven'
@@ -932,7 +934,8 @@ function CatalogImport({
         <p>
           Solo se guardan clave, clave alterna, descripción, precio 1 y si se vende a granel. Al
           precio se le suman IVA (16%) e IEPS (8%) cuando el artículo los tiene marcados. El archivo
-          reemplaza al catálogo: lo que ya no venga en él deja de venderse.
+          reemplaza al catálogo: lo que ya no venga en él deja de venderse. No cambia los productos
+          que agregaste, modificaste o eliminaste a mano en Mostrador.
         </p>
         <div className="field import-file">
           <label htmlFor={`${title}-file`}>Archivo de SICAR (.xls · hasta 8 MB)</label>
@@ -985,6 +988,12 @@ function CatalogImport({
                   <li>
                     <strong>{count(s.removed)}</strong> productos del catálogo actual ya no vienen
                     en el archivo y dejarán de venderse.
+                  </li>
+                )}
+                {s.kept > 0 && (
+                  <li>
+                    <strong>{count(s.kept)}</strong> se cambiaron a mano en Mostrador y se conservan
+                    así.
                   </li>
                 )}
                 {s.unpriced > 0 && (
@@ -1074,14 +1083,10 @@ export function ProductsAdmin({
   today: string;
   onImported: () => Promise<void>;
 }) {
-  const { index } = useCatalog(branchId, catalog?.version);
-  const [query, setQuery] = useState(''),
-    [date, setDate] = useState(today),
+  const [date, setDate] = useState(today),
     [sales, setSales] = useState<any[] | null>(null),
     [error, setError] = useState('');
-  const found = useMemo(() => index.search(query, 30), [index, query]);
-  const lookupId = useId(),
-    dateId = useId();
+  const dateId = useId();
   useEffect(() => {
     let current = true;
     setSales(null);
@@ -1115,9 +1120,15 @@ export function ProductsAdmin({
     );
   return (
     <>
+      <ProductList
+        branchId={branchId}
+        online={online}
+        catalogVersion={catalog?.version}
+        onChanged={onImported}
+      />
       <section className="card">
         <div className="card-title">
-          <h2>Catálogo de productos</h2>
+          <h2>Importar de SICAR</h2>
           <p>
             {catalog?.imported_at
               ? `${count(catalog.product_count)} productos a la venta · última importación ${new Intl.DateTimeFormat(
@@ -1128,8 +1139,8 @@ export function ProductsAdmin({
           </p>
         </div>
         <p>
-          El catálogo se usa en <strong>Ventas</strong> cuando SICAR no está disponible. Vuelve a
-          importarlo cada vez que cambien precios o productos en SICAR.
+          Trae al catálogo los productos y precios de SICAR. Los productos que agregaste,
+          modificaste o eliminaste aquí a mano se quedan como los dejaste.
         </p>
         <CatalogImport
           key={branchId}
@@ -1138,43 +1149,6 @@ export function ProductsAdmin({
           online={online}
           onImported={onImported}
         />
-        <div className="field catalog-lookup">
-          <label htmlFor={lookupId}>Consultar un producto del catálogo</label>
-          <input
-            id={lookupId}
-            value={query}
-            autoComplete="off"
-            placeholder="Descripción o clave"
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </div>
-        {query.trim() && (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Clave</th>
-                  <th>Clave alterna</th>
-                  <th>Descripción</th>
-                  <th>Precio al público</th>
-                  <th>Granel</th>
-                </tr>
-              </thead>
-              <tbody>
-                {found.map((p) => (
-                  <tr key={p.id}>
-                    <td>{p.clave}</td>
-                    <td>{p.alt || '—'}</td>
-                    <td>{p.description}</td>
-                    <td>{p.price > 0 ? pesos(p.price) : 'Sin precio'}</td>
-                    <td>{p.bulk ? 'Sí' : 'No'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {!found.length && <p className="pos-empty">Ningún producto coincide.</p>}
-          </div>
-        )}
       </section>
       <section className="card">
         <div className="card-title">

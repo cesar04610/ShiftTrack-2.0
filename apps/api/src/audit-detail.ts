@@ -30,6 +30,16 @@ const amount = (v: unknown) => {
     return String(v);
   }
 };
+const pesos = (c: unknown) => `$${(Number(c) / 100).toFixed(2)}`,
+  buy = (m: unknown) => `$${(Number(m) / 1000).toFixed(3).replace(/0$/, '')}`;
+// Purchase price, taxes and supplier box of a product, as the catalog keeps them.
+const productTerms = (f: any) =>
+  [
+    `compra ${buy(f.cost_mills)}${f.cost_per_pack ? ' por caja' : ''}`,
+    `venta ${pesos(f.price_cents)}`,
+    Number(f.pack_pieces) > 1 ? `caja de ${f.pack_pieces}` : 'sin caja',
+    [f.vat && 'IVA', f.ieps && 'IEPS'].filter(Boolean).join(' e ') || 'sin impuestos',
+  ].join(' · ');
 const day = (v: unknown) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v));
   return m ? `${m[3]}/${m[2]}/${m[1]}` : String(v);
@@ -197,27 +207,38 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
       add('Nuevos', p.new);
       add('Actualizados', p.changed);
       add('Dados de baja', p.removed);
+      add('Conservados por cambios hechos en Mostrador', p.kept);
       add('Filas omitidas por error', p.invalid);
       break;
+    case 'product.create':
+    case 'product.delete':
+      add('Producto', `${p.clave} · ${p.description}`);
+      add('Clave alterna', p.clave_alterna);
+      add('Precios', productTerms(p));
+      add('A granel', p.bulk ? 'Sí' : 'No');
+      break;
+    case 'product.update': {
+      const old = p.before as any,
+        now = p.after as any;
+      add('Producto', `${now.clave} · ${now.description}`);
+      const change = (label: string, was: string, is: string) =>
+        was !== is && add(label, `${was || '—'} → ${is || '—'}`);
+      change('Clave', old.clave, now.clave);
+      change('Clave alterna', old.clave_alterna, now.clave_alterna);
+      change('Descripción', old.description, now.description);
+      change('Precios', productTerms(old), productTerms(now));
+      change('A granel', old.bulk ? 'Sí' : 'No', now.bulk ? 'Sí' : 'No');
+      break;
+    }
     case 'ticket.capture.products': {
-      const pesos = (c: unknown) => `$${(Number(c) / 100).toFixed(2)}`,
-        buy = (m: unknown) => `$${(Number(m) / 1000).toFixed(3).replace(/0$/, '')}`;
-      // Purchase price, taxes and supplier box of a product, as the catalog keeps them.
-      const describe = (f: any) =>
-        [
-          `compra ${buy(f.cost_mills)}${f.cost_per_pack ? ' por caja' : ''}`,
-          `venta ${pesos(f.price_cents)}`,
-          Number(f.pack_pieces) > 1 ? `caja de ${f.pack_pieces}` : 'sin caja',
-          [f.vat && 'IVA', f.ieps && 'IEPS'].filter(Boolean).join(' e ') || 'sin impuestos',
-        ].join(' · ');
       add('Proveedor', p.supplier);
       for (const n of (p.created as any[]) || [])
-        add('Producto dado de alta', `${n.clave} · ${n.description} · ${describe(n)}`);
+        add('Producto dado de alta', `${n.clave} · ${n.description} · ${productTerms(n)}`);
       for (const c of (p.changed as any[]) || [])
         add(
           'Producto cambiado',
           c.before
-            ? `${c.clave} · ${c.description} · antes: ${describe(c.before)} · ahora: ${describe(c.after)}`
+            ? `${c.clave} · ${c.description} · antes: ${productTerms(c.before)} · ahora: ${productTerms(c.after)}`
             : `${c.clave} · ${c.description} · compra ${buy(c.cost_before)} → ${buy(c.cost_after)} · venta ${pesos(c.price_before)} → ${pesos(c.price_after)}`,
         );
       break;

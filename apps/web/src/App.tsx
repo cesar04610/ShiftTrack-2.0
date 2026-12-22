@@ -1666,7 +1666,7 @@ export default function App() {
     'Actividad caja proveedores': 'Todos los movimientos de la caja de proveedores del día.',
     Cortes: 'Ventas, efectivo contado y diferencias.',
     Ventas: 'Venta de respaldo para cuando SICAR no está disponible.',
-    Productos: 'Catálogo importado de SICAR y ventas registradas en Mostrador.',
+    Productos: 'Alta y cambios de productos, catálogo de SICAR y ventas registradas en Mostrador.',
     Inventario: 'Escanea o busca un producto, revisa su existencia y captura lo que contaste.',
     'Mi corte': 'Registra el efectivo de ventas de este turno.',
     'Caja general': 'Efectivo y banco, con movimientos trazables.',

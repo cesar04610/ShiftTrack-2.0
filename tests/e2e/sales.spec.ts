@@ -57,7 +57,7 @@ test('ventas de respaldo: catálogo de SICAR, venta con teclado, cobro, venta si
   await expect(dialog.getByText('Catálogo guardado correctamente.')).toBeVisible();
   await dialog.getByRole('button', { name: 'Cerrar', exact: true }).click();
   await expect(page.getByText('4 productos a la venta')).toBeVisible();
-  await page.getByLabel('Consultar un producto del catálogo').fill('tamix');
+  await page.getByLabel('Buscar producto').fill('tamix');
   await expect(page.getByRole('cell', { name: '$4.00', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Cerrar sesión' }).click();
 

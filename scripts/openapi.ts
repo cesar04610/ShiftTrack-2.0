@@ -9,6 +9,7 @@ const { reports } = await import('../apps/api/src/reports.js');
 const { metrics } = await import('../apps/api/src/metrics.js');
 const { supplierImport } = await import('../apps/api/src/supplier-import.js');
 const { sales } = await import('../apps/api/src/sales.js');
+const { products } = await import('../apps/api/src/products.js');
 const { inventory } = await import('../apps/api/src/inventory.js');
 const { ticketCapture } = await import('../apps/api/src/ticket-capture.js');
 const { oauth } = await import('../apps/api/src/oauth.js');
@@ -73,6 +74,7 @@ inspect((reports as any).stack, '');
 inspect((metrics as any).stack, '');
 inspect((supplierImport as any).stack, '/suppliers/import');
 inspect((sales as any).stack, '');
+inspect((products as any).stack, '');
 inspect((inventory as any).stack, '');
 inspect((ticketCapture as any).stack, '');
 paths['/sync/push'].post.requestBody = {

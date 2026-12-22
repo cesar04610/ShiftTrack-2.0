@@ -188,14 +188,18 @@ sales.post(
       const existing = new Map<string, any>(
         (
           await db.query(
-            'SELECT clave,clave_alterna,description,price_cents::text AS price_cents,cost_mills::text AS cost_mills,bulk,vat,ieps,active FROM products',
+            'SELECT clave,clave_alterna,description,price_cents::text AS price_cents,cost_mills::text AS cost_mills,bulk,vat,ieps,active,kept_claves FROM products',
           )
         ).rows.map((r) => [r.clave, r]),
       );
       const insensitive = new Map([...existing.values()].map((r) => [r.clave.toLowerCase(), r]));
+      // What an administrator added, changed or withdrew by hand in Productos wins over SICAR.
+      const byHand = new Set([...existing.values()].flatMap((r) => r.kept_claves ?? [])),
+        incomingProducts = parsed.products.filter((p) => !byHand.has(p.clave.toLowerCase())),
+        kept = parsed.products.length - incomingProducts.length;
       let added = 0,
         changed = 0;
-      for (const p of parsed.products) {
+      for (const p of incomingProducts) {
         const old = existing.get(p.clave) ?? insensitive.get(p.clave.toLowerCase());
         if (!old) added++;
         else if (
@@ -213,13 +217,14 @@ sales.post(
       }
       const incoming = new Set(parsed.products.map((p) => p.clave.toLowerCase()));
       const removed = [...existing.values()].filter(
-        (r) => r.active && !incoming.has(r.clave.toLowerCase()),
+        (r) => r.active && !r.kept_claves && !incoming.has(r.clave.toLowerCase()),
       ).length;
       const summary = {
         total: parsed.products.length,
         new: added,
         changed,
-        unchanged: parsed.products.length - added - changed,
+        unchanged: incomingProducts.length - added - changed,
+        kept,
         removed,
         bulk: parsed.products.filter((p) => p.bulk).length,
         unpriced: parsed.unpriced,
@@ -275,19 +280,19 @@ sales.post(
            IS DISTINCT FROM (EXCLUDED.clave,EXCLUDED.clave_alterna,EXCLUDED.description,EXCLUDED.price_cents,EXCLUDED.cost_mills,EXCLUDED.bulk,EXCLUDED.vat,EXCLUDED.ieps,true)`,
         [
           branch.id,
-          parsed.products.map((p) => p.clave),
-          parsed.products.map((p) => p.clave_alterna),
-          parsed.products.map((p) => p.description),
-          parsed.products.map((p) => p.price_cents),
-          parsed.products.map((p) => p.bulk),
-          parsed.products.map((p) => p.cost_mills),
-          parsed.products.map((p) => p.vat),
-          parsed.products.map((p) => p.ieps),
+          incomingProducts.map((p) => p.clave),
+          incomingProducts.map((p) => p.clave_alterna),
+          incomingProducts.map((p) => p.description),
+          incomingProducts.map((p) => p.price_cents),
+          incomingProducts.map((p) => p.bulk),
+          incomingProducts.map((p) => p.cost_mills),
+          incomingProducts.map((p) => p.vat),
+          incomingProducts.map((p) => p.ieps),
         ],
       );
       // The file is the whole catalog: what it no longer lists stops being sold, but is kept.
       await db.query(
-        'UPDATE products SET active=false,updated_at=now() WHERE active AND NOT (clave=ANY($1::text[]))',
+        'UPDATE products SET active=false,updated_at=now() WHERE active AND kept_claves IS NULL AND NOT (clave=ANY($1::text[]))',
         [parsed.products.map((p) => p.clave)],
       );
       const count = (await db.query('SELECT count(*)::int AS n FROM products WHERE active')).rows[0]
@@ -479,9 +484,13 @@ export async function recordSale(db: pg.PoolClient, branch: any, c: Command) {
 // enough for the "ventas del turno" summary without sending every ticket.
 export async function salesSnapshot(db: pg.PoolClient, userId: string) {
   if (!(await salesReady(db))) return {};
-  const catalog = (
-    await db.query('SELECT version::int AS version,product_count,imported_at FROM product_catalogs')
-  ).rows[0];
+  const catalog =
+    // Without who imported it, the catalog was started by hand and SICAR was never imported.
+    (
+      await db.query(
+        'SELECT version::int AS version,product_count,CASE WHEN imported_by IS NOT NULL THEN imported_at END AS imported_at FROM product_catalogs',
+      )
+    ).rows[0];
   return {
     catalog: catalog ?? { version: 0, product_count: 0, imported_at: null },
     sales: (

@@ -233,6 +233,7 @@ test('importación: vista previa sin guardar, permisos, confirmación idempotent
     changed: 0,
     unchanged: 0,
     removed: 0,
+    kept: 0,
     bulk: 1,
     unpriced: 1,
     uneven: 0,
