@@ -595,3 +595,102 @@ test('pizarra quita una ficha, exige administrador y protege turnos con corte', 
     404,
   );
 });
+
+test('caja virtual: solo administradores, solo con todas las cajas ocupadas, y la lista marca la propia', async () => {
+  // A store with 2 registers: its virtual register is 3.
+  const store = randomUUID();
+  await sql.query(
+    'INSERT INTO branches(id,name,register_count,supplier_register,initialized) VALUES($1,$2,2,2,true)',
+    [store, `Caja virtual ${store.slice(0, 8)}`],
+  );
+  const session: Record<string, string> = {};
+  for (const [key, role] of [
+    ['v-admin', 'admin'],
+    ['v-admin2', 'admin'],
+    ['v-emp1', 'employee'],
+    ['v-emp2', 'employee'],
+  ]) {
+    const u = (
+      await sql.query(
+        'INSERT INTO users(id,username,name,role,branch_id) VALUES($1,$2,$3,$4,$5) RETURNING *',
+        [randomUUID(), `${key}-${store.slice(0, 8)}`, `Persona ${key}`, role, store],
+      )
+    ).rows[0];
+    session[key] = (await issueSession(u)).access_token;
+    tokens[key] = session[key];
+  }
+  tokens['v-super'] = tokens.superadmin;
+  const pick = (who: string, register_number: number | null) =>
+    call('/registers/select', { branch_id: store, register_number }, who);
+  const list = async (who: string) =>
+    (await call(`/registers?branch_id=${store}`, undefined, who)).body.map((r: any) => [
+      r.register_number,
+      r.mine,
+    ]);
+  // With free registers the virtual one is refused, also to administrators.
+  const early = await pick('v-admin', 3);
+  a.deepEqual([early.status, early.body.code], [409, 'REGISTER_AVAILABLE']);
+  a.equal((await pick('v-emp1', 1)).status, 200);
+  a.equal((await pick('v-admin', 3)).body.code, 'REGISTER_AVAILABLE');
+  a.equal((await pick('v-emp2', 2)).status, 200);
+  // Employees never use it, and nothing beyond it exists.
+  a.equal((await pick('v-emp2', 3)).body.code, 'INVALID_REGISTER');
+  a.equal((await pick('v-admin', 4)).body.code, 'INVALID_REGISTER');
+  // Every register taken: the administrator works in the virtual register 3.
+  const virtual = await pick('v-admin', 3);
+  a.deepEqual([virtual.status, virtual.body.register_number], [200, 3]);
+  a.deepEqual(await list('v-admin'), [
+    [1, false],
+    [2, false],
+    [3, true],
+  ]);
+  // Its heartbeat keeps it, even after a register is freed.
+  a.equal((await pick('v-emp1', null)).status, 403);
+  await sql.query('DELETE FROM register_leases WHERE branch_id=$1 AND register_number=1', [store]);
+  a.equal(
+    (await call('/registers/heartbeat', { branch_id: store, register_number: 3 }, 'v-admin'))
+      .status,
+    200,
+  );
+  // There is one virtual register: another administrator takes the free register 1 instead.
+  a.equal((await pick('v-admin2', 3)).body.code, 'REGISTER_AVAILABLE');
+  a.equal((await pick('v-admin2', 1)).status, 200);
+  a.equal((await pick('v-super', 3)).body.code, 'REGISTER_OCCUPIED');
+  // Leaving it frees it; the audit keeps the selection.
+  a.equal((await pick('v-admin', null)).status, 200);
+  a.deepEqual(await list('v-admin2'), [
+    [1, true],
+    [2, false],
+  ]);
+  const audited = (
+    await sql.query(
+      "SELECT payload->>'register_number' AS n FROM audit_events WHERE branch_id=$1 AND action='register.select'",
+      [store],
+    )
+  ).rows.map((r) => r.n);
+  a.ok(audited.includes('3'));
+  // A register left open by the same person on the same device is still theirs to take back.
+  const own = randomUUID();
+  await sql.query('INSERT INTO devices(id,branch_id,name,public_key) VALUES($1,$2,$3,$4)', [
+    own,
+    store,
+    'Equipo',
+    publicKey,
+  ]);
+  await sql.query(
+    'UPDATE register_leases SET device_id=$2 WHERE branch_id=$1 AND register_number=1',
+    [store, own],
+  );
+  // The same person signs in again, without having signed out.
+  const person = await sql.query('SELECT * FROM users WHERE username=$1', [
+    `v-admin2-${store.slice(0, 8)}`,
+  ]);
+  tokens['v-admin2-again'] = (await issueSession(person.rows[0])).access_token;
+  const again = await call(
+    `/registers?branch_id=${store}&device_id=${own}`,
+    undefined,
+    'v-admin2-again',
+  );
+  a.equal(again.body.find((x: any) => x.register_number === 1).mine, true);
+  a.equal((await list('v-admin2-again'))[0][1], false);
+});

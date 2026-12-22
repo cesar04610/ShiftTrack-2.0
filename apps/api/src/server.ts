@@ -283,7 +283,7 @@ async function reserveRegister(req: express.Request, heartbeat = false) {
     return { register_number: null, device_id: null };
   }
   const { register_number } = z
-    .object({ register_number: z.number().int().min(1).max(100) })
+    .object({ register_number: z.number().int().min(1).max(101) })
     .parse(req.body);
   const sessionHash = digest(req.headers.authorization!.slice(7));
   return transaction(selectedBranch.id, async (db) => {
@@ -291,8 +291,11 @@ async function reserveRegister(req: express.Request, heartbeat = false) {
       await db.query('SELECT * FROM branches WHERE id=$1 FOR UPDATE', [selectedBranch.id])
     ).rows[0];
     assert(branch?.active, 'BRANCH_INACTIVE', 'Esta sucursal fue eliminada.', 403);
+    // The virtual register comes after the store's registers (4 when it has 3). Only
+    // administrators use it, to sell when every register of the store is taken.
+    const virtual = register_number === branch.register_count + 1;
     assert(
-      register_number <= branch.register_count,
+      register_number <= branch.register_count || (virtual && user.role !== 'employee'),
       'INVALID_REGISTER',
       'Elige una de las cajas configuradas en tu sucursal.',
       400,
@@ -316,6 +319,22 @@ async function reserveRegister(req: express.Request, heartbeat = false) {
       'Tu caja fue liberada. Selecciona una caja para continuar.',
       409,
     );
+    if (virtual && !heartbeat && held?.session_hash !== sessionHash) {
+      const taken = Number(
+        (
+          await db.query(
+            'SELECT count(*) FROM register_leases WHERE register_number<=$1 AND session_hash<>$2',
+            [branch.register_count, sessionHash],
+          )
+        ).rows[0].count,
+      );
+      assert(
+        taken >= branch.register_count,
+        'REGISTER_AVAILABLE',
+        'Todavía hay cajas libres: elige una de ellas. La caja virtual es para cuando todas están ocupadas.',
+        409,
+      );
+    }
     // Reclaim only this user's prior session on the same enrolled browser/device.
     // A late close notification can only revoke its old token, never the replacement.
     let recovered = false;
@@ -344,7 +363,9 @@ async function reserveRegister(req: express.Request, heartbeat = false) {
     assert(
       !held || held.session_hash === sessionHash || recovered,
       'REGISTER_OCCUPIED',
-      `La caja ${register_number} ya está ocupada. Selecciona otra caja.`,
+      virtual
+        ? `La caja virtual ${register_number} ya está ocupada. Espera a que se libere una caja.`
+        : `La caja ${register_number} ya está ocupada. Selecciona otra caja.`,
       409,
     );
 
@@ -378,7 +399,7 @@ async function reserveRegister(req: express.Request, heartbeat = false) {
         await db.query('INSERT INTO devices(id,branch_id,name,public_key) VALUES($1,$2,$3,$4)', [
           deviceId,
           selectedBranch.id,
-          `Caja ${register_number} · ${user.username}`,
+          `${virtual ? 'Caja virtual' : 'Caja'} ${register_number} · ${user.username}`,
           enrollment.public_key,
         ]);
       }
@@ -403,6 +424,7 @@ app.post('/api/v1/registers/heartbeat', async (req, res) =>
 app.get('/api/v1/registers', async (req, res) => {
   const user = await identity(req.headers.authorization);
   admin(user);
+  const deviceId = z.uuid().optional().parse(req.query.device_id) ?? null;
   const branch = await context(user, req.query.branch_id as string);
   res.json(
     await transaction(
@@ -410,7 +432,13 @@ app.get('/api/v1/registers', async (req, res) => {
       async (db) =>
         (
           await db.query(
-            'SELECT r.register_number,u.name,u.username FROM register_leases r JOIN users u ON u.id=r.user_id ORDER BY r.register_number',
+            // `mine` marks the register of this session, or the one this user left open on this same
+            // device and can take back; it is not shown to them as taken.
+            `SELECT r.register_number,u.name,u.username,
+                    (r.session_hash=$1 OR (r.user_id=$2 AND r.device_id=$3::uuid)) IS TRUE AS mine
+             FROM register_leases r JOIN users u ON u.id=r.user_id
+             WHERE r.expires_at IS NULL OR r.expires_at>now() ORDER BY r.register_number`,
+            [digest(req.headers.authorization!.slice(7)), user.id, deviceId],
           )
         ).rows,
     ),

@@ -444,7 +444,12 @@ modules.post('/cuts/edit', async (req, res) => {
     .object({
       operation_id: z.uuid(),
       cut_id: z.uuid(),
-      register_number: z.coerce.number().int().min(1).max(b.register_count),
+      // The register after the store's ones is the virtual register of administrators.
+      register_number: z.coerce
+        .number()
+        .int()
+        .min(1)
+        .max(b.register_count + 1),
       sales_cents: z.string(),
       card_cents: z.string(),
       declared_cents: z.string(),

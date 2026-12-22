@@ -2,7 +2,7 @@
 
 La aplicación gestiona sucursales, empleados, cajas, asistencia, cortes, proveedores, tareas, horarios, reportes y alertas. Las reglas operativas actuales están en el [README](../README.md); el despliegue se describe en [Railway](railway.md).
 
-Cada sucursal configura sus cajas y la caja de proveedores. Una caja no puede estar ocupada por dos sesiones online. Administradores y superadministradores pueden entrar sin caja; los pagos de proveedores requieren seleccionar la caja configurada. La baja de sucursal y de empleado conserva el historial.
+Cada sucursal configura sus cajas y la caja de proveedores. Una caja no puede estar ocupada por dos sesiones online. Administradores y superadministradores pueden entrar sin caja; los pagos de proveedores requieren seleccionar la caja configurada. El selector de administradores solo ofrece las cajas libres; si todas están ocupadas ofrece una caja virtual, numerada después de la última (4 en una tienda de 3), exclusiva de administradores y una por sucursal. La baja de sucursal y de empleado conserva el historial.
 
 El inicio de sesión online registra asistencia para empleados y administradores con sucursal. La sesión online vence a las nueve horas. La autorización offline nueva se prepara por empleado y equipo y no vence por tiempo. Sin conexión no puede comprobarse la ocupación de caja; los pendientes se sincronizan cuando se recupera la conexión.
 

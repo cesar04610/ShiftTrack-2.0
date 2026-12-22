@@ -854,7 +854,11 @@ function CutsPanel({
                 value: String(editedCut.register_number),
                 options: Array.from(
                   { length: Math.max(registerCount, Number(editedCut.register_number)) },
-                  (_, i) => ({ value: String(i + 1), label: `Caja ${i + 1}` }),
+                  // A cut of the administrators' virtual register keeps its number.
+                  (_, i) => ({
+                    value: String(i + 1),
+                    label: i === registerCount ? `Caja virtual ${i + 1}` : `Caja ${i + 1}`,
+                  }),
                 ),
               },
               {
@@ -1108,6 +1112,20 @@ const labels: Record<string, string> = {
   admin: 'Administrador',
   employee: 'Empleado',
 };
+const registerLabel = (number: number | string, count: number) =>
+  Number(number) > count ? `Caja virtual ${number}` : `Caja ${number}`;
+// Registers an administrator can pick: the free ones of the store (all of them while nobody holds
+// any), and the virtual register after them (4 when the store has 3) only when all are taken.
+// The one they already hold always stays in the list.
+function adminRegisters(count: number, taken: number[] | null, current: number | null) {
+  const real = Array.from({ length: count }, (_, i) => i + 1);
+  const free = taken ? real.filter((n) => !taken.includes(n) || n === current) : real;
+  const full = !!taken && real.every((n) => taken.includes(n));
+  const list = free.map((n) => ({ number: n, virtual: false }));
+  if ((full && !taken.includes(count + 1)) || current === count + 1)
+    list.push({ number: count + 1, virtual: true });
+  return list;
+}
 export default function App() {
   const [user, setUser] = useState<User | null>(null),
     [loginBranches, setLoginBranches] = useState<{ id: string; name: string }[]>([]),
@@ -1122,6 +1140,8 @@ export default function App() {
     [newRegisterCount, setNewRegisterCount] = useState(1),
     [addingSupplier, setAddingSupplier] = useState(false),
     [occupiedRegisters, setOccupiedRegisters] = useState<any[]>([]),
+    // Registers that other sessions hold, for the administrator's register list; null if unknown.
+    [takenRegisters, setTakenRegisters] = useState<number[] | null>(null),
     [releasingRegister, setReleasingRegister] = useState<number | null>(null),
     [data, setData] = useState<any>(null),
     [page, setPage] = useState('Inicio'),
@@ -1250,6 +1270,25 @@ export default function App() {
     if (user && user.role !== 'employee' && page === 'Configuración' && branchId)
       request(`/registers?branch_id=${branchId}`).then(setOccupiedRegisters).catch(notify);
   }, [user, page, branchId]);
+  async function loadTakenRegisters() {
+    if (!user || user.role === 'employee' || !branchId || !online) return;
+    let taken: number[] | null = null;
+    try {
+      const device = (await getDevice(branchId)).id;
+      const rows = await request(`/registers?branch_id=${branchId}&device_id=${device}`);
+      taken = rows.filter((r: any) => !r.mine).map((r: any) => Number(r.register_number));
+    } catch {
+      /* Without the list every register is offered; the server still refuses a taken one. */
+    }
+    if (currentScope.current.user === user.id && currentScope.current.branch === branchId)
+      setTakenRegisters(taken);
+  }
+  useEffect(() => {
+    setTakenRegisters(null);
+    loadTakenRegisters();
+    const timer = setInterval(loadTakenRegisters, 30_000);
+    return () => clearInterval(timer);
+  }, [user, branchId, online]);
   useEffect(() => {
     if (!user || !registerNumber || !online || !hasOnlineSession()) return;
     let cancelled = false;
@@ -1666,6 +1705,9 @@ export default function App() {
                 className="register-select"
                 value={registerNumber ?? ''}
                 disabled={busy || !online}
+                // The list follows who holds each register right when it is opened.
+                onFocus={loadTakenRegisters}
+                onPointerDown={loadTakenRegisters}
                 onChange={(e) => {
                   const next = e.target.value ? Number(e.target.value) : null;
                   setBusy(true);
@@ -1682,24 +1724,23 @@ export default function App() {
                     }
                   })()
                     .catch(notify)
-                    .finally(() => setBusy(false));
+                    .finally(() => {
+                      setBusy(false);
+                      loadTakenRegisters();
+                    });
                 }}
               >
                 <option value="">Sin caja</option>
-                {Array.from(
-                  {
-                    length:
-                      b?.register_count ||
-                      branches.find((x) => x.id === branchId)?.register_count ||
-                      1,
-                  },
-                  (_, i) => (
-                    <option value={i + 1} key={i + 1}>
-                      Caja {i + 1}
-                      {i + 1 === b?.supplier_register ? ' · Proveedores' : ''}
-                    </option>
-                  ),
-                )}
+                {adminRegisters(
+                  b?.register_count || branches.find((x) => x.id === branchId)?.register_count || 1,
+                  takenRegisters,
+                  registerNumber,
+                ).map((n) => (
+                  <option value={n.number} key={n.number}>
+                    {n.virtual ? `Caja virtual ${n.number}` : `Caja ${n.number}`}
+                    {n.number === b?.supplier_register ? ' · Proveedores' : ''}
+                  </option>
+                ))}
               </select>
             )}
             <span
@@ -2069,7 +2110,9 @@ export default function App() {
                               </strong>
                               {working && (
                                 <span className="badge">
-                                  {lease ? `Caja ${lease.register_number}` : 'Sin caja'}
+                                  {lease
+                                    ? registerLabel(lease.register_number, b.register_count)
+                                    : 'Sin caja'}
                                 </span>
                               )}
                               {x.status === 'unscheduled' && (
@@ -3282,7 +3325,7 @@ export default function App() {
                   <Table
                     headers={['Caja', 'Empleado', 'Acción']}
                     rows={occupiedRegisters.map((r) => [
-                      `Caja ${r.register_number}`,
+                      registerLabel(r.register_number, b.register_count),
                       r.name,
                       <button
                         className="secondary"
