@@ -39,6 +39,7 @@ type Values = {
   pack_pieces: number;
   cost_per_pack: boolean;
   wholesale: [number, number][];
+  category: string;
 };
 type Saved = Values & { id: string; version: string };
 // Price 1 is the normal one; 2 to 4 are charged from `units` on, as in SICAR.
@@ -47,6 +48,7 @@ type Draft = {
   clave: string;
   alt: string;
   description: string;
+  category: string;
   bulk: boolean;
   vat: boolean;
   ieps: boolean;
@@ -87,6 +89,7 @@ const draftOf = (p?: Values, clave = ''): Draft => {
     clave: p?.clave ?? clave,
     alt: p?.clave_alterna ?? '',
     description: p?.description ?? '',
+    category: p?.category ?? '',
     bulk: p?.bulk ?? false,
     ...kind,
     boxed: (p?.pack_pieces ?? 1) > 1,
@@ -144,6 +147,7 @@ export default function ProductList({
 }) {
   const { products, index } = useCatalog(branchId, catalogVersion);
   const [query, setQuery] = useState(''),
+    [category, setCategory] = useState(''),
     [editor, setEditor] = useState<Editor | null>(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
@@ -152,10 +156,22 @@ export default function ProductList({
   const dialog = useRef<HTMLDialogElement>(null),
     title = useId(),
     searchId = useId();
-  const found = useMemo(
-    () => (query.trim() ? index.search(query, ROWS) : (products || []).slice(0, ROWS)),
-    [index, products, query],
+  const categories = useMemo(
+    () =>
+      [...new Set((products || []).map((p) => p.category).filter(Boolean))].sort((x, y) =>
+        x.localeCompare(y, 'es'),
+      ),
+    [products],
   );
+  // '' shows every category and 'none' the products without one.
+  const found = useMemo(() => {
+    if (!category)
+      return query.trim() ? index.search(query, ROWS) : (products || []).slice(0, ROWS);
+    const list = query.trim() ? index.search(query, products?.length) : products || [];
+    return list
+      .filter((p) => (category === 'none' ? !p.category : `=${p.category}` === category))
+      .slice(0, ROWS);
+  }, [index, products, query, category]);
   useBackButton(scanning, () => setScanning(false));
   useEffect(() => {
     if (editor && !dialog.current?.open) dialog.current?.showModal();
@@ -302,6 +318,7 @@ export default function ProductList({
       pack_pieces: pack,
       cost_per_pack: d.boxed && d.costPerPack,
       wholesale,
+      category: d.category.trim(),
     };
     if (editor.mode === 'new')
       void send(
@@ -344,6 +361,22 @@ export default function ProductList({
             onChange={(e) => setQuery(e.target.value)}
           />
         </div>
+        <div className="field product-category">
+          <label htmlFor={`${searchId}-category`}>Categoría</label>
+          <select
+            id={`${searchId}-category`}
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
+          >
+            <option value="">Todas</option>
+            <option value="none">Sin categoría</option>
+            {categories.map((c) => (
+              <option key={c} value={`=${c}`}>
+                {c}
+              </option>
+            ))}
+          </select>
+        </div>
         <button
           type="button"
           className="secondary"
@@ -381,6 +414,7 @@ export default function ProductList({
                 <th>Clave alterna</th>
                 <th>Descripción</th>
                 <th>Precio al público</th>
+                <th>Categoría</th>
                 <th>Mayoreo</th>
                 <th>Granel</th>
                 <th>Acciones</th>
@@ -393,6 +427,7 @@ export default function ProductList({
                   <td>{p.alt || '—'}</td>
                   <td>{p.description}</td>
                   <td>{p.price > 0 ? pesos(p.price) : 'Sin precio'}</td>
+                  <td>{p.category || '—'}</td>
                   <td>{wholesaleText(p) || '—'}</td>
                   <td>{p.bulk ? 'Sí' : 'No'}</td>
                   <td>
@@ -484,6 +519,22 @@ export default function ProductList({
                 autoFocus={!!d.clave}
                 onChange={(e) => update({ description: e.target.value })}
               />
+            </label>
+            <label className="full">
+              Categoría (opcional)
+              <input
+                value={d.category}
+                maxLength={60}
+                autoComplete="off"
+                placeholder="Elige una o escribe una nueva"
+                list={`${title}-categories`}
+                onChange={(e) => update({ category: e.target.value })}
+              />
+              <datalist id={`${title}-categories`}>
+                {categories.map((c) => (
+                  <option key={c} value={c} />
+                ))}
+              </datalist>
             </label>
             <div className="product-units full">
               <label>

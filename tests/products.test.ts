@@ -76,6 +76,7 @@ const blank = {
   pack_pieces: 1,
   cost_per_pack: false,
   wholesale: [] as number[][],
+  category: '',
 };
 const create = (product: object, token = adminToken, operation_id = randomUUID()) =>
   call('/products', token, { branch_id: branch, operation_id, product: { ...blank, ...product } });
@@ -192,6 +193,7 @@ test('alta: queda en el catálogo de las cajas, no se duplica y rechaza códigos
     1,
     0,
     [],
+    '',
   ]);
   for (const product of [
     { clave: '900' },
@@ -268,6 +270,31 @@ test('mayoreo: se guarda por producto, llega a las cajas y valida unidades y pre
   a.equal((await edit(await read(row.id), { price_cents: 1300 })).body.code, 'INVALID_PRICE');
 });
 
+test('categoría: se unifica su nombre, la importación la respeta y cambiarla no aparta el producto de SICAR', async () => {
+  const cola = await create({
+    clave: 'C1',
+    description: 'Refresco',
+    category: '  Bebidas  frías ',
+  });
+  a.equal(cola.body.category, 'Bebidas frías');
+  const id = (await catalog()).byClave.get('1000')![0];
+  a.equal(
+    (await edit(await read(id), { category: 'bebidas FRÍAS' })).body.category,
+    'Bebidas frías',
+  );
+  a.equal((await catalog()).byClave.get('1000')![12], 'Bebidas frías');
+  a.equal(
+    (await db.query('SELECT kept_claves FROM products WHERE id=$1', [id])).rows[0].kept_claves,
+    null,
+  );
+  // An older screen does not send the category: it stays.
+  const { category: _category, ...old } = await read(id);
+  a.equal((await edit(old, {})).body.category, 'Bebidas frías');
+  a.equal((await edit(await read(id), { category: 'x'.repeat(61) })).status, 400);
+  a.equal((await edit(await read(cola.body.id), { category: 'Sin definir' })).body.category, '');
+  await remove(await read(cola.body.id));
+});
+
 test('generar clave: propone una libre, sin reutilizar la de un producto eliminado', async () => {
   const next = async () =>
     (await call(`/products/next-code?branch_id=${branch}`, adminToken)).body.clave;
@@ -321,6 +348,19 @@ test('importar de SICAR conserva lo hecho a mano y actualiza lo demás', async (
   a.equal(now.byClave.get('900')![4], 1500);
 });
 
+test('importar de SICAR trae la categoría solo a los productos que no tienen', async () => {
+  const rows = (category: string) => [
+    sicarRow('7501', '750100', 'Kermato litro', '31.000000', { category: 'BEBIDAS' }),
+    sicarRow('1000', '', 'Aguacate kg', '60.000000', { bulk: true, category }),
+  ];
+  await importFile(rows('FRUTA'));
+  const now = await catalog();
+  a.equal(now.byClave.get('7501')![12], 'BEBIDAS');
+  a.deepEqual([now.byClave.get('1000')![4], now.byClave.get('1000')![12]], [6000, 'Bebidas frías']);
+  const again = await importFile(rows('FRUTA'));
+  a.deepEqual([again.changed, again.unchanged], [0, 2]);
+});
+
 test('auditoría: alta, cambio y baja con su detalle', async () => {
   const events = (
     await db.query(
@@ -331,7 +371,7 @@ test('auditoría: alta, cambio y baja con su detalle', async () => {
   const count = (action: string) => events.filter((e) => e.action === action).length;
   a.deepEqual(
     [count('product.create'), count('product.update'), count('product.delete')],
-    [3, 3, 3],
+    [4, 5, 4],
   );
   const changed = events
     .filter((e) => e.action === 'product.update')

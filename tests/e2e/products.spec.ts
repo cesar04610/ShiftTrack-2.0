@@ -54,6 +54,7 @@ test('productos: alta, modificación, venta con el precio nuevo y eliminación',
   await editor.getByRole('button', { name: 'Guardar', exact: true }).click();
   await expect(editor.getByRole('alert')).toContainText('desde cuántas unidades');
   await editor.getByLabel('Unidades por mayoreo 2').fill('10');
+  await editor.getByLabel('Categoría', { exact: false }).fill('Bebidas');
   if (process.env.SHOT_P) await page.screenshot({ path: `${process.env.SHOT_P}-form.png` });
   await editor.getByRole('button', { name: 'Guardar', exact: true }).click();
   await expect(page.getByText('«Jugo de prueba» se dio de alta.')).toBeVisible();
@@ -61,13 +62,20 @@ test('productos: alta, modificación, venta con el precio nuevo y eliminación',
   await expect(list).toContainText('$15.00');
   await expect(list).toContainText('Desde 10 pzas: $12.50');
 
+  const filter = page.getByLabel('Categoría', { exact: true });
+  await filter.selectOption('Sin categoría');
+  await expect(list).toHaveCount(0);
+  await filter.selectOption('Bebidas');
+  await expect(list).toHaveCount(1);
   await page.getByRole('button', { name: 'Modificar Jugo de prueba' }).click();
+  await expect(editor.getByLabel('Categoría (opcional)')).toHaveValue('Bebidas');
   await editor.getByLabel('Descripción').fill('Jugo de mango');
   await editor.getByLabel('Precio venta neto 1').fill('18.50');
   await editor.getByRole('button', { name: 'Guardar', exact: true }).click();
   await expect(page.getByText('«Jugo de mango» quedó guardado.')).toBeVisible();
   await expect(list).toContainText('$18.50');
   if (process.env.SHOT_P) await page.screenshot({ path: `${process.env.SHOT_P}-list.png` });
+  await filter.selectOption('Todas');
 
   // On a phone the page does not overflow and the form fits.
   await page.setViewportSize({ width: 390, height: 844 });

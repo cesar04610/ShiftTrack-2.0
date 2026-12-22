@@ -32,21 +32,25 @@ const fields = z
       )
       .max(3)
       .default([]),
+    // Left out by a screen that does not know it: an edit then keeps the current one.
+    category: z.string().trim().max(60).optional(),
   })
   .strict();
-type Fields = z.infer<typeof fields>;
+type Input = z.infer<typeof fields>;
+type Fields = Input & { category: string };
 const names = Object.keys(fields.shape) as (keyof Fields)[];
 const columns = `id,clave,clave_alterna,description,price_cents::int AS price_cents,
-  cost_mills::int AS cost_mills,bulk,vat,ieps,pack_pieces,cost_per_pack,wholesale,active,
+  cost_mills::int AS cost_mills,bulk,vat,ieps,pack_pieces,cost_per_pack,wholesale,category,active,
   updated_at::text AS version`;
 const plain = (v: unknown) => (Array.isArray(v) ? JSON.stringify(v) : v);
 const valuesOf = (p: Fields) => names.map((name) => plain(p[name]));
 const pick = (row: any) => Object.fromEntries(names.map((name) => [name, row[name]])) as Fields;
 
-function clean(input: Fields): Fields {
+function clean(input: Input, category = ''): Fields {
   const p = {
     ...input,
     description: input.description.replace(/\s+/g, ' '),
+    category: (input.category ?? category).replace(/\s+/g, ' ').replace(/^sin definir$/i, ''),
     clave_alterna:
       input.clave_alterna.toLowerCase() === input.clave.toLowerCase() ? '' : input.clave_alterna,
   };
@@ -71,6 +75,18 @@ async function lockCatalog(db: pg.PoolClient, branch: string) {
   const row = (await db.query('SELECT active FROM branches WHERE id=$1 FOR UPDATE', [branch]))
     .rows[0];
   assert(row?.active, 'BRANCH_INACTIVE', 'Esta sucursal está desactivada.', 403);
+}
+// «cerveza» and «Cerveza» are the same category: the spelling already in use wins.
+async function sameCategory(db: pg.PoolClient, category: string, self?: string) {
+  if (!category) return '';
+  const used = (
+    await db.query(
+      `SELECT category FROM products WHERE active AND lower(category)=lower($1)
+         AND id IS DISTINCT FROM $2::uuid GROUP BY category ORDER BY count(*) DESC,category LIMIT 1`,
+      [category, self ?? null],
+    )
+  ).rows[0];
+  return used?.category ?? category;
 }
 // A scanned code must lead to a single product, whether it is its main or its alternate code.
 async function freeCodes(db: pg.PoolClient, codes: string[], self?: string) {
@@ -173,6 +189,7 @@ products.post('/products', async (req, res) => {
         return done.result;
       }
       await freeCodes(db, [p.clave, p.clave_alterna]);
+      p.category = await sameCategory(db, p.category);
       // A withdrawn product with the same code comes back with the new data and its history.
       const saved = (
         await db.query(
@@ -206,13 +223,14 @@ products.post('/products/:id', async (req, res) => {
     .strict()
     .parse(req.body);
   const branch = await context(user, input.branch_id),
-    id = z.uuid().parse(req.params.id),
-    p = clean(input.product);
+    id = z.uuid().parse(req.params.id);
   res.json(
     await transaction(branch.id, async (db) => {
       await lockCatalog(db, branch.id);
       const old = await lockedProduct(db, id);
       assert(old.active, 'NOT_FOUND', 'Este producto ya no está en el catálogo.', 404);
+      const p = clean(input.product, old.category);
+      p.category = await sameCategory(db, p.category, id);
       // Nothing to change, or a retry of what was already saved.
       if (names.every((name) => plain(old[name]) === plain(p[name]))) return old;
       assert(old.version === input.version, 'VERSION_CONFLICT', CHANGED, 409);
@@ -244,10 +262,14 @@ products.post('/products/:id', async (req, res) => {
         `La clave ${p.clave} fue de «${withdrawn?.description}», un producto eliminado. Usa otra clave o da de alta esa.`,
         409,
       );
+      // SICAR keeps updating a product whose only change here is its category.
+      const byHand = names.some(
+        (name) => name !== 'category' && plain(old[name]) !== plain(p[name]),
+      );
       const saved = (
         await db.query(
           `UPDATE products SET ${names.map((name, i) => `${name}=$${i + 2}`).join(',')},
-             kept_claves=ARRAY(SELECT DISTINCT unnest(kept_claves||ARRAY[lower(clave),lower($2::text)])),
+             kept_claves=${byHand ? 'ARRAY(SELECT DISTINCT unnest(kept_claves||ARRAY[lower(clave),lower($2::text)]))' : 'kept_claves'},
              updated_at=now()
            WHERE id=$1 RETURNING ${columns}`,
           [id, ...valuesOf(p)],

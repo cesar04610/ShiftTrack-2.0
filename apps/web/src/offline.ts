@@ -974,6 +974,7 @@ export type CatalogProduct = {
   costPerPack: boolean;
   // Wholesale prices: [units in thousandths, price in cents], from fewer to more units.
   wholesale: [number, number][];
+  category: string;
 };
 // The product catalog is kept whole on the device so selling works without Internet. It is
 // downloaded again only when an import changed its version.
@@ -1000,6 +1001,7 @@ export async function loadCatalog(branchId: string): Promise<CatalogProduct[]> {
     pack: Number(p[9] ?? 1) || 1,
     costPerPack: !!p[10],
     wholesale: p[11] || [],
+    category: p[12] || '',
   }));
 }
 export async function listPending() {

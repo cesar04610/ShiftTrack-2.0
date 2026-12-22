@@ -251,8 +251,30 @@ test('caja de proveedores: foto y captura del ticket, producto nuevo y ganancia,
     await page.request.get(`${api}/api/v1/products?branch_id=${branch.id}`, { headers })
   ).json();
   const product = (clave: string) => catalog.products.find((p: any[]) => p[1] === clave);
-  expect(product('7509999').slice(3)).toEqual(['Takis fuego 70g', 6000, 0, 50000, 0, 0, 1, 0, []]);
-  expect(product('7509000').slice(3)).toEqual(['Tamix Picositas', 400, 0, 52060, 0, 0, 24, 1, []]);
+  expect(product('7509999').slice(3)).toEqual([
+    'Takis fuego 70g',
+    6000,
+    0,
+    50000,
+    0,
+    0,
+    1,
+    0,
+    [],
+    '',
+  ]);
+  expect(product('7509000').slice(3)).toEqual([
+    'Tamix Picositas',
+    400,
+    0,
+    52060,
+    0,
+    0,
+    24,
+    1,
+    [],
+    '',
+  ]);
   expect(product('7502')[4]).toBe(3200);
   expect(product('7501')[4]).toBe(6000);
 });

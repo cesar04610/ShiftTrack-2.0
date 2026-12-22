@@ -30,6 +30,8 @@ type Product = {
   vat: boolean;
   ieps: boolean;
   wholesale: Wholesale;
+  // Empty when SICAR has none (SIN DEFINIR).
+  category: string;
 };
 // Prices 2 to 4 of SICAR: [units in thousandths, price in cents], from fewer to more units.
 export type Wholesale = [number, number][];
@@ -61,6 +63,7 @@ type Column =
   | 'cost'
   | 'bulk'
   | 'vat'
+  | 'category'
   | 'ieps'
   | `price${2 | 3 | 4}`
   | `units${2 | 3 | 4}`;
@@ -79,6 +82,7 @@ const columns: Record<Column, string[]> = {
   bulk: ['granel'],
   vat: ['impuesto'],
   ieps: ['imp ieps'],
+  category: ['categoria'],
 };
 const text = (value: XlsCell) =>
   typeof value === 'number'
@@ -163,7 +167,8 @@ export function parseCatalog(file: Buffer) {
           description,
           message: `Se cobrará $${(Number(price.cents) / 100).toFixed(2)}`,
         });
-      const bulk = yes(cell(row, 'bulk')),
+      const category = text(cell(row, 'category')),
+        bulk = yes(cell(row, 'bulk')),
         tiers: Wholesale = [];
       for (const n of [2, 3, 4] as const) {
         const units = Number((micro(cell(row, `units${n}`)) ?? 0n) / 1000n),
@@ -194,6 +199,7 @@ export function parseCatalog(file: Buffer) {
         vat,
         ieps,
         wholesale: tiers.filter((t, i) => !i || t[0] !== tiers[i - 1][0]),
+        category: /^sin definir$/i.test(category) ? '' : category.slice(0, 60),
       });
     }
   }
@@ -238,7 +244,7 @@ sales.post(
       const existing = new Map<string, any>(
         (
           await db.query(
-            'SELECT clave,clave_alterna,description,price_cents::text AS price_cents,cost_mills::text AS cost_mills,bulk,vat,ieps,wholesale,active,kept_claves FROM products',
+            'SELECT clave,clave_alterna,description,price_cents::text AS price_cents,cost_mills::text AS cost_mills,bulk,vat,ieps,wholesale,category,active,kept_claves FROM products',
           )
         ).rows.map((r) => [r.clave, r]),
       );
@@ -262,7 +268,9 @@ sales.post(
           old.bulk !== p.bulk ||
           old.vat !== p.vat ||
           old.ieps !== p.ieps ||
-          JSON.stringify(old.wholesale) !== JSON.stringify(p.wholesale)
+          JSON.stringify(old.wholesale) !== JSON.stringify(p.wholesale) ||
+          // A category chosen in Mostrador is kept; SICAR only fills the empty ones.
+          (!old.category && p.category)
         )
           changed++;
       }
@@ -321,16 +329,17 @@ sales.post(
         return done.result;
       }
       await db.query(
-        `INSERT INTO products(branch_id,id,clave,clave_alterna,description,price_cents,cost_mills,bulk,vat,ieps,wholesale)
-         SELECT $1,gen_random_uuid(),t.clave,t.clave_alterna,t.description,t.price_cents,t.cost_mills,t.bulk,t.vat,t.ieps,t.wholesale::jsonb
-         FROM unnest($2::text[],$3::text[],$4::text[],$5::bigint[],$6::boolean[],$7::bigint[],$8::boolean[],$9::boolean[],$10::text[])
-           AS t(clave,clave_alterna,description,price_cents,bulk,cost_mills,vat,ieps,wholesale)
+        `INSERT INTO products(branch_id,id,clave,clave_alterna,description,price_cents,cost_mills,bulk,vat,ieps,wholesale,category)
+         SELECT $1,gen_random_uuid(),t.clave,t.clave_alterna,t.description,t.price_cents,t.cost_mills,t.bulk,t.vat,t.ieps,t.wholesale::jsonb,t.category
+         FROM unnest($2::text[],$3::text[],$4::text[],$5::bigint[],$6::boolean[],$7::bigint[],$8::boolean[],$9::boolean[],$10::text[],$11::text[])
+           AS t(clave,clave_alterna,description,price_cents,bulk,cost_mills,vat,ieps,wholesale,category)
          ON CONFLICT (branch_id,lower(clave)) DO UPDATE SET clave=EXCLUDED.clave,
            clave_alterna=EXCLUDED.clave_alterna,description=EXCLUDED.description,
            price_cents=EXCLUDED.price_cents,cost_mills=EXCLUDED.cost_mills,bulk=EXCLUDED.bulk,
-           vat=EXCLUDED.vat,ieps=EXCLUDED.ieps,wholesale=EXCLUDED.wholesale,active=true,updated_at=now()
-         WHERE (products.clave,products.clave_alterna,products.description,products.price_cents,products.cost_mills,products.bulk,products.vat,products.ieps,products.wholesale,products.active)
-           IS DISTINCT FROM (EXCLUDED.clave,EXCLUDED.clave_alterna,EXCLUDED.description,EXCLUDED.price_cents,EXCLUDED.cost_mills,EXCLUDED.bulk,EXCLUDED.vat,EXCLUDED.ieps,EXCLUDED.wholesale,true)`,
+           vat=EXCLUDED.vat,ieps=EXCLUDED.ieps,wholesale=EXCLUDED.wholesale,
+           category=coalesce(nullif(products.category,''),EXCLUDED.category),active=true,updated_at=now()
+         WHERE (products.clave,products.clave_alterna,products.description,products.price_cents,products.cost_mills,products.bulk,products.vat,products.ieps,products.wholesale,products.category,products.active)
+           IS DISTINCT FROM (EXCLUDED.clave,EXCLUDED.clave_alterna,EXCLUDED.description,EXCLUDED.price_cents,EXCLUDED.cost_mills,EXCLUDED.bulk,EXCLUDED.vat,EXCLUDED.ieps,EXCLUDED.wholesale,coalesce(nullif(products.category,''),EXCLUDED.category),true)`,
         [
           branch.id,
           incomingProducts.map((p) => p.clave),
@@ -342,6 +351,7 @@ sales.post(
           incomingProducts.map((p) => p.vat),
           incomingProducts.map((p) => p.ieps),
           incomingProducts.map((p) => JSON.stringify(p.wholesale)),
+          incomingProducts.map((p) => p.category),
         ],
       );
       // The file is the whole catalog: what it no longer lists stops being sold, but is kept.
@@ -390,7 +400,7 @@ sales.get('/products', async (req, res) => {
         version,
         products: (
           await db.query(
-            'SELECT id,clave,clave_alterna,description,price_cents::int AS price,bulk,cost_mills::float8 AS cost,vat,ieps,pack_pieces,cost_per_pack,wholesale FROM products WHERE active ORDER BY description,clave',
+            'SELECT id,clave,clave_alterna,description,price_cents::int AS price,bulk,cost_mills::float8 AS cost,vat,ieps,pack_pieces,cost_per_pack,wholesale,category FROM products WHERE active ORDER BY description,clave',
           )
         ).rows.map((r) => [
           r.id,
@@ -406,6 +416,7 @@ sales.get('/products', async (req, res) => {
           r.pack_pieces,
           r.cost_per_pack ? 1 : 0,
           r.wholesale,
+          r.category,
         ]),
       };
     }),

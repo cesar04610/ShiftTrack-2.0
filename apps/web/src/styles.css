@@ -5106,6 +5106,9 @@ html.m-pos-page body {
   flex: 1 1 260px;
   margin: 0;
 }
+.product-tools .product-category {
+  flex: 0 1 200px;
+}
 .product-tools button {
   min-height: 44px;
 }
