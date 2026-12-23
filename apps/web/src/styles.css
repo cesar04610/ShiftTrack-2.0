@@ -3708,6 +3708,25 @@ button.cut-fix {
   box-shadow: none;
   padding: 12px 14px;
 }
+.mt-stats.six {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+button.mt-stat {
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  align-items: stretch;
+  justify-content: flex-start;
+}
+button.mt-stat:hover {
+  border-color: var(--accent);
+  background: #fff;
+}
+button.mt-stat span {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
 .mt-stat span {
   font-size: 12px;
   font-weight: 600;
@@ -3775,6 +3794,93 @@ button.cut-fix {
   font-size: 12px;
   margin: 0;
   max-width: 640px;
+}
+.mt-fold {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  background: none;
+  border-radius: 4px;
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  text-align: left;
+}
+.mt-fold svg {
+  flex: none;
+  color: var(--muted);
+  transform: rotate(180deg);
+  transition: transform 0.15s;
+}
+.mt-panel.closed {
+  align-self: start;
+}
+.mt-panel.closed .mt-fold svg {
+  transform: none;
+}
+.mt-panel.closed > header {
+  margin-bottom: 0;
+}
+.mt-panel.closed h2 {
+  margin: 0;
+}
+.mt-section {
+  font-size: 17px;
+  letter-spacing: -0.3px;
+  margin: 26px 2px 12px;
+}
+.mt-findings {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.mt-findings li + li {
+  border-top: 1px solid #f0f3f5;
+}
+.mt-findings button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 11px 4px;
+  background: none;
+  color: inherit;
+  text-align: left;
+  border-radius: 8px;
+}
+.mt-findings button:hover {
+  background: var(--accent-soft);
+}
+.mt-findings span {
+  flex: 1;
+  min-width: 0;
+}
+.mt-findings strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+}
+.mt-findings small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.mt-findings svg {
+  flex: none;
+  color: var(--muted);
+}
+.mt-findings i {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #eda100;
+}
+.mt-findings i.bad {
+  background: #d03b3b;
+}
+.mt-findings i.good {
+  background: #1a8a4a;
 }
 .mt-toggle {
   flex: none;
@@ -3968,6 +4074,34 @@ button.cut-fix {
   }
   .mt-stats.inner {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .mt-stats.six {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .metrics .rp-bar {
+    display: flex;
+    flex-direction: row;
+    gap: 10px;
+  }
+  .mt-pick {
+    flex: 1;
+    min-width: 0;
+  }
+  .mt-tabs {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .mt-tabs button {
+    flex: 1 0 auto;
+    padding: 9px 10px;
+  }
+  .mt-panel > header .mt-fold {
+    width: 100%;
+    min-height: 32px;
+    justify-content: space-between;
+  }
+  .mt-panel > header > div {
+    flex: 1;
   }
   .mt-stat {
     padding: 12px 14px;
