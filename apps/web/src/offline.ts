@@ -11,7 +11,16 @@ import {
   type Command,
   type User,
 } from '../../../packages/domain/index.js';
-import { request, onlineLogin, logoutSession, hasOnlineSession, probe, ApiError } from './api';
+import {
+  request,
+  onlineLogin,
+  logoutSession,
+  hasOnlineSession,
+  probe,
+  ApiError,
+  isTemporary,
+  serverClock,
+} from './api';
 type Meta = { id: string; value: any };
 export type Pending = {
   id: string;
@@ -48,7 +57,20 @@ const b64 = (data: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new 
 const encoding = new TextEncoder();
 let privateKey: CryptoKey | null = null,
   session: Prepared | null = null,
-  clockAnchor: { server: number; mono: number } | null = null;
+  clockAnchor: { server: number; mono: number; wall: number } | null = null;
+const anchorAt = (server: number) => ({ server, mono: performance.now(), wall: Date.now() });
+// Time since the anchor. A phone that sleeps stops its running counter but not its clock, and a
+// clock that is set back does not stop the counter: the larger of both is the real one.
+const anchoredNow = (a: NonNullable<typeof clockAnchor>) =>
+  a.server + Math.max(performance.now() - a.mono, Date.now() - a.wall);
+// Every answer of the server says its time (in whole seconds): a computer whose clock was changed
+// is corrected by itself. Small differences stay, so captures keep their order.
+serverClock.heard = (at, took) => {
+  const now = clockAnchor && anchoredNow(clockAnchor);
+  if (now === null || now < at - 2000 || now > at + 3000 + took) clockAnchor = anchorAt(at + 500);
+};
+// Counts what is captured or confirmed, to notice a copy of the server that was already on its way.
+let changes = 0;
 let releaseWriter: (() => void) | null = null;
 const curve = { name: 'ECDSA', namedCurve: 'P-256' };
 async function passwordKey(password: string, salt: Uint8Array) {
@@ -177,7 +199,7 @@ async function prepareEmployee(user: User, password: string, branchId = user.bra
     // Together: a sale being signed right now uses either the previous access or this one.
     session = prepared;
     privateKey = pair.privateKey;
-    clockAnchor = { server: Date.parse(grant.body.issued_at), mono: performance.now() };
+    clockAnchor = anchorAt(Date.parse(grant.body.issued_at));
     await db.meta.put({ id: 'wall-highwater', value: Date.now() });
     await navigator.storage?.persist();
   } catch (e) {
@@ -278,7 +300,7 @@ export async function login(username: string, password: string, branchId?: strin
     const result = await onlineLogin(username, password, branchId),
       device = await getDevice();
     const user = result.user as User;
-    clockAnchor = { server: Date.parse(result.server_time), mono: performance.now() };
+    clockAnchor = anchorAt(Date.parse(result.server_time));
     onlineCredentials = { user, password };
     offlineCredentials = null;
     session = null;
@@ -459,21 +481,21 @@ export async function trustedNow() {
   );
   const wall = Date.now(),
     high = (await db.meta.get('wall-highwater'))?.value || session.lastWall;
+  // With the server's time known, the clock of this computer does not matter.
   assert(
-    wall >= high - 2000,
+    clockAnchor || wall >= high - 2000,
     'CLOCK_CHANGED',
     'El reloj retrocedió. Necesitas validar con conexión.',
   );
-  const now = clockAnchor
-    ? clockAnchor.server + performance.now() - clockAnchor.mono
-    : wall + session.offset;
+  const known = !!clockAnchor,
+    now = clockAnchor ? anchoredNow(clockAnchor) : wall + session.offset;
   assert(
     now >= Date.parse(session.grant.body.issued_at) &&
       (session.grant.body.expires_at === null || now < Date.parse(session.grant.body.expires_at)),
     'GRANT_EXPIRED',
     'Este acceso anterior venció. Inicia sesión con conexión para actualizarlo; los pendientes se conservan.',
   );
-  await db.meta.put({ id: 'wall-highwater', value: Math.max(high, wall) });
+  await db.meta.put({ id: 'wall-highwater', value: known ? wall : Math.max(high, wall) });
   return new Date(now).toISOString();
 }
 export function expiresAt() {
@@ -495,45 +517,56 @@ export async function snapshot(user: User, branchId: string, refresh = true) {
     key = `snapshot:${branchId}:${user.id}`;
   if (refresh) {
     try {
-      const data = await request(`/snapshot?branch_id=${branchId}&device_id=${device.id}`);
-      const pending = (await db.outbox.toArray()).filter(
-        (x) => x.state !== 'confirmed' && x.command.branch_id === branchId,
-      );
-      const previous = (await db.caches.get(key))?.value;
-      for (const row of pending.filter((x) => x.command.actor_user_id === user.id)) {
-        const c = row.command,
-          p = c.payload;
-        if (c.type === 'task.complete') {
-          const task = data.tasks.find((t: any) => t.id === p.id);
-          if (task) {
-            task.completed_at = c.occurred_at;
-            task.note = p.note || '';
+      let data: any = null;
+      // Something captured or confirmed while the copy was on its way is missing in it: ask again.
+      let since = changes,
+        tries = 0;
+      do {
+        since = changes;
+        data = await request(`/snapshot?branch_id=${branchId}&device_id=${device.id}`);
+      } while (changes !== since && ++tries < 3);
+      await navigator.locks.request('shifttrack-write', async () => {
+        const pending = (await db.outbox.toArray()).filter(
+          (x) => x.state !== 'confirmed' && x.command.branch_id === branchId,
+        );
+        const previous = (await db.caches.get(key))?.value;
+        for (const row of pending.filter((x) => x.command.actor_user_id === user.id)) {
+          const c = row.command,
+            p = c.payload;
+          if (c.type === 'task.complete') {
+            const task = data.tasks.find((t: any) => t.id === p.id);
+            if (task) {
+              task.completed_at = c.occurred_at;
+              task.note = p.note || '';
+            }
           }
+          if (c.type === 'cut.create' && !data.cuts.some((x: any) => x.id === p.id)) {
+            const local = previous?.cuts.find((x: any) => x.id === p.id);
+            if (local) data.cuts.push(local);
+          }
+          if (c.type === 'shortage.create' && !data.shortages.some((x: any) => x.id === p.id)) {
+            const local = previous?.shortages.find((x: any) => x.id === p.id);
+            if (local) data.shortages.push(local);
+          }
+          if (isAttendance(c.type)) applyClock(data.clock, c, data.branch.timezone);
+          if (c.type === 'sale.create' && data.sales && !data.sales.some((x: any) => x.id === p.id))
+            data.sales.push(localSale(c));
         }
-        if (c.type === 'cut.create' && !data.cuts.some((x: any) => x.id === p.id)) {
-          const local = previous?.cuts.find((x: any) => x.id === p.id);
-          if (local) data.cuts.push(local);
-        }
-        if (c.type === 'shortage.create' && !data.shortages.some((x: any) => x.id === p.id)) {
-          const local = previous?.shortages.find((x: any) => x.id === p.id);
-          if (local) data.shortages.push(local);
-        }
-        if (isAttendance(c.type)) applyClock(data.clock, c, data.branch.timezone);
-        if (c.type === 'sale.create' && data.sales && !data.sales.some((x: any) => x.id === p.id))
-          data.sales.push(localSale(c));
-      }
-      await db.caches.put({ id: key, value: data });
+        await db.caches.put({ id: key, value: data });
+        // An old balance here would make the server reject the next payment.
+        if (changes === since && !pending.some((x) => x.command.type.startsWith('supplier.')))
+          await db.caches.put({
+            id: `box:${branchId}`,
+            value: {
+              branch: data.branch,
+              suppliers: data.suppliers,
+              tickets: data.tickets || [],
+              shifts: data.shifts || [],
+            },
+          });
+      });
+      // Last and outside the lock: it may take long, and captures do not wait for it.
       if (data.catalog) await refreshCatalog(branchId, data.catalog.version).catch(() => {});
-      if (!pending.some((x) => x.command.type.startsWith('supplier.')))
-        await db.caches.put({
-          id: `box:${branchId}`,
-          value: {
-            branch: data.branch,
-            suppliers: data.suppliers,
-            tickets: data.tickets || [],
-            shifts: data.shifts || [],
-          },
-        });
     } catch (e) {
       if (!(
         e instanceof ApiError &&
@@ -777,6 +810,7 @@ export async function enqueue(
       b.device_seq = command.device_seq;
       box.branch = b;
     }
+    changes++;
     await db.transaction('rw', db.outbox, db.caches, db.media, async () => {
       await db.outbox.add({ id, command, state: 'pending' });
       if (supplier) await db.caches.put({ id: `box:${branchId}`, value: box });
@@ -811,141 +845,168 @@ export async function enqueue(
     return id;
   });
 }
-let syncing = false;
-export async function sync() {
-  if (syncing) return;
-  syncing = true;
-  try {
-    // A capture whose dependency was still pending is sent again: the dependency may be confirmed now.
-    const allRows = (await db.outbox.toArray()).filter(
-      (x) => x.state === 'pending' || x.state === 'sending' || x.state === 'blocked',
-    );
-    const current = await getDevice();
-    const known = (await db.meta.toArray())
-      .filter((x) => x.id === 'device' || x.id.startsWith('device:'))
-      .map((x) => x.value);
-    const devices = Array.from(new Map([current, ...known].map((x) => [x.id, x])).values());
-    for (const device of devices) {
-      const rows = allRows.filter((x) => x.command.device_id === device.id);
-      if (
-        !rows.length &&
-        !(await db.caches.toArray()).some(
-          (x) =>
-            x.id.startsWith('box:') &&
-            (x.value.branch.device_id === device.id ||
-              (device.id === current.id &&
-                session?.grant.body.register_access &&
-                session.grant.body.register_number === x.value.branch.supplier_register)),
-        )
+let syncing: Promise<void> | null = null,
+  syncAgain = false;
+// Something captured while another round is being sent goes right after it, not 30 seconds later.
+export function sync(): Promise<void> {
+  if (syncing) {
+    syncAgain = true;
+    return syncing;
+  }
+  syncing = (async () => {
+    do {
+      syncAgain = false;
+      await syncOnce();
+    } while (syncAgain);
+  })().finally(() => {
+    syncing = null;
+  });
+  return syncing;
+}
+async function syncOnce() {
+  // A capture whose dependency was still pending is sent again: the dependency may be confirmed now.
+  const allRows = (await db.outbox.toArray()).filter(
+    (x) => x.state === 'pending' || x.state === 'sending' || x.state === 'blocked',
+  );
+  const current = await getDevice();
+  const known = (await db.meta.toArray())
+    .filter((x) => x.id === 'device' || x.id.startsWith('device:'))
+    .map((x) => x.value);
+  const devices = Array.from(new Map([current, ...known].map((x) => [x.id, x])).values());
+  for (const device of devices) {
+    const rows = allRows.filter((x) => x.command.device_id === device.id);
+    if (
+      !rows.length &&
+      !(await db.caches.toArray()).some(
+        (x) =>
+          x.id.startsWith('box:') &&
+          (x.value.branch.device_id === device.id ||
+            (device.id === current.id &&
+              session?.grant.body.register_access &&
+              session.grant.body.register_number === x.value.branch.supplier_register)),
       )
-        continue;
-      const challenge = await request('/devices/challenge', { device_id: device.id });
-      const transportSession = await request('/devices/session', {
-        id: challenge.id,
-        signature: await signature(challenge, device.private_key),
-      });
-      // UUIDs are not sortable by creation time; suppliers use their durable stream sequence.
-      rows.sort(
-        (a, b) =>
-          a.command.occurred_at.localeCompare(b.command.occurred_at) ||
-          a.command.device_seq - b.command.device_seq,
-      );
-      // Up to 20 commands per request, and fewer when sales with many lines would exceed its size.
-      for (let i = 0; i < rows.length;) {
-        const batch: Pending[] = [];
-        for (let size = 0; i < rows.length && batch.length < 20; i++) {
-          size += JSON.stringify(rows[i].command).length;
-          if (batch.length && size > 80_000) break;
-          batch.push(rows[i]);
-        }
-        await db.outbox.bulkPut(batch.map((x) => ({ ...x, state: 'sending' })));
-        for (const row of batch) {
-          const id = row.command.payload.media_id;
-          if (!id) continue;
-          const image = await db.media.get(id);
-          if (image && !image.confirmed) {
-            const data = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve((reader.result as string).split(',')[1]);
-              reader.onerror = reject;
-              reader.readAsDataURL(image.blob);
-            });
-            const ack = await request(
-              '/media/upload',
-              { command: row.command, base64: data },
-              `Device ${transportSession.token}`,
-            );
-            assert(
-              ack.media_id === id && ack.status === 'confirmed',
-              'UPLOAD_PENDING',
-              'La foto aún no está confirmada.',
-            );
-            await db.media.update(id, { confirmed: true });
-          }
-        }
-        const response = await request(
-          '/sync/push',
-          { commands: batch.map((x) => x.command) },
-          `Device ${transportSession.token}`,
-        );
-        for (const ack of response.results) {
-          const row = await db.outbox.get(ack.operation_id);
-          if (!row) continue;
-          // A confirmed sale now lives on the server; keeping hundreds a day would slow the queue.
-          if (ack.status === 'confirmed' && row.command.type === 'sale.create')
-            await db.outbox.delete(row.id);
-          else
-            await db.outbox.update(row.id, {
-              state:
-                ack.status === 'confirmed'
-                  ? 'confirmed'
-                  : ack.code === 'DEPENDENCY_PENDING'
-                    ? 'blocked'
-                    : 'needs_review',
-              message: ack.message,
-              result: ack,
-            });
+    )
+      continue;
+    const challenge = await request('/devices/challenge', { device_id: device.id });
+    const transportSession = await request('/devices/session', {
+      id: challenge.id,
+      signature: await signature(challenge, device.private_key),
+    });
+    // UUIDs are not sortable by creation time; suppliers use their durable stream sequence.
+    rows.sort(
+      (a, b) =>
+        a.command.occurred_at.localeCompare(b.command.occurred_at) ||
+        a.command.device_seq - b.command.device_seq,
+    );
+    // Photos go last and one by one: a slow or rejected one does not hold the sales.
+    const withPhoto = new Set<string>();
+    for (const row of rows) {
+      const id = row.command.payload.media_id,
+        image = id && (await db.media.get(id));
+      if (image && !image.confirmed) withPhoto.add(row.id);
+    }
+    rows.sort((a, b) => Number(withPhoto.has(a.id)) - Number(withPhoto.has(b.id)));
+    // Up to 20 commands per request, and fewer when sales with many lines would exceed its size.
+    for (let i = 0; i < rows.length;) {
+      const batch: Pending[] = [];
+      for (let size = 0; i < rows.length && batch.length < 20; i++) {
+        size += JSON.stringify(rows[i].command).length;
+        if (batch.length && (size > 80_000 || withPhoto.has(rows[i].id))) break;
+        batch.push(rows[i]);
+      }
+      await db.outbox.bulkPut(batch.map((x) => ({ ...x, state: 'sending' })));
+      const photo = batch.find((x) => withPhoto.has(x.id));
+      if (photo) {
+        const id = photo.command.payload.media_id,
+          image = (await db.media.get(id))!;
+        try {
+          const data = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve((reader.result as string).split(',')[1]);
+            reader.onerror = reject;
+            reader.readAsDataURL(image.blob);
+          });
+          const ack = await request(
+            '/media/upload',
+            { command: photo.command, base64: data },
+            `Device ${transportSession.token}`,
+            60_000,
+          );
+          assert(
+            ack.media_id === id && ack.status === 'confirmed',
+            'UPLOAD_PENDING',
+            'La foto aún no está confirmada.',
+          );
+          await db.media.update(id, { confirmed: true });
+        } catch (e) {
+          // Rejected for good (the task no longer exists): someone reviews it. Otherwise it stays
+          // for the next round.
+          const rejected = e instanceof ApiError && !isTemporary(e) && e.code !== 'UNAUTHENTICATED';
+          await db.outbox.update(photo.id, {
+            state: rejected ? 'needs_review' : 'pending',
+            message: rejected ? e.message : undefined,
+          });
+          continue;
         }
       }
-      await navigator.locks.request('shifttrack-write', async () => {
-        const state = await request(
-            '/devices/state',
-            undefined,
-            `Device ${transportSession.token}`,
-          ),
-          key = `box:${state.id}`,
-          box = (await db.caches.get(key))?.value;
-        if (state.device_id !== device.id && !state.supplier_access) return;
-        if (!box) return;
-        if (state.pause_token) {
-          box.branch.local_paused = true;
-          box.branch.pause_token = state.pause_token;
-          await db.caches.put({ id: key, value: box });
-          const pending = (await db.outbox.toArray()).filter(
-            (x) =>
-              x.state !== 'confirmed' &&
-              x.command.branch_id === state.id &&
-              x.command.type.startsWith('supplier.'),
-          );
-          if (!pending.length)
-            await request(
-              '/devices/pause-ack',
-              {
-                pause_token: state.pause_token,
-                version: String(box.branch.version),
-                device_seq: String(box.branch.device_seq),
-              },
-              `Device ${transportSession.token}`,
-            );
-        } else if (box.branch.local_paused) {
-          // Keep paused until an authenticated snapshot incorporates the corrected version.
-          box.branch.pause_token = null;
-          await db.caches.put({ id: key, value: box });
-        }
-      });
+      const response = await request(
+        '/sync/push',
+        { commands: batch.map((x) => x.command) },
+        `Device ${transportSession.token}`,
+      );
+      changes++;
+      for (const ack of response.results) {
+        const row = await db.outbox.get(ack.operation_id);
+        if (!row) continue;
+        // A confirmed sale now lives on the server; keeping hundreds a day would slow the queue.
+        if (ack.status === 'confirmed' && row.command.type === 'sale.create')
+          await db.outbox.delete(row.id);
+        else
+          await db.outbox.update(row.id, {
+            state:
+              ack.status === 'confirmed'
+                ? 'confirmed'
+                : ack.code === 'DEPENDENCY_PENDING'
+                  ? 'blocked'
+                  : 'needs_review',
+            message: ack.message,
+            result: ack,
+          });
+      }
     }
-  } finally {
-    syncing = false;
+    // Asked before taking the lock, so a slow answer does not hold a sale.
+    const state = await request('/devices/state', undefined, `Device ${transportSession.token}`);
+    await navigator.locks.request('shifttrack-write', async () => {
+      const key = `box:${state.id}`,
+        box = (await db.caches.get(key))?.value;
+      if (state.device_id !== device.id && !state.supplier_access) return;
+      if (!box) return;
+      if (state.pause_token) {
+        box.branch.local_paused = true;
+        box.branch.pause_token = state.pause_token;
+        await db.caches.put({ id: key, value: box });
+        const pending = (await db.outbox.toArray()).filter(
+          (x) =>
+            x.state !== 'confirmed' &&
+            x.command.branch_id === state.id &&
+            x.command.type.startsWith('supplier.'),
+        );
+        if (!pending.length)
+          await request(
+            '/devices/pause-ack',
+            {
+              pause_token: state.pause_token,
+              version: String(box.branch.version),
+              device_seq: String(box.branch.device_seq),
+            },
+            `Device ${transportSession.token}`,
+          );
+      } else if (box.branch.local_paused) {
+        // Keep paused until an authenticated snapshot incorporates the corrected version.
+        box.branch.pause_token = null;
+        await db.caches.put({ id: key, value: box });
+      }
+    });
   }
 }
 // A sale as the turn summary needs it, before the server confirms it.

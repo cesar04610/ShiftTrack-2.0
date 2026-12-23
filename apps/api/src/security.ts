@@ -65,7 +65,7 @@ async function createSession(user: User) {
       server_time: new Date().toISOString(),
     };
   } catch (error) {
-    await db.query('ROLLBACK');
+    await db.query('ROLLBACK').catch(() => {});
     throw error;
   } finally {
     db.release();
@@ -317,4 +317,10 @@ export async function recordFailedLogin(username: string, branchId?: string) {
   await transaction(accounts[0].branch_id, (db) =>
     writeAudit(db, accounts[0].branch_id, accounts[0].id, 'auth.login_failed', {}),
   );
+}
+// Expired sessions and device passes are useless; without this they would pile up forever.
+export async function purgeExpiredSessions() {
+  await pool.query("DELETE FROM device_sessions WHERE expires_at<now()-interval '1 day'");
+  await pool.query("DELETE FROM device_challenges WHERE expires_at<now()-interval '1 day'");
+  await pool.query("DELETE FROM auth_sessions WHERE expires_at<now()-interval '1 day'");
 }

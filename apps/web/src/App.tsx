@@ -48,6 +48,7 @@ import {
   hasOnlineSession,
   probe,
   serverReached,
+  isTemporary,
 } from './api';
 import SupplierImport from './SupplierImport';
 import SearchSelect from './SearchSelect';
@@ -58,8 +59,9 @@ import SalesScreen, { ProductsAdmin, TurnSales, turnSales, usePhone } from './Sa
 import OfflineReadiness, { ReadyLine } from './OfflineReadiness';
 import InventoryScreen from './Inventory';
 import ProductList from './Products';
-import { TicketExtras, WithTicketExtras, type TicketInfo } from './SupplierTickets';
+import { shrink, TicketExtras, WithTicketExtras, type TicketInfo } from './SupplierTickets';
 import UserBoard from './UserBoard';
+import ErrorBoundary from './ErrorBoundary';
 import TaskBoard, { setupLabel } from './TaskBoard';
 import ScheduleBoard, { addDays, monday } from './ScheduleBoard';
 import {
@@ -1449,7 +1451,8 @@ export default function App() {
       } catch (e) {
         if (cancelled) return;
         if (e instanceof ApiError && e.code === 'NETWORK') setOnline(false);
-        else {
+        // Only a real answer takes the register away, not a passing failure of the server.
+        else if (!isTemporary(e)) {
           setRegisterNumber(null);
           setRegisterChosen(false);
           setMessage((e as Error).message);
@@ -1941,7 +1944,7 @@ export default function App() {
             </button>
           </div>
         </header>
-        <main>
+        <ErrorBoundary page={page}>
           {registerChosen && b && page === 'Inicio' ? (
             <div className="page-heading home-heading">
               {/* The page name stays for screen readers; on screen only the greeting and date. */}
@@ -2539,10 +2542,23 @@ export default function App() {
                       <Form
                         fields={[
                           { name: 'source_date', label: 'Inicio de semana origen', type: 'date' },
-                          { name: 'target_date', label: 'Inicio de semana destino', type: 'date' },
+                          {
+                            name: 'target_date',
+                            label: 'Inicio de semana destino',
+                            type: 'date',
+                          },
                         ]}
                         label="Copiar horarios"
-                        onSubmit={(v) => mutate('/schedules/clone', v)}
+                        onSubmit={async (v) => {
+                          const r = await request('/schedules/clone', {
+                            ...v,
+                            branch_id: branchId,
+                          });
+                          await refresh();
+                          setMessage(
+                            `Se copiaron ${r.count} turnos.${r.skipped ? ` ${r.skipped} no se copiaron porque esa persona ya tenía un turno a esa hora.` : ''}`,
+                          );
+                        }}
                       />
                     </Card>
                   )}
@@ -3448,7 +3464,11 @@ export default function App() {
                         <Form
                           fields={[
                             { name: 'name', label: 'Nombre de sucursal' },
-                            { name: 'timezone', label: 'Zona horaria', value: 'America/Chihuahua' },
+                            {
+                              name: 'timezone',
+                              label: 'Zona horaria',
+                              value: 'America/Chihuahua',
+                            },
                             {
                               name: 'register_count',
                               label: 'Cantidad de cajas',
@@ -3577,7 +3597,7 @@ export default function App() {
               <span>Acceso offline preparado · Caja {registerNumber || preparedRegister()}</span>
             )}
           </footer>
-        </main>
+        </ErrorBoundary>
       </div>
     </div>
   );
@@ -4000,7 +4020,10 @@ function PhotoForm({ onSubmit }: { onSubmit: (note: string, photo?: Blob) => Pro
           data = new FormData(form),
           photo = data.get('photo') as File;
         try {
-          await onSubmit(String(data.get('note') || ''), photo?.size ? photo : undefined);
+          await onSubmit(
+            String(data.get('note') || ''),
+            photo?.size ? await shrink(photo) : undefined,
+          );
           form.reset();
         } catch (e) {
           setError((e as Error).message);
@@ -4015,7 +4038,7 @@ function PhotoForm({ onSubmit }: { onSubmit: (note: string, photo?: Blob) => Pro
           <input id={`${id}-note`} name="note" />
         </div>
         <div className="field">
-          <label htmlFor={`${id}-photo`}>Fotografía opcional · máximo 5 MiB</label>
+          <label htmlFor={`${id}-photo`}>Fotografía opcional</label>
           <input
             id={`${id}-photo`}
             name="photo"

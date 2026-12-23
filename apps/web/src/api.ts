@@ -49,10 +49,17 @@ export class ApiError extends Error {
     public code: string,
     message: string,
     public details?: any,
+    public status?: number,
   ) {
     super(message);
   }
 }
+// The server or the connection could not answer now; the same request may work in a moment.
+export const isTemporary = (e: unknown) =>
+  e instanceof ApiError &&
+  (e.code === 'NETWORK' || e.code === 'RATE_LIMIT' || (e.status ?? 0) >= 500);
+// The time of the server in each answer, and how long the answer took. offline.ts listens.
+export const serverClock = { heard: (_at: number, _took: number) => {} };
 // Whether the last request reached the server. The browser says it is connected as soon as the
 // modem is on, even when there is no Internet behind it.
 let reached = true;
@@ -73,6 +80,7 @@ export async function request(
   timeout = 15_000,
 ) {
   const token = authorization ?? (accessToken ? `Bearer ${accessToken}` : undefined);
+  const asked = performance.now();
   let response: Response;
   try {
     response = await fetch(`/api/v1${path}`, {
@@ -85,6 +93,7 @@ export async function request(
     reached = false;
     throw new ApiError('NETWORK', 'No se pudo conectar con el servidor.');
   }
+  const took = performance.now() - asked;
   let result: any;
   try {
     result = await response.json();
@@ -96,7 +105,9 @@ export async function request(
     throw new ApiError('NETWORK', 'No se pudo conectar con el servidor.');
   }
   reached = true;
-  if (!response.ok) throw new ApiError(result.code, result.message, result);
+  const at = Date.parse(response.headers.get('date') || '');
+  if (at) serverClock.heard(at, took);
+  if (!response.ok) throw new ApiError(result.code, result.message, result, response.status);
   return result;
 }
 export async function onlineLogin(

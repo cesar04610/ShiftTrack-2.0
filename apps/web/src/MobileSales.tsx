@@ -13,6 +13,7 @@ import {
   parseKilos,
   pesos,
   quantityLabel,
+  tooMuch,
   TurnSales,
   useCatalog,
   type Line,
@@ -192,6 +193,8 @@ export default function MobileSales({
     if (receivedCents === null) return setPayError('Escribe con cuánto paga el cliente.');
     if (receivedCents < total)
       return setPayError(`Faltan ${pesos(total - receivedCents)} para cubrir el total.`);
+    const excess = tooMuch(total, receivedCents);
+    if (excess) return setPayError(excess);
     setSaving(true);
     setPayError('');
     try {

@@ -7,7 +7,7 @@ import { randomUUID, randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import argon2 from 'argon2';
 import { z } from 'zod';
-import { pool, context, transaction, admin, owner, verifyRuntimeRole } from './db.js';
+import { pool, context, transaction, admin, owner, verifyRuntimeRole, isTemporary } from './db.js';
 import {
   identity,
   checkPassword,
@@ -19,6 +19,7 @@ import {
   verifySignature,
   digest,
   recordFailedLogin,
+  purgeExpiredSessions,
 } from './security.js';
 import { processCommand, commandSchema } from './commands.js';
 import {
@@ -436,6 +437,8 @@ app.get('/api/v1/registers', async (req, res) => {
           `SELECT r.register_number,u.name,u.username,
                     (r.session_hash=$1 OR (r.user_id=$2 AND r.device_id=$3::uuid)) IS TRUE AS mine
              FROM register_leases r JOIN users u ON u.id=r.user_id
+             -- A session that expired no longer holds its register.
+             JOIN auth_sessions s ON s.token_hash=r.session_hash AND (s.expires_at IS NULL OR s.expires_at>now())
              WHERE r.expires_at IS NULL OR r.expires_at>now() ORDER BY r.register_number`,
           [digest(req.headers.authorization!.slice(7)), user.id, deviceId],
         )
@@ -622,6 +625,9 @@ app.post('/api/v1/sync/push', async (req, res) => {
     try {
       results.push(await processCommand(c, device.id));
     } catch (e) {
+      // Nothing is wrong with the capture: the device keeps it and sends it again by itself. What
+      // this request already confirmed is recognized then and not repeated.
+      if (isTemporary(e)) throw e;
       const err = e as AppError;
       results.push({
         operation_id: c.operation_id,
@@ -741,7 +747,9 @@ app.get('/api/v1/snapshot', async (req, res) => {
         result.categories = await select('expense_categories');
         // Who is working right now and at which register, for the dashboard.
         result.occupied_registers = (
-          await db.query('SELECT register_number,user_id FROM register_leases')
+          await db.query(
+            'SELECT l.register_number,l.user_id FROM register_leases l JOIN auth_sessions s ON s.token_hash=l.session_hash AND (s.expires_at IS NULL OR s.expires_at>now())',
+          )
         ).rows;
         // The screen asks for its pages online; the snapshot keeps the 10 newest for offline use
         // and the unread count for the menu.
@@ -1307,6 +1315,14 @@ if (process.env.WEB_DIST_DIR) {
   app.get('/{*path}', (_req, res) => res.sendFile(resolve(webDir, 'index.html')));
 }
 app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  if (isTemporary(err)) {
+    console.error({ code: err.code, message: err.message });
+    res.status(503).json({
+      code: 'TEMPORARY',
+      message: 'El servidor no pudo responder en este momento. Intenta de nuevo.',
+    });
+    return;
+  }
   const status = err instanceof z.ZodError ? 400 : err.code === '23505' ? 409 : err.status || 500;
   res.status(status).json({
     code:
@@ -1338,6 +1354,10 @@ if (process.env.NODE_ENV !== 'test') {
       .catch(() => console.error({ status: 'MEDIA_PURGE_FAILED' }));
   void purge();
   setInterval(purge, 6 * 3600_000).unref();
+  const purgeSessions = () =>
+    purgeExpiredSessions().catch(() => console.error({ status: 'SESSION_PURGE_FAILED' }));
+  void purgeSessions();
+  setInterval(purgeSessions, 6 * 3600_000).unref();
   const closeClocks = () =>
     closeAbandonedClocks()
       .then((n) => n && console.log({ status: 'CLOCKS_CLOSED', closed: n }))

@@ -41,7 +41,9 @@ modules.post('/schedules/clone', async (req, res) => {
     target = new Date(`${p.target_date}T00:00:00Z`),
     diff = Math.round((+target - +source) / 86400000);
   assert(Math.abs(diff) >= 7, 'INVALID_DATES', 'La semana de destino debe ser distinta.', 400);
-  const count = await transaction(b.id, async (db) => {
+  const result = await transaction(b.id, async (db) => {
+    // Two copies at once would not see each other's turns.
+    await db.query('SELECT id FROM branches WHERE id=$1 FOR UPDATE', [b.id]);
     const rows = (
       await db.query(
         'SELECT s.* FROM schedules s JOIN users u ON u.id=s.user_id WHERE business_date >= $1::date AND business_date < $1::date+7 AND u.active',
@@ -53,14 +55,17 @@ modules.post('/schedules/clone', async (req, res) => {
       inserted +=
         (
           await db.query(
-            `INSERT INTO schedules(branch_id,id,user_id,business_date,start_time,end_time${'position' in r ? ',position' : ''}) SELECT branch_id,$2,user_id,business_date+$3::integer,start_time,end_time${'position' in r ? ',position' : ''} FROM schedules WHERE id=$1 ON CONFLICT(branch_id,user_id,business_date,start_time) DO NOTHING`,
+            `INSERT INTO schedules(branch_id,id,user_id,business_date,start_time,end_time${'position' in r ? ',position' : ''}) SELECT branch_id,$2,user_id,business_date+$3::integer,start_time,end_time${'position' in r ? ',position' : ''} FROM schedules s WHERE id=$1
+             AND NOT EXISTS(SELECT 1 FROM schedules o WHERE o.user_id=s.user_id AND o.business_date=s.business_date+$3::integer
+               AND o.start_time<s.end_time AND o.end_time>s.start_time)
+             ON CONFLICT(branch_id,user_id,business_date,start_time) DO NOTHING`,
             [r.id, randomUUID(), diff],
           )
         ).rowCount || 0;
     await audit(db, b.id, user, 'schedules.clone', { ...p, inserted });
-    return inserted;
+    return { count: inserted, skipped: rows.length - inserted };
   });
-  res.json({ count });
+  res.json(result);
 });
 modules.post('/shortages/:id/resolve', async (req, res) => {
   const user = await identity(req.headers.authorization);

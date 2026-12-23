@@ -168,7 +168,7 @@ test('dos empleados: preparación, persistencia tras reinicio, relevo offline y 
     .png()
     .toBuffer();
   await page
-    .getByLabel('Fotografía opcional · máximo 5 MiB')
+    .getByLabel('Fotografía opcional')
     .setInputFiles({ name: 'evidencia.png', mimeType: 'image/png', buffer: photo });
   await page.getByLabel('Nota de finalización').fill('Evidencia guardada offline');
   await page.getByRole('button', { name: 'Completar tarea' }).click();
@@ -186,6 +186,18 @@ test('dos empleados: preparación, persistencia tras reinicio, relevo offline y 
   await nav(page, 'Caja proveedores');
   await page.getByRole('button', { name: 'Abrir mi turno' }).click();
   await expect(page.locator('.stat').first()).toContainText('$2,190.00');
+  // Signed in without Internet nobody confirms the time: a clock set back blocks the capture.
+  await page.clock.install({ time: new Date(Date.now() - 3600_000) });
+  await page
+    .locator('.card')
+    .filter({
+      has: page.getByRole('heading', { name: 'Agregar efectivo a proveedores', exact: true }),
+    })
+    .getByLabel('Importe · MXN', { exact: true })
+    .fill('1');
+  await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('reloj retrocedió');
+  await page.clock.setSystemTime(new Date());
   const other = await context.newPage();
   await other.goto('/');
   await other.getByLabel('Usuario', { exact: true }).fill(first);
@@ -215,26 +227,32 @@ test('dos empleados: preparación, persistencia tras reinicio, relevo offline y 
   expect(done).toMatchObject({ register_number: 2, half: false });
   expect(done.completed_at).toBeTruthy();
   expect(done.media_id).toBeTruthy();
-  // Clock rollback still blocks capture, but nine hours do not expire the prepared access.
+  // The server already said its time to this session: a clock set back does not stop it, and the
+  // capture keeps the real time. Nine hours do not expire the prepared access either.
   await context.setOffline(true);
   // Wait until the app noticed the lost connection before capturing.
   await expect(page.getByText('Sin conexión', { exact: true })).toBeVisible();
   const real = Date.now();
-  await page.clock.install({ time: new Date(real - 3600_000) });
-  await page
-    .locator('.card')
-    .filter({
-      has: page.getByRole('heading', { name: 'Agregar efectivo a proveedores', exact: true }),
-    })
-    .getByLabel('Importe · MXN', { exact: true })
-    .fill('1');
-  await page.getByRole('button', { name: 'Guardar', exact: true }).click();
-  await expect(page.getByRole('alert')).toContainText('reloj retrocedió');
-  await page.clock.setSystemTime(new Date(real));
+  await page.clock.setSystemTime(new Date(real - 3600_000));
   await nav(page, 'Faltantes');
   await page.getByLabel('Producto', { exact: true }).fill('Agua pendiente');
   await page.getByRole('button', { name: 'Registrar faltante' }).click();
   await expect(page.locator('.pending-panel')).toBeVisible();
+  const captured = await page.evaluate(
+    () =>
+      new Promise<string>((resolve) => {
+        const open = indexedDB.open('shifttrack-v1');
+        open.onsuccess = () => {
+          const all = open.result.transaction('outbox').objectStore('outbox').getAll();
+          all.onsuccess = () => {
+            open.result.close();
+            resolve(all.result.find((x: any) => x.state === 'pending').command.occurred_at);
+          };
+        };
+      }),
+  );
+  expect(Math.abs(Date.parse(captured) - real)).toBeLessThan(60_000);
+  await page.clock.setSystemTime(new Date(real));
   // Nine hours later the prepared access still signs captures. A shortage is used because the
   // supplier box would ask to reconcile once the calendar day changes, depending on the hour.
   await page.clock.setSystemTime(new Date(real + 9 * 3600_000));

@@ -44,6 +44,12 @@ export const quantityLabel = (line: { product: CatalogProduct; quantity: number 
     ? `${(line.quantity / 1000).toFixed(3)} kg`
     : String(Number((line.quantity / 1000).toFixed(3)));
 
+// Nobody hands over a whole extra bill of $1,000: it is a product scanned in this box, or a typo.
+export const tooMuch = (total: number, received: number) =>
+  received - total >= 100_000
+    ? `El cambio sería de ${pesos(received - total)}. Revisa con cuánto paga; si escaneaste un producto, vuelve a la venta y agrégalo ahí.`
+    : '';
+
 // The sales a cashier still has to hand over: everything since their last cut, at most one day.
 export function turnSales(data: any, userId: string): TurnSummary {
   const lastCut = Math.max(
@@ -349,6 +355,11 @@ function DesktopSales({
     if (receivedCents === null) return setPayError('Escribe con cuánto paga el cliente.');
     if (receivedCents < total)
       return setPayError(`Faltan ${pesos(total - receivedCents)} para cubrir el total.`);
+    const excess = tooMuch(total, receivedCents);
+    if (excess) {
+      receivedInput.current?.select();
+      return setPayError(excess);
+    }
     setSaving(true);
     setPayError('');
     try {

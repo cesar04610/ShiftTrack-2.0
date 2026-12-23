@@ -66,7 +66,7 @@ export function useTicketExtras(branchId: string, ids: string[], online: boolean
 }
 
 // Phone photos are large: they travel as JPEG of at most 1600 pixels on the long side.
-async function shrink(file: File): Promise<Blob> {
+export async function shrink(file: File): Promise<Blob> {
   try {
     const bitmap = await createImageBitmap(file);
     const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height)),
