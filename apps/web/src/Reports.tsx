@@ -22,7 +22,7 @@ import { addDays } from './ScheduleBoard';
 
 // Reports always cover the branch picked at sign-in; only the period changes here.
 // The screen opens on a short summary; every topic keeps its detail one tap away.
-type Key =
+export type Key =
   | 'ventas'
   | 'gastos'
   | 'proveedores'
@@ -73,8 +73,10 @@ const sections: Record<Key, { title: string; about: string; icon: LucideIcon }> 
     icon: ShieldCheck,
   },
 };
-// Where a shortcut lands inside a section: its view and its filter.
-type Target = { view?: string; filter?: string };
+// Where a shortcut lands inside a section: its view, its filter, a search and a person.
+export type Target = { view?: string; filter?: string; query?: string; person?: string };
+// The records behind a figure of Métricas.
+export type Records = { key: Key; from: string; to: string; target?: Target };
 
 type Preset = 'today' | 'yesterday' | 'week' | 'month' | 'last-month' | 'custom';
 const presets: [Preset, string][] = [
@@ -197,19 +199,22 @@ function Grid({
   empty,
   footer,
   tools,
+  search = '',
 }: {
   headers: string[];
   rows: Row[];
   empty: string;
   footer?: ReactNode[];
   tools?: ReactNode;
+  // What is already typed in the search when the list opens.
+  search?: string;
 }) {
-  const [query, setQuery] = useState(''),
+  const [query, setQuery] = useState(search),
     [limit, setLimit] = useState(STEP);
   const needle = query.trim().toLowerCase();
   const found = needle ? rows.filter((r) => r.text.toLowerCase().includes(needle)) : rows;
   const shown = found.slice(0, limit);
-  const searchable = rows.length > 8;
+  const searchable = rows.length > 8 || !!search;
   return (
     <>
       {(tools || searchable) && (
@@ -324,16 +329,25 @@ export default function Reports({
   zone,
   today,
   onError,
+  records,
+  onBack,
 }: {
+  // Opened from Métricas on the records of one figure: fixed dates and a way back.
+  records?: Records;
+  onBack?: () => void;
   branchId: string;
   branchName: string;
   zone: string;
   today: string;
   onError: (e: unknown) => void;
 }) {
-  const [open, setOpen] = useState<{ key: Key; target: Target } | null>(null),
-    [preset, setPreset] = useState<Preset>('today'),
-    [custom, setCustom] = useState<[string, string]>([today, today]),
+  const [open, setOpen] = useState<{ key: Key; target: Target } | null>(
+      records ? { key: records.key, target: records.target ?? {} } : null,
+    ),
+    [preset, setPreset] = useState<Preset>(records ? 'custom' : 'today'),
+    [custom, setCustom] = useState<[string, string]>(
+      records ? [records.from, records.to] : [today, today],
+    ),
     [data, setData] = useState<any>(null),
     [loading, setLoading] = useState(false),
     [error, setError] = useState(''),
@@ -360,61 +374,65 @@ export default function Reports({
   const section = open && sections[open.key];
   return (
     <div className="reports">
-      <div className="rp-bar">
-        <div className="rp-periods" role="group" aria-label="Periodo">
-          {presets.map(([key, text]) => (
+      {!records && (
+        <>
+          <div className="rp-bar">
+            <div className="rp-periods" role="group" aria-label="Periodo">
+              {presets.map(([key, text]) => (
+                <button
+                  key={key}
+                  className={preset === key ? 'selected' : ''}
+                  aria-pressed={preset === key}
+                  onClick={() => {
+                    if (key === 'custom') setCustom([from, to]);
+                    setPreset(key);
+                  }}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
             <button
-              key={key}
-              className={preset === key ? 'selected' : ''}
-              aria-pressed={preset === key}
+              className="secondary rp-export"
+              disabled={exporting || !data}
+              title="Descarga todo el periodo en un archivo de Excel"
               onClick={() => {
-                if (key === 'custom') setCustom([from, to]);
-                setPreset(key);
+                setExporting(true);
+                download(
+                  `/reports/export?branch_id=${branchId}&from=${from}&to=${to}`,
+                  `reportes-${from}-a-${to}.xlsx`,
+                )
+                  .catch(onError)
+                  .finally(() => setExporting(false));
               }}
             >
-              {text}
+              <Download size={15} /> {exporting ? 'Generando…' : 'Descargar Excel'}
             </button>
-          ))}
-        </div>
-        <button
-          className="secondary rp-export"
-          disabled={exporting || !data}
-          title="Descarga todo el periodo en un archivo de Excel"
-          onClick={() => {
-            setExporting(true);
-            download(
-              `/reports/export?branch_id=${branchId}&from=${from}&to=${to}`,
-              `reportes-${from}-a-${to}.xlsx`,
-            )
-              .catch(onError)
-              .finally(() => setExporting(false));
-          }}
-        >
-          <Download size={15} /> {exporting ? 'Generando…' : 'Descargar Excel'}
-        </button>
-      </div>
-      {preset === 'custom' && (
-        <div className="rp-dates">
-          <label>
-            Desde
-            <input
-              type="date"
-              value={custom[0]}
-              max={custom[1]}
-              onChange={(e) => setCustom([e.target.value, custom[1]])}
-            />
-          </label>
-          <label>
-            Hasta
-            <input
-              type="date"
-              value={custom[1]}
-              min={custom[0]}
-              max={today}
-              onChange={(e) => setCustom([custom[0], e.target.value])}
-            />
-          </label>
-        </div>
+          </div>
+          {preset === 'custom' && (
+            <div className="rp-dates">
+              <label>
+                Desde
+                <input
+                  type="date"
+                  value={custom[0]}
+                  max={custom[1]}
+                  onChange={(e) => setCustom([e.target.value, custom[1]])}
+                />
+              </label>
+              <label>
+                Hasta
+                <input
+                  type="date"
+                  value={custom[1]}
+                  min={custom[0]}
+                  max={today}
+                  onChange={(e) => setCustom([custom[0], e.target.value])}
+                />
+              </label>
+            </div>
+          )}
+        </>
       )}
       <p className="rp-context">
         {branchName} · <strong>{label}</strong>
@@ -430,10 +448,13 @@ export default function Reports({
       ) : !open || !section ? (
         <Home r={data} go={go} />
       ) : (
-        <section className="card rp-section">
+        <section
+          // The totals are of everybody: they would mislead over the records of one name.
+          className={`card rp-section${records?.target?.query || records?.target?.person ? ' rp-only' : ''}`}
+        >
           <header className="rp-section-head">
-            <button className="rp-back" onClick={() => setOpen(null)}>
-              <ArrowLeft size={15} /> Reportes
+            <button className="rp-back" onClick={() => (onBack ? onBack() : setOpen(null))}>
+              <ArrowLeft size={15} /> {onBack ? 'Volver a Métricas' : 'Reportes'}
             </button>
             <div>
               <i>
@@ -451,8 +472,10 @@ export default function Reports({
             {open.key === 'gastos' && (
               <Expenses r={data.expenses} zone={zone} target={open.target} />
             )}
-            {open.key === 'proveedores' && <SupplierCash r={data.expenses} />}
-            {open.key === 'general' && <Treasury r={data.treasury} zone={zone} />}
+            {open.key === 'proveedores' && <SupplierCash r={data.expenses} target={open.target} />}
+            {open.key === 'general' && (
+              <Treasury r={data.treasury} zone={zone} target={open.target} />
+            )}
             {open.key === 'personal' && <Staff r={data.staff} zone={zone} target={open.target} />}
             {open.key === 'tareas' && (
               <Tasks
@@ -691,6 +714,7 @@ function Sales({ r, target }: { r: any; target: Target }) {
         />
       ) : (
         <Grid
+          search={target.query}
           empty={uneven ? 'Ningún corte con diferencia.' : 'Sin cortes en este periodo.'}
           tools={
             <label className="rp-check">
@@ -793,6 +817,7 @@ function Expenses({ r, zone, target }: { r: any; zone: string; target: Target })
       )}
       {view === 'tickets' && (
         <Grid
+          search={target.query}
           empty={voided ? 'Sin tickets anulados.' : 'Sin tickets en este periodo.'}
           tools={
             <label className="rp-check">
@@ -852,7 +877,7 @@ function Expenses({ r, zone, target }: { r: any; zone: string; target: Target })
   );
 }
 
-function SupplierCash({ r }: { r: any }) {
+function SupplierCash({ r, target }: { r: any; target: Target }) {
   const shifts: any[] = r.shifts;
   const open = shifts.filter((s) => s.counted_cents == null).length;
   const uneven = shifts.filter((s) => s.difference_cents != null && BigInt(s.difference_cents));
@@ -876,6 +901,7 @@ function SupplierCash({ r }: { r: any }) {
         ]}
       />
       <Grid
+        search={target.query}
         empty="Sin turnos de caja en este periodo."
         headers={['Fecha', 'Responsable', 'Apertura', 'Esperado', 'Contado', 'Diferencia']}
         rows={shifts.map((s) => ({
@@ -895,7 +921,7 @@ function SupplierCash({ r }: { r: any }) {
   );
 }
 
-function Treasury({ r, zone }: { r: any; zone: string }) {
+function Treasury({ r, zone, target }: { r: any; zone: string; target: Target }) {
   const amount = (cents: string) =>
     BigInt(cents) === 0n ? (
       '—'
@@ -916,6 +942,7 @@ function Treasury({ r, zone }: { r: any; zone: string }) {
         ]}
       />
       <Grid
+        search={target.query}
         empty="Sin movimientos de caja general en este periodo."
         headers={['Fecha', 'Concepto', 'Registró', 'Efectivo', 'Banco']}
         rows={r.entries.map((e: any) => ({
@@ -942,7 +969,7 @@ function Treasury({ r, zone }: { r: any; zone: string }) {
 function Staff({ r, zone, target }: { r: any; zone: string; target: Target }) {
   const t = r.totals;
   const [view, setView] = useState(target.view || 'people'),
-    [person, setPerson] = useState('');
+    [person, setPerson] = useState(target.person || '');
   const incidents: any[] = [
     ...r.absences.map((a: any) => ({
       key: `a-${a.id}`,
@@ -1136,6 +1163,7 @@ function Tasks({
       />
       <Grid
         key={status}
+        search={target.query}
         empty="Sin tareas con este filtro."
         headers={['Fecha', 'Tarea', 'Persona', 'Estado', 'Evidencia']}
         rows={tasks.map((x: any) => ({

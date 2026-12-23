@@ -3777,6 +3777,10 @@ button.mt-stat span {
 }
 .mt-panel {
   margin-bottom: 16px;
+  overflow: visible;
+}
+.rp-only .rp-facts {
+  display: none;
 }
 .mt-panel > header {
   display: flex;
@@ -3824,6 +3828,40 @@ button.mt-stat span {
 }
 .mt-panel.closed h2 {
   margin: 0;
+}
+.mt-link {
+  padding: 0;
+  background: none;
+  border-radius: 4px;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  text-decoration: underline;
+  text-decoration-color: #b9c2cd;
+  text-underline-offset: 3px;
+}
+.mt-link:hover {
+  color: var(--accent-strong);
+  text-decoration-color: currentColor;
+}
+.mt-hit {
+  cursor: pointer;
+}
+.mt-tip.held {
+  pointer-events: auto;
+}
+.mt-tip button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: #ffffff1f;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
 }
 .mt-section {
   font-size: 17px;

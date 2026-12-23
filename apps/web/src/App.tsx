@@ -3368,6 +3368,8 @@ export default function App() {
                   branchId={branchId}
                   branchName={b.name}
                   today={workDay}
+                  zone={b.timezone}
+                  onError={notify}
                   owner={user.role === 'superadmin'}
                 />
               )}

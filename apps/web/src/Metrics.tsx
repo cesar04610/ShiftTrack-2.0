@@ -18,8 +18,9 @@ import {
   Minus,
   Table2,
 } from 'lucide-react';
-import { money } from '../../../packages/domain/index.js';
+import { money, treasuryKinds } from '../../../packages/domain/index.js';
 import { request } from './api';
+import Reports, { type Records } from './Reports';
 import { addDays } from './ScheduleBoard';
 
 // Métricas compara la sucursal elegida al iniciar sesión con el periodo anterior de igual
@@ -229,6 +230,18 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 
 // --- Indicadores ----------------------------------------------------------------------
 type Tone = 'good' | 'bad' | 'neutral';
+// Opens the records behind a figure, over this screen, and comes back to it.
+const OpenRecords = createContext<(r: Records) => void>(() => {});
+// A name or figure that opens its records.
+function Linked({ record, children }: { record?: Records; children: ReactNode }) {
+  const open = useContext(OpenRecords);
+  if (!record) return <>{children}</>;
+  return (
+    <button className="mt-link" title="Ver sus registros" onClick={() => open(record)}>
+      {children}
+    </button>
+  );
+}
 // False while the period is today alone: a day in progress is not compared.
 const Comparable = createContext(true);
 // How a figure moved against the previous period. `upIs` says which direction is good news.
@@ -356,6 +369,8 @@ type Bar = {
   // A second amount drawn below zero in red, such as the shortages under the overages.
   below?: number;
   tip: [string, string][];
+  // The records this bar adds up.
+  record?: Records;
 };
 // Vertical bars from a zero baseline, with an optional dashed line for the previous period.
 function BarChart({
@@ -370,7 +385,10 @@ function BarChart({
   height?: number;
 }) {
   const [ref, width] = useWidth();
-  const [hover, setHover] = useState<number | null>(null);
+  const [hover, setHover] = useState<number | null>(null),
+    // A tap or click holds the tip in place, with its link to the records.
+    [held, setHeld] = useState(false);
+  const openRecords = useContext(OpenRecords);
   const values = bars.flatMap((b) => [b.value ?? 0, b.previous ?? 0, -(b.below ?? 0)]);
   // The axis always holds zero; a negative value (a loss) extends it below.
   const high = Math.max(0, ...values),
@@ -408,7 +426,7 @@ function BarChart({
   };
   const tip = hover != null ? bars[hover] : null;
   return (
-    <div className="mt-chart" ref={ref} onMouseLeave={() => setHover(null)}>
+    <div className="mt-chart" ref={ref} onMouseLeave={() => !held && setHover(null)}>
       {width > 0 && (
         <svg width={width} height={height} role="img" aria-label="Gráfica de barras">
           {ticks.map((t) => (
@@ -487,15 +505,20 @@ function BarChart({
               width={band}
               height={height}
               fill="transparent"
-              onMouseEnter={() => setHover(i)}
-              onClick={() => setHover(i)}
+              className={b.record ? 'mt-hit' : undefined}
+              onMouseEnter={() => !held && setHover(i)}
+              onClick={() => {
+                const release = held && hover === i;
+                setHeld(!release && !!b.record);
+                setHover(i);
+              }}
             />
           ))}
         </svg>
       )}
       {tip && hover != null && (
         <div
-          className="mt-tip"
+          className={held ? 'mt-tip held' : 'mt-tip'}
           style={{
             left: Math.min(Math.max(x(hover), 90), width - 90),
           }}
@@ -507,6 +530,11 @@ function BarChart({
               <b>{v}</b>
             </span>
           ))}
+          {held && tip.record && (
+            <button onClick={() => openRecords(tip.record!)}>
+              Ver registros <ChevronRight size={14} aria-hidden />
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -518,7 +546,14 @@ function Rows({
   scale,
   danger,
 }: {
-  items: { key: string; label: string; sub?: string; value: number; text: string }[];
+  items: {
+    key: string;
+    label: string;
+    sub?: string;
+    value: number;
+    text: string;
+    record?: Records;
+  }[];
   // A fixed full bar, such as 1 for percentages; otherwise the largest value.
   scale?: number;
   // Bars that measure something bad, such as shortages, are drawn in red.
@@ -530,7 +565,9 @@ function Rows({
       {items.map((i) => (
         <li key={i.key}>
           <div>
-            <strong>{i.label}</strong>
+            <strong>
+              <Linked record={i.record}>{i.label}</Linked>
+            </strong>
             {i.sub && <small>{i.sub}</small>}
           </div>
           <span className="mt-track">
@@ -563,7 +600,7 @@ function Panel({
   minor?: boolean;
   note?: string;
   legend?: Legend[];
-  table?: { headers: string[]; rows: string[][] };
+  table?: { headers: string[]; rows: string[][]; records?: (Records | undefined)[] };
   children: ReactNode;
 }) {
   const [asTable, setAsTable] = useState(false),
@@ -629,7 +666,7 @@ function Panel({
                       <tr key={i}>
                         {r.map((c, j) => (
                           <td key={j} data-label={table.headers[j]}>
-                            {c}
+                            {j ? c : <Linked record={table.records?.[i]}>{c}</Linked>}
                           </td>
                         ))}
                       </tr>
@@ -653,8 +690,12 @@ export default function Metrics({
   branchId,
   branchName,
   today,
+  zone,
   owner = false,
+  onError,
 }: {
+  zone: string;
+  onError: (e: unknown) => void;
   branchId: string;
   branchName: string;
   today: string;
@@ -668,12 +709,24 @@ export default function Metrics({
   const days = dayCount(from, to);
   const grain =
     chosenGrain && !(chosenGrain === 'day' && days > MAX_DAILY) ? chosenGrain : defaultGrain(days);
+  // The screen stays as it was under the records, so going back returns to the same place.
+  const [records, setRecords] = useState<Records | null>(null),
+    place = useRef(0);
+  const openRecords = (r: Records) => {
+    place.current = window.scrollY;
+    setRecords(r);
+    window.scrollTo({ top: 0 });
+  };
+  useLayoutEffect(() => {
+    if (!records && place.current) window.scrollTo({ top: place.current });
+  }, [records]);
   const narrow = useNarrow();
   const choose = (key: Preset) => {
     if (key === 'custom') setCustom([from, to]);
     setPreset(key);
   };
   const go = (key: Tab) => {
+    place.current = 0;
     setTab(key);
     window.scrollTo({ top: 0 });
   };
@@ -686,169 +739,189 @@ export default function Metrics({
     error,
   } = useMetrics(branchId, from, to, withToday ? [...tabTopics[tab], 'today'] : tabTopics[tab]);
   return (
-    <div className="metrics">
-      <div className="rp-bar">
-        {narrow ? (
-          <>
-            <label className="mt-pick">
-              Periodo
-              <select value={preset} onChange={(e) => choose(e.target.value as Preset)}>
-                {presets.map(([key, text]) => (
-                  <option key={key} value={key}>
-                    {key === 'custom' ? 'Otras fechas' : text}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {grainTabs.includes(tab) && (
+    <OpenRecords value={openRecords}>
+      {records && (
+        <Reports
+          branchId={branchId}
+          branchName={branchName}
+          zone={zone}
+          today={today}
+          onError={onError}
+          records={records}
+          onBack={() => setRecords(null)}
+        />
+      )}
+      <div className="metrics" hidden={!!records}>
+        <div className="rp-bar">
+          {narrow ? (
+            <>
               <label className="mt-pick">
-                Agrupar por
-                <select value={grain} onChange={(e) => setGrain(e.target.value as Grain)}>
-                  {grains.map(([key, text]) => (
-                    <option key={key} value={key} disabled={key === 'day' && days > MAX_DAILY}>
-                      {text}
+                Periodo
+                <select value={preset} onChange={(e) => choose(e.target.value as Preset)}>
+                  {presets.map(([key, text]) => (
+                    <option key={key} value={key}>
+                      {key === 'custom' ? 'Otras fechas' : text}
                     </option>
                   ))}
                 </select>
               </label>
-            )}
-          </>
-        ) : (
-          <div className="rp-periods" role="group" aria-label="Periodo">
-            {presets.map(([key, text]) => (
-              <button
-                key={key}
-                className={preset === key ? 'selected' : ''}
-                aria-pressed={preset === key}
-                onClick={() => choose(key)}
-              >
-                {text}
-              </button>
-            ))}
+              {grainTabs.includes(tab) && (
+                <label className="mt-pick">
+                  Agrupar por
+                  <select value={grain} onChange={(e) => setGrain(e.target.value as Grain)}>
+                    {grains.map(([key, text]) => (
+                      <option key={key} value={key} disabled={key === 'day' && days > MAX_DAILY}>
+                        {text}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </>
+          ) : (
+            <div className="rp-periods" role="group" aria-label="Periodo">
+              {presets.map(([key, text]) => (
+                <button
+                  key={key}
+                  className={preset === key ? 'selected' : ''}
+                  aria-pressed={preset === key}
+                  onClick={() => choose(key)}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        {preset === 'custom' && (
+          <div className="rp-dates">
+            <label>
+              Desde
+              <input
+                type="date"
+                value={custom[0]}
+                max={custom[1]}
+                onChange={(e) => setCustom([e.target.value, custom[1]])}
+              />
+            </label>
+            <label>
+              Hasta
+              <input
+                type="date"
+                value={custom[1]}
+                min={custom[0]}
+                max={today}
+                onChange={(e) => setCustom([custom[0], e.target.value])}
+              />
+            </label>
           </div>
         )}
-      </div>
-      {preset === 'custom' && (
-        <div className="rp-dates">
-          <label>
-            Desde
-            <input
-              type="date"
-              value={custom[0]}
-              max={custom[1]}
-              onChange={(e) => setCustom([e.target.value, custom[1]])}
-            />
-          </label>
-          <label>
-            Hasta
-            <input
-              type="date"
-              value={custom[1]}
-              min={custom[0]}
-              max={today}
-              onChange={(e) => setCustom([custom[0], e.target.value])}
-            />
-          </label>
-        </div>
-      )}
-      <div className="mt-head">
-        <div className="rp-choice mt-tabs" role="group" aria-label="Tema">
-          {tabs
-            .filter(([key]) => !ownerTabs.includes(key) || owner)
-            .map(([key, text]) => (
-              <button
-                key={key}
-                className={tab === key ? 'selected' : ''}
-                aria-pressed={tab === key}
-                onClick={() => go(key)}
-              >
-                {text}
-              </button>
-            ))}
-        </div>
-        {!narrow && grainTabs.includes(tab) && (
-          <div className="rp-choice mt-grain" role="group" aria-label="Agrupar por">
-            {grains.map(([key, text]) => (
-              <button
-                key={key}
-                className={grain === key ? 'selected' : ''}
-                aria-pressed={grain === key}
-                disabled={key === 'day' && days > MAX_DAILY}
-                title={key === 'day' && days > MAX_DAILY ? 'Disponible hasta 92 días' : undefined}
-                onClick={() => setGrain(key)}
-              >
-                {text}
-              </button>
-            ))}
+        <div className="mt-head">
+          <div className="rp-choice mt-tabs" role="group" aria-label="Tema">
+            {tabs
+              .filter(([key]) => !ownerTabs.includes(key) || owner)
+              .map(([key, text]) => (
+                <button
+                  key={key}
+                  className={tab === key ? 'selected' : ''}
+                  aria-pressed={tab === key}
+                  onClick={() => go(key)}
+                >
+                  {text}
+                </button>
+              ))}
           </div>
-        )}
-      </div>
-      <p className="rp-context">
-        {tab === 'sucursales' ? 'Todas las sucursales activas' : branchName} ·{' '}
-        <strong>
-          {onlyToday ? `Hoy, ${shortDate(from)}` : `${shortDate(from)} – ${shortDate(to)}`}
-        </strong>
-        {onlyToday && (
-          <>
-            {' '}
-            · el día sigue en curso
-            {preset === 'month' || preset === 'year'
-              ? ` y es el primero ${preset === 'month' ? 'del mes' : 'del año'}`
-              : ''}
-          </>
-        )}
-        {ready && !onlyToday && (
-          <>
-            {' '}
-            · comparado con {shortDate(ready.previous.from)} – {shortDate(ready.previous.to)}
-          </>
-        )}
-        {loading && ready && <span> · Actualizando…</span>}
-      </p>
-      {error && (
-        <div className="error" role="alert">
-          {error}
+          {!narrow && grainTabs.includes(tab) && (
+            <div className="rp-choice mt-grain" role="group" aria-label="Agrupar por">
+              {grains.map(([key, text]) => (
+                <button
+                  key={key}
+                  className={grain === key ? 'selected' : ''}
+                  aria-pressed={grain === key}
+                  disabled={key === 'day' && days > MAX_DAILY}
+                  title={key === 'day' && days > MAX_DAILY ? 'Disponible hasta 92 días' : undefined}
+                  onClick={() => setGrain(key)}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
-      )}
-      {preset === 'custom' && custom[1] >= today && !onlyToday && (
-        <p className="rp-note mt-caveat">
-          Hoy sigue en curso: el periodo llega hasta ayer y lo de hoy se muestra aparte.
+        <p className="rp-context">
+          {tab === 'sucursales' ? 'Todas las sucursales activas' : branchName} ·{' '}
+          <strong>
+            {onlyToday ? `Hoy, ${shortDate(from)}` : `${shortDate(from)} – ${shortDate(to)}`}
+          </strong>
+          {onlyToday && (
+            <>
+              {' '}
+              · el día sigue en curso
+              {preset === 'month' || preset === 'year'
+                ? ` y es el primero ${preset === 'month' ? 'del mes' : 'del año'}`
+                : ''}
+            </>
+          )}
+          {ready && !onlyToday && (
+            <>
+              {' '}
+              · comparado con {shortDate(ready.previous.from)} – {shortDate(ready.previous.to)}
+            </>
+          )}
+          {loading && ready && <span> · Actualizando…</span>}
         </p>
-      )}
-      {withToday && current && <Today t={current} />}
-      <Comparable value={!onlyToday}>
-        {!ready ? (
-          !error && <p className="rp-note">Cargando métricas…</p>
-        ) : tab === 'resumen' ? (
-          <Overview m={ready} days={days} go={go} />
-        ) : tab === 'ventas' ? (
-          <SalesMetrics m={ready} grain={grain} days={days} />
-        ) : tab === 'compras' ? (
-          <>
-            <PurchaseMetrics m={ready} grain={grain} days={days} />
-            <h2 className="mt-section">Proveedores</h2>
-            <SupplierMetrics m={ready} days={days} />
-          </>
-        ) : tab === 'personal' ? (
-          <EmployeeMetrics m={ready} />
-        ) : tab === 'dinero' ? (
-          <>
-            <ProfitMetrics m={ready} grain={grain} />
-            <h2 className="mt-section">Faltantes y sobrantes</h2>
-            <CashMetrics m={ready} grain={grain} />
-          </>
-        ) : tab === 'alertas' ? (
-          <AlertMetrics a={ready} grain={grain} />
-        ) : (
-          <BranchMetrics c={ready} current={branchId} />
+        {error && (
+          <div className="error" role="alert">
+            {error}
+          </div>
         )}
-      </Comparable>
-    </div>
+        {preset === 'custom' && custom[1] >= today && !onlyToday && (
+          <p className="rp-note mt-caveat">
+            Hoy sigue en curso: el periodo llega hasta ayer y lo de hoy se muestra aparte.
+          </p>
+        )}
+        {withToday && current && <Today t={current} />}
+        <Comparable value={!onlyToday}>
+          {!ready ? (
+            !error && <p className="rp-note">Cargando métricas…</p>
+          ) : tab === 'resumen' ? (
+            <Overview m={ready} days={days} go={go} />
+          ) : tab === 'ventas' ? (
+            <SalesMetrics m={ready} grain={grain} days={days} />
+          ) : tab === 'compras' ? (
+            <>
+              <PurchaseMetrics m={ready} grain={grain} days={days} />
+              <h2 className="mt-section">Proveedores</h2>
+              <SupplierMetrics m={ready} days={days} />
+            </>
+          ) : tab === 'personal' ? (
+            <EmployeeMetrics m={ready} />
+          ) : tab === 'dinero' ? (
+            <>
+              <ProfitMetrics m={ready} grain={grain} />
+              <h2 className="mt-section">Faltantes y sobrantes</h2>
+              <CashMetrics m={ready} grain={grain} />
+            </>
+          ) : tab === 'alertas' ? (
+            <AlertMetrics a={ready} grain={grain} />
+          ) : (
+            <BranchMetrics c={ready} current={branchId} />
+          )}
+        </Comparable>
+      </div>
+    </OpenRecords>
   );
 }
 
 // Resumen: the figures that matter, and in plain words what changed or needs a look.
-type Finding = { key: string; tone: Tone; text: string; detail?: string; to: Tab };
+type Finding = {
+  key: string;
+  tone: Tone;
+  text: string;
+  detail?: string;
+  to: Tab;
+  record?: Records;
+};
 const SHOWN = 6;
 // Moves smaller than this happen every period.
 const SALES_MOVE = 0.05,
@@ -891,6 +964,7 @@ function findings(m: any, days: number, compare: boolean): Finding[] {
       tone: 'bad',
       text: `Los gastos extraordinarios subieron ${percent(spent / spentBefore - 1, 0)}`,
       detail: `${pesos(spent)} contra ${pesos(spentBefore)} del periodo anterior`,
+      record: inPeriod(m, 'general', { query: treasuryKinds.expense }),
       to: 'dinero',
     });
   const people = (m.cash.by_person as any[])
@@ -903,6 +977,7 @@ function findings(m: any, days: number, compare: boolean): Finding[] {
       tone: 'bad',
       text: `${p.employee} lleva ${p.all.short} faltantes en ${p.all.counts} conteos`,
       detail: `Suman ${pesos(p.all.shortCents)}`,
+      record: shortRecords(m, p),
       to: 'dinero',
     });
   const staff = m.employees.people as any[];
@@ -913,6 +988,7 @@ function findings(m: any, days: number, compare: boolean): Finding[] {
         tone: 'bad',
         text: `${p.employee} lleva ${p.absences} faltas`,
         detail: `De ${plural(p.scheduled, 'turno programado', 'turnos programados')}`,
+        record: inPeriod(m, 'personal', { view: 'incidents', person: p.user_id }),
         to: 'personal',
       });
     if (p.late >= 3 && p.late >= p.scheduled * 0.15)
@@ -921,6 +997,7 @@ function findings(m: any, days: number, compare: boolean): Finding[] {
         tone: 'bad',
         text: `${p.employee} lleva ${p.late} retardos`,
         detail: `De ${plural(p.scheduled, 'turno programado', 'turnos programados')}`,
+        record: inPeriod(m, 'personal', { view: 'incidents', person: p.user_id }),
         to: 'personal',
       });
     if (p.tasks_missed >= 5 && taskRate(p)! < 0.7)
@@ -929,6 +1006,7 @@ function findings(m: any, days: number, compare: boolean): Finding[] {
         tone: 'bad',
         text: `${p.employee} dejó ${p.tasks_missed} tareas sin hacer`,
         detail: `Cumplió ${percent(taskRate(p)!, 0)}`,
+        record: inPeriod(m, 'tareas', { filter: 'missed', query: p.employee }),
         to: 'personal',
       });
   }
@@ -937,6 +1015,7 @@ function findings(m: any, days: number, compare: boolean): Finding[] {
       key: 'missing',
       tone: 'bad',
       text: `Hubo ${plural(m.employees.totals.missing_cut, 'turno sin corte', 'turnos sin corte')}`,
+      record: inPeriod(m, 'personal', { view: 'incidents' }),
       to: 'personal',
     });
   const { rising, stopped } = readSuppliers(m, days);
@@ -947,6 +1026,7 @@ function findings(m: any, days: number, compare: boolean): Finding[] {
         tone: 'neutral',
         text: `El ticket promedio de ${x.company} subió ${percent(x.change, 0)}`,
         detail: `De ${pesos(x.avgBefore)} a ${pesos(x.avg)}`,
+        record: inBoth(m, 'gastos', { view: 'tickets', query: x.company }),
         to: 'compras',
       });
   for (const x of stopped.filter((x) => x.active).slice(0, 3))
@@ -958,12 +1038,14 @@ function findings(m: any, days: number, compare: boolean): Finding[] {
         x.usual <= 1.05
           ? 'Venía a diario'
           : `Venía cada ${x.usual.toLocaleString('es-MX', { maximumFractionDigits: 1 })} días`,
+      record: inBoth(m, 'gastos', { view: 'tickets', query: x.company }),
       to: 'compras',
     });
   return [...bad, ...rest];
 }
 function Overview({ m, days, go }: { m: any; days: number; go: (tab: Tab) => void }) {
   const [all, setAll] = useState(false);
+  const openRecords = useContext(OpenRecords);
   const compare = useContext(Comparable);
   const now = {
       sales: num(m.sales.totals.sales_cents),
@@ -1042,7 +1124,7 @@ function Overview({ m, days, go }: { m: any; days: number; go: (tab: Tab) => voi
           <ul className="mt-findings">
             {(all ? list : list.slice(0, SHOWN)).map((f) => (
               <li key={f.key}>
-                <button onClick={() => go(f.to)}>
+                <button onClick={() => (f.record ? openRecords(f.record) : go(f.to))}>
                   <i className={f.tone} aria-hidden />
                   <span>
                     <strong>{f.text}</strong>
@@ -1089,6 +1171,43 @@ function Today({ t }: { t: any }) {
     </p>
   );
 }
+
+// The records of one topic: of the whole period, or of one bar of a chart.
+const inPeriod = (m: any, key: Records['key'], target?: Records['target']): Records => ({
+  key,
+  from: m.range.from,
+  to: m.range.to,
+  target,
+});
+function inBucket(
+  m: any,
+  bucket: string,
+  grain: Grain,
+  key: Records['key'],
+  target?: Records['target'],
+): Records {
+  const start = grain === 'month' ? `${bucket}-01` : bucket;
+  const end =
+    grain === 'month'
+      ? addDays(`${addDays(start, 31).slice(0, 7)}-01`, -1)
+      : grain === 'week'
+        ? addDays(start, 6)
+        : start;
+  return {
+    key,
+    from: start < m.range.from ? m.range.from : start,
+    to: end > m.range.to ? m.range.to : end,
+    target,
+  };
+}
+// This period and the one before, within what Reportes can show at once.
+const inBoth = (m: any, key: Records['key'], target?: Records['target']): Records => {
+  const oldest = addDays(m.range.to, -400);
+  return {
+    ...inPeriod(m, key, target),
+    from: m.previous.from < oldest ? oldest : m.previous.from,
+  };
+};
 
 // The trend of one daily measure, with the previous period aligned bucket by bucket.
 function trend(
@@ -1146,6 +1265,7 @@ function SalesMetrics({ m, grain, days }: { m: any; grain: Grain; days: number }
       ['Periodo anterior', before ? pesos(before.sales) : 'Sin registros'],
       ['Cortes', String(now?.cuts ?? 0)],
     ],
+    record: now && inBucket(m, key, grain, 'ventas'),
   }));
   const mix: Bar[] = series.map(({ key, now }) => {
     const total = now?.sales ?? 0,
@@ -1167,6 +1287,7 @@ function SalesMetrics({ m, grain, days }: { m: any; grain: Grain; days: number }
             ['Tarjeta', `${pesos(now?.card ?? 0)} · ${percent(cardShare)}`],
           ]
         : [['Sin cortes', '']],
+      record: now && inBucket(m, key, grain, 'ventas'),
     };
   });
   const week = weekdayRows(s.by_weekday, 'sales_cents');
@@ -1204,6 +1325,7 @@ function SalesMetrics({ m, grain, days }: { m: any; grain: Grain; days: number }
         table={{
           headers: ['Periodo', 'Ventas', 'Periodo anterior', 'Cortes'],
           rows: bars.map((b) => [b.title, ...b.tip.map(([, v]) => v)]),
+          records: bars.map((b) => b.record),
         }}
       >
         <BarChart bars={bars} axis={compact} />
@@ -1221,6 +1343,7 @@ function SalesMetrics({ m, grain, days }: { m: any; grain: Grain; days: number }
                 ? `${plural(x.cuts, 'corte', 'cortes')} · ${pesos(x.sales / x.cuts)} por corte`
                 : 'Sin cortes',
               value: x.sales,
+              record: x.cuts ? inPeriod(m, 'ventas', { query: x.label }) : undefined,
               text: pesos(x.sales),
             }))}
           />
@@ -1232,6 +1355,7 @@ function SalesMetrics({ m, grain, days }: { m: any; grain: Grain; days: number }
               label: `Caja ${r.n}`,
               sub: `${plural(r.cuts, 'corte', 'cortes')} · ${pesos(r.sales / r.cuts)} por corte`,
               value: r.sales,
+              record: inPeriod(m, 'ventas', { query: `caja ${r.n}` }),
               text: pesos(r.sales),
             }))}
           />
@@ -1289,7 +1413,7 @@ function Table({
   rows,
 }: {
   headers: string[];
-  rows: { key: string; cells: ReactNode[] }[];
+  rows: { key: string; cells: ReactNode[]; record?: Records }[];
 }) {
   return (
     <div className="table-wrap">
@@ -1306,7 +1430,7 @@ function Table({
             <tr key={r.key}>
               {r.cells.map((c, i) => (
                 <td key={i} data-label={headers[i]}>
-                  <div>{c}</div>
+                  <div>{i ? c : <Linked record={r.record}>{c}</Linked>}</div>
                 </td>
               ))}
             </tr>
@@ -1431,6 +1555,7 @@ function SupplierMetrics({ m, days }: { m: any; days: number }) {
             String(x.days),
             pesos(x.before),
           ]),
+          records: current.map((x) => inPeriod(m, 'gastos', { view: 'tickets', query: x.company })),
         }}
       >
         {current.length ? (
@@ -1441,6 +1566,7 @@ function SupplierMetrics({ m, days }: { m: any; days: number }) {
                 label: x.company,
                 sub: `${percent(share(x.net))} del gasto · ${plural(x.tickets, 'ticket', 'tickets')} de ${pesos(x.avg)} · ${frequency(x)}`,
                 value: x.net,
+                record: inPeriod(m, 'gastos', { view: 'tickets', query: x.company }),
                 text: pesos(x.net),
               }))}
             />
@@ -1481,13 +1607,14 @@ function SupplierMetrics({ m, days }: { m: any; days: number }) {
       </Panel>
       <Panel
         title="Ticket promedio al alza"
-        note={`Proveedores cuyo ticket promedio subió ${percent(RISE, 0)} o más contra el periodo anterior. Puede ser aumento de precios o pedidos más grandes: revisa sus tickets en Reportes.`}
+        note={`Proveedores cuyo ticket promedio subió ${percent(RISE, 0)} o más contra el periodo anterior. Puede ser aumento de precios o pedidos más grandes: toca un proveedor para ver sus tickets de ambos periodos.`}
       >
         {rising.length ? (
           <Table
             headers={['Proveedor', 'Ticket promedio', 'Antes', 'Cambio', 'Tickets (antes)']}
             rows={rising.map((x) => ({
               key: x.id,
+              record: inBoth(m, 'gastos', { view: 'tickets', query: x.company }),
               cells: [
                 x.company,
                 pesos(x.avg),
@@ -1516,6 +1643,7 @@ function SupplierMetrics({ m, days }: { m: any; days: number }) {
             headers={['Proveedor', 'Última visita', 'Venía', 'Compras en ambos periodos']}
             rows={stopped.map((x) => ({
               key: x.id,
+              record: inBoth(m, 'gastos', { view: 'tickets', query: x.company }),
               cells: [
                 <>
                   {x.company}
@@ -1631,6 +1759,9 @@ function EmployeeMetrics({ m }: { m: any }) {
             String(x.absences),
             String(x.early_exit),
           ]),
+          records: scheduled.map((x) =>
+            inPeriod(m, 'personal', { view: 'incidents', person: x.user_id }),
+          ),
         }}
       >
         {scheduled.length ? (
@@ -1649,6 +1780,7 @@ function EmployeeMetrics({ m }: { m: any }) {
                   .filter(Boolean)
                   .join(' · '),
                 value: onTime(x)!,
+                record: inPeriod(m, 'personal', { view: 'incidents', person: x.user_id }),
                 text: `${percent(onTime(x)!, 0)} a tiempo`,
               }))}
             scale={1}
@@ -1667,6 +1799,7 @@ function EmployeeMetrics({ m }: { m: any }) {
             .filter((x) => x.hours > 0 || x.scheduled_hours > 0)
             .map((x) => ({
               key: x.user_id,
+              record: inPeriod(m, 'personal', { view: 'attendance', person: x.user_id }),
               cells: [
                 name(x),
                 hoursText(x.scheduled_hours),
@@ -1692,6 +1825,7 @@ function EmployeeMetrics({ m }: { m: any }) {
             String(x.tasks_missed),
             String(x.tasks - x.tasks_done - x.tasks_missed),
           ]),
+          records: withTasks.map((x) => inPeriod(m, 'tareas', { query: x.employee })),
         }}
       >
         {withTasks.length ? (
@@ -1703,6 +1837,7 @@ function EmployeeMetrics({ m }: { m: any }) {
                 label: x.employee,
                 sub: `${x.tasks_done} de ${x.tasks_done + x.tasks_missed} · ${plural(x.tasks_missed, 'no realizada', 'no realizadas')}`,
                 value: taskRate(x)!,
+                record: inPeriod(m, 'tareas', { query: x.employee }),
                 text: percent(taskRate(x)!, 0),
               }))}
             scale={1}
@@ -1729,6 +1864,7 @@ function EmployeeMetrics({ m }: { m: any }) {
               .sort((a, b) => num(b.abs_difference_cents) - num(a.abs_difference_cents))
               .map((x) => ({
                 key: x.user_id,
+                record: inPeriod(m, 'ventas', { query: x.employee }),
                 cells: [
                   name(x),
                   String(x.cuts),
@@ -1904,6 +2040,7 @@ function ProfitMetrics({ m, grain }: { m: any; grain: Grain }) {
                 label: 'Compras a proveedores',
                 sub: `${plural(m.purchases.totals.tickets, 'ticket', 'tickets')}`,
                 value: bought,
+                record: inPeriod(m, 'gastos'),
                 text: `${percent(bought / sales)} · ${pesos(bought)}`,
               },
               {
@@ -1934,6 +2071,12 @@ function ProfitMetrics({ m, grain }: { m: any; grain: Grain }) {
             headers={['Fecha', 'Concepto', 'Registró', 'Importe']}
             rows={entries.map((x) => ({
               key: x.id,
+              record: {
+                key: 'general',
+                from: x.date,
+                to: x.date,
+                target: { query: treasuryKinds.expense },
+              },
               cells: [shortDate(x.date), x.note, x.employee, pesos(num(x.amount_cents))],
             }))}
           />
@@ -1970,6 +2113,12 @@ const adjustmentKinds: Record<string, string> = {
   bank_adjustment: 'Ajuste de banco',
 };
 
+// The counts of a person that did not match: the sales cuts, or the supplier register if that is
+// the only place where they came up short.
+const shortRecords = (m: any, p: any) =>
+  p.supplier.short && !p.cut.short
+    ? inPeriod(m, 'proveedores', { query: p.employee })
+    : inPeriod(m, 'ventas', { filter: 'uneven', query: p.employee });
 // Control de efectivo: where the cash came up short or over, and whether it repeats.
 function CashMetrics({ m, grain }: { m: any; grain: Grain }) {
   const c = m.cash;
@@ -1995,6 +2144,7 @@ function CashMetrics({ m, grain }: { m: any; grain: Grain }) {
       ['Sobrantes', pesos(now?.over ?? 0)],
       ['Conteos con faltante', `${now?.shortN ?? 0} de ${now?.counts ?? 0}`],
     ],
+    record: now && inBucket(m, key, grain, 'ventas', { filter: 'uneven' }),
   }));
   const people = (c.by_person as any[])
     .map((p) => ({ ...p, all: joinCounts(p.cut, p.supplier) }))
@@ -2047,6 +2197,7 @@ function CashMetrics({ m, grain }: { m: any; grain: Grain }) {
         table={{
           headers: ['Periodo', 'Faltantes', 'Sobrantes', 'Conteos con faltante'],
           rows: bars.map((b) => [b.title, ...b.tip.map(([, v]) => v)]),
+          records: bars.map((b) => b.record),
         }}
       >
         {all.shortCents || all.overCents ? (
@@ -2068,6 +2219,7 @@ function CashMetrics({ m, grain }: { m: any; grain: Grain }) {
                 net = x.overCents - x.shortCents;
               return {
                 key: p.user_id,
+                record: shortRecords(m, p),
                 cells: [
                   <>
                     {p.employee}
@@ -2101,6 +2253,10 @@ function CashMetrics({ m, grain }: { m: any; grain: Grain }) {
                 label: place(r),
                 sub: summary(x),
                 value: x.shortCents,
+                record:
+                  r.register === 'supplier'
+                    ? inPeriod(m, 'proveedores')
+                    : inPeriod(m, 'ventas', { filter: 'uneven', query: `caja ${r.register}` }),
                 text: x.shortCents ? `Faltan ${pesos(x.shortCents)}` : 'Sin faltantes',
               };
             })}
@@ -2117,6 +2273,7 @@ function CashMetrics({ m, grain }: { m: any; grain: Grain }) {
                   label: `Turno ${r.label.toLowerCase()}`,
                   sub: summary(x),
                   value: x.shortCents,
+                  record: inPeriod(m, 'ventas', { filter: 'uneven', query: r.label }),
                   text: x.shortCents ? `Faltan ${pesos(x.shortCents)}` : 'Sin faltantes',
                 };
               })}
@@ -2136,6 +2293,12 @@ function CashMetrics({ m, grain }: { m: any; grain: Grain }) {
             headers={['Fecha', 'Tipo', 'Concepto', 'Registró', 'Efectivo', 'Banco']}
             rows={adjustments.map((a) => ({
               key: a.id,
+              record: {
+                key: 'general',
+                from: a.date,
+                to: a.date,
+                target: { query: treasuryKinds[a.kind] },
+              },
               cells: [
                 shortDate(a.date),
                 adjustmentKinds[a.kind] ?? a.kind,
@@ -2540,6 +2703,7 @@ function AlertMetrics({ a, grain }: { a: any; grain: Grain }) {
                   .map((g) => `${g.label.toLowerCase()} ${p[g.key]}`)
                   .join(' · '),
                 value: p.total,
+                record: inPeriod(a, 'personal', { view: 'incidents', person: p.id }),
                 text: plural(p.total, 'alerta', 'alertas'),
               }))}
             />
@@ -2553,6 +2717,7 @@ function AlertMetrics({ a, grain }: { a: any; grain: Grain }) {
 }
 
 function PurchaseMetrics({ m, grain, days }: { m: any; grain: Grain; days: number }) {
+  const openRecords = useContext(OpenRecords);
   const c = m.purchases,
     t = c.totals,
     p = c.previous.totals;
@@ -2585,6 +2750,7 @@ function PurchaseMetrics({ m, grain, days }: { m: any; grain: Grain; days: numbe
       ['Periodo anterior', before ? pesos(before.net) : 'Sin registros'],
       ['Tickets', String(now?.tickets ?? 0)],
     ],
+    record: now && inBucket(m, key, grain, 'gastos', { view: 'tickets' }),
   }));
   const shares: Bar[] = series.map(({ key, now }) => {
     const sold = salesSeries.get(key) ?? 0,
@@ -2645,6 +2811,7 @@ function PurchaseMetrics({ m, grain, days }: { m: any; grain: Grain; days: numbe
         table={{
           headers: ['Periodo', 'Compras netas', 'Periodo anterior', 'Tickets'],
           rows: bars.map((b) => [b.title, ...b.tip.map(([, v]) => v)]),
+          records: bars.map((b) => b.record),
         }}
       >
         <BarChart bars={bars} axis={compact} />
@@ -2691,10 +2858,26 @@ function PurchaseMetrics({ m, grain, days }: { m: any; grain: Grain; days: numbe
         note="Tickets anulados por quien los registró y correcciones hechas en el periodo."
       >
         <div className="mt-stats inner">
-          <Stat label="Tickets anulados" value={String(t.voided)}>
+          <Stat
+            label="Tickets anulados"
+            value={String(t.voided)}
+            onOpen={
+              t.voided
+                ? () => openRecords(inPeriod(m, 'gastos', { view: 'tickets', filter: 'voided' }))
+                : undefined
+            }
+          >
             <small>{pesos(num(t.voided_cents))}</small>
           </Stat>
-          <Stat label="Correcciones" value={String(t.corrections)}>
+          <Stat
+            label="Correcciones"
+            value={String(t.corrections)}
+            onOpen={
+              t.corrections
+                ? () => openRecords(inPeriod(m, 'gastos', { view: 'corrections' }))
+                : undefined
+            }
+          >
             <small>{pesos(num(t.corrections_cents))}</small>
           </Stat>
         </div>
