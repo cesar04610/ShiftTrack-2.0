@@ -112,7 +112,15 @@ test('productos: alta, modificación, venta con el precio nuevo y eliminación',
   await login2(username);
   await page.getByLabel('Selecciona tu caja', { exact: true }).selectOption('1');
   await page.getByRole('button', { name: 'Entrar a esta caja', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Productos', exact: true })).toHaveCount(0);
+  // Cashiers also manage products, without the import nor everyone's sales.
+  await page.getByRole('button', { name: 'Productos', exact: true }).click();
+  await page.getByRole('button', { name: 'Modificar Jugo de mango' }).click();
+  await editor.getByLabel('Descripción').fill('Jugo de mango 1 L');
+  await editor.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await expect(page.getByText('«Jugo de mango 1 L» quedó guardado.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Importar catálogo de SICAR' })).toHaveCount(0);
+  await expect(page.getByText('Ventas registradas en Mostrador')).toHaveCount(0);
+  if (process.env.SHOT_P) await page.screenshot({ path: `${process.env.SHOT_P}-cashier.png` });
   await page.getByRole('button', { name: 'Ventas', exact: true }).click();
   await expect(page.getByLabel('Código del producto')).toBeFocused();
   await page.keyboard.type('7509999');
@@ -141,8 +149,8 @@ test('productos: alta, modificación, venta con el precio nuevo y eliminación',
   await login2('cesar');
   await page.getByLabel('Sucursal', { exact: true }).selectOption(branch.id);
   await page.getByRole('button', { name: 'Productos', exact: true }).click();
-  await page.getByRole('button', { name: 'Eliminar Jugo de mango' }).click();
+  await page.getByRole('button', { name: 'Eliminar Jugo de mango 1 L' }).click();
   await editor.getByRole('button', { name: 'Sí, eliminar' }).click();
-  await expect(page.getByText('«Jugo de mango» se eliminó.')).toBeVisible();
+  await expect(page.getByText('«Jugo de mango 1 L» se eliminó.')).toBeVisible();
   await expect(list).toHaveCount(0);
 });

@@ -608,8 +608,7 @@ export function TicketCaptureScreen({
         </dl>
         {!!d.product?.wholesale.length && (
           <p className="inv-hint">
-            Mayoreo: {wholesaleText(d.product)}. No cambia al capturar; un administrador lo ajusta
-            en Productos.
+            Mayoreo: {wholesaleText(d.product)}. No cambia al capturar; se ajusta en Productos.
           </p>
         )}
         {!d.product && (

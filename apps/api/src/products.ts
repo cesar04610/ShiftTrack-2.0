@@ -5,10 +5,11 @@ import { z } from 'zod';
 import { assert } from '../../../packages/domain/index.js';
 import { identity } from './security.js';
 import { writeAudit } from './audit-detail.js';
-import { admin, context, transaction } from './db.js';
+import { context, transaction } from './db.js';
 import { wholesaleProblem, type Wholesale } from './sales.js';
 
-// Products added, changed or withdrawn by hand by an administrator. A withdrawn product is only
+// Products added, changed or withdrawn by hand by anyone of the branch, cashiers included; the
+// audit log keeps who did it. Importing SICAR's catalog is still only for administrators. A withdrawn product is only
 // deactivated: past sales, counts and tickets still name it. What is touched here is kept by the
 // next SICAR import (kept_claves).
 const fields = z
@@ -134,7 +135,6 @@ export const products = express.Router();
 // one of them would bring that product back.
 products.get('/products/next-code', async (req, res) => {
   const user = await identity(req.headers.authorization);
-  admin(user);
   const branch = await context(user, req.query.branch_id as string, true);
   res.json(
     await transaction(branch.id, async (db) => {
@@ -156,7 +156,6 @@ products.get('/products/next-code', async (req, res) => {
 // The current data of a product, read before editing it: the copy on the device may be old.
 products.get('/products/:id', async (req, res) => {
   const user = await identity(req.headers.authorization);
-  admin(user);
   const branch = await context(user, req.query.branch_id as string, true),
     id = z.uuid().parse(req.params.id);
   res.json(
@@ -169,7 +168,6 @@ products.get('/products/:id', async (req, res) => {
 });
 products.post('/products', async (req, res) => {
   const user = await identity(req.headers.authorization);
-  admin(user);
   const input = z
     .object({ branch_id: z.string().optional(), operation_id: z.uuid(), product: fields })
     .strict()
@@ -227,7 +225,6 @@ products.post('/products', async (req, res) => {
 });
 products.post('/products/:id', async (req, res) => {
   const user = await identity(req.headers.authorization);
-  admin(user);
   const input = z
     .object({ branch_id: z.string().optional(), version: z.string().max(60), product: fields })
     .strict()
@@ -299,7 +296,6 @@ products.post('/products/:id', async (req, res) => {
 });
 products.post('/products/:id/delete', async (req, res) => {
   const user = await identity(req.headers.authorization);
-  admin(user);
   const input = z
     .object({ branch_id: z.string().optional(), version: z.string().max(60) })
     .strict()

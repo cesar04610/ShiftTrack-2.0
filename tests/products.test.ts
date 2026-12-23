@@ -210,10 +210,10 @@ test('alta: queda en el catálogo de las cajas, no se duplica y rechaza códigos
   a.equal((await create({ clave: ' ' })).status, 400);
 });
 
-test('permisos: solo administradores de la sucursal', async () => {
+test('permisos: cualquier persona de la sucursal, y nadie de otra', async () => {
   const id = (await catalog()).byClave.get('300')![0],
     row = await read(id);
-  for (const token of [employeeToken, otherToken]) {
+  for (const token of [otherToken]) {
     a.equal((await call(`/products/${id}?branch_id=${branch}`, token)).status, 403);
     a.equal((await create({ clave: '903' }, token)).status, 403);
     a.equal((await edit(row, { price_cents: 1 }, token)).status, 403);
@@ -227,6 +227,24 @@ test('permisos: solo administradores de la sucursal', async () => {
     404,
   );
   a.equal((await read(id)).price_cents, 1200);
+  // A cashier adds, changes and withdraws; the audit log says who.
+  const made = await create({ clave: '904', description: 'Del cajero' }, employeeToken);
+  a.equal(made.status, 200);
+  a.equal((await call(`/products/${made.body.id}?branch_id=${branch}`, employeeToken)).status, 200);
+  const changed = await edit(made.body, { price_cents: 1700 }, employeeToken);
+  a.equal(changed.body.price_cents, 1700);
+  a.equal((await remove(changed.body, employeeToken)).status, 200);
+  const log = await db.query(
+    "SELECT DISTINCT actor_user_id FROM audit_events WHERE branch_id=$1 AND payload->>'product_id'=$2",
+    [branch, made.body.id],
+  );
+  a.deepEqual(log.rows, [{ actor_user_id: employee.id }]);
+  // SICAR's catalog and the sales of the day stay with administrators.
+  a.equal(
+    (await call(`/products/import?branch_id=${branch}&mode=preview`, employeeToken, {})).status,
+    403,
+  );
+  a.equal((await call(`/sales?branch_id=${branch}&date=2026-01-01`, employeeToken)).status, 403);
 });
 
 test('modificar: cambia los datos, avisa si otra persona ya lo cambió y acepta el reintento', async () => {
@@ -313,7 +331,7 @@ test('generar clave: propone una libre, sin reutilizar la de un producto elimina
   a.equal(await next(), '1002');
   await remove(made.body);
   a.equal(await next(), '1002');
-  a.equal((await call(`/products/next-code?branch_id=${branch}`, employeeToken)).status, 403);
+  a.equal((await call(`/products/next-code?branch_id=${branch}`, employeeToken)).status, 200);
 });
 
 test('eliminar: deja de venderse, conserva la venta sin Internet pendiente y se puede volver a dar de alta', async () => {
@@ -389,7 +407,7 @@ test('auditoría: alta, cambio y baja con su detalle', async () => {
   const count = (action: string) => events.filter((e) => e.action === action).length;
   a.deepEqual(
     [count('product.create'), count('product.update'), count('product.delete')],
-    [4, 7, 4],
+    [5, 8, 5],
   );
   const changed = events
     .filter((e) => e.action === 'product.update')

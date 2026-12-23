@@ -57,6 +57,7 @@ import Metrics from './Metrics';
 import SalesScreen, { ProductsAdmin, TurnSales, turnSales, usePhone } from './Sales';
 import OfflineReadiness, { ReadyLine } from './OfflineReadiness';
 import InventoryScreen from './Inventory';
+import ProductList from './Products';
 import { TicketExtras, WithTicketExtras, type TicketInfo } from './SupplierTickets';
 import UserBoard from './UserBoard';
 import TaskBoard, { setupLabel } from './TaskBoard';
@@ -1116,6 +1117,7 @@ const adminNav = [
 const employeeNav = [
   ['Horario', CalendarDays],
   ['Ventas', ShoppingCart],
+  ['Productos', Package],
   ['Inventario', Boxes],
   ['Tareas', ClipboardCheck],
   ['Caja proveedores', Wallet],
@@ -1614,8 +1616,8 @@ export default function App() {
   const nav = employeeNav.filter(
     ([label]) =>
       (!isAdmin || registerNumber != null) &&
-      // Administrators already have Inventario in their own menu.
-      (!isAdmin || label !== 'Inventario') &&
+      // Administrators already have these two in their own menu.
+      (!isAdmin || (label !== 'Productos' && label !== 'Inventario')) &&
       (label !== 'Caja proveedores' ||
         isAdmin ||
         (prepared && suppliersPrepared() && registerNumber === data?.branch.supplier_register)),
@@ -1629,7 +1631,7 @@ export default function App() {
     data?.alerts_unread ?? (data?.alerts || []).filter((a: any) => !a.read_at).length;
   const isManagementPage =
     page === 'Nuevo usuario' ||
-    // Inventario is in both menus: for an employee it is part of the daily work.
+    // Productos and Inventario are in both menus: for an employee they are part of the daily work.
     (managementNav.some(([label]) => label === page) &&
       (isAdmin || !nav.some(([label]) => label === page)));
   const b = data?.branch,
@@ -1666,7 +1668,9 @@ export default function App() {
     'Actividad caja proveedores': 'Todos los movimientos de la caja de proveedores del día.',
     Cortes: 'Ventas, efectivo contado y diferencias.',
     Ventas: 'Venta de respaldo para cuando SICAR no está disponible.',
-    Productos: 'Alta y cambios de productos, catálogo de SICAR y ventas registradas en Mostrador.',
+    Productos: isAdmin
+      ? 'Alta y cambios de productos, catálogo de SICAR y ventas registradas en Mostrador.'
+      : 'Da de alta, modifica o elimina productos de la sucursal.',
     Inventario: 'Escanea o busca un producto, revisa su existencia y captura lo que contaste.',
     'Mi corte': 'Registra el efectivo de ventas de este turno.',
     'Caja general': 'Efectivo y banco, con movimientos trazables.',
@@ -3103,6 +3107,15 @@ export default function App() {
                   isAdmin={isAdmin}
                   timezone={b.timezone}
                   today={workDay}
+                />
+              )}
+              {page === 'Productos' && !isAdmin && (
+                <ProductList
+                  key={branchId}
+                  branchId={branchId}
+                  online={online}
+                  catalogVersion={data.catalog?.version}
+                  onChanged={() => refresh()}
                 />
               )}
               {page === 'Productos' && isAdmin && (
