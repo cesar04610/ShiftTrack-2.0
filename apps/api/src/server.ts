@@ -646,129 +646,138 @@ export const SNAPSHOT_DAYS = 15;
 app.get('/api/v1/snapshot', async (req, res) => {
   const user = await identity(req.headers.authorization),
     b = await context(user, req.query.branch_id as string, true);
-  res.json(
-    await transaction(b.id, async (db) => {
-      // Only recent history travels with every refresh; older records stay in Reportes.
-      const sinceAt = new Date(Date.now() - SNAPSHOT_DAYS * 86_400_000).toISOString();
-      const sinceDate = new Date(
-        Date.parse(`${shiftBusinessDate(new Date(), b.timezone)}T00:00:00Z`) -
-          SNAPSHOT_DAYS * 86_400_000,
-      )
-        .toISOString()
-        .slice(0, 10);
-      const select = async (table: string, own = false, where = '', values: unknown[] = []) => {
-        const conditions = where ? [`(${where})`] : [];
-        const params = [...values];
-        if (own && user.role === 'employee') {
-          params.push(user.id);
-          conditions.push(`user_id=$${params.length}`);
-        }
-        return (
-          await db.query(
-            `SELECT * FROM ${table}${conditions.length ? ` WHERE ${conditions.join(' AND ')}` : ''} ORDER BY id`,
-            params,
-          )
-        ).rows;
-      };
-      const active = b.active_shift
-        ? (await db.query('SELECT * FROM supplier_shifts WHERE id=$1', [b.active_shift])).rows[0]
+  const data = await transaction(b.id, async (db) => {
+    // Only recent history travels with every refresh; older records stay in Reportes.
+    const sinceAt = new Date(Date.now() - SNAPSHOT_DAYS * 86_400_000).toISOString();
+    const sinceDate = new Date(
+      Date.parse(`${shiftBusinessDate(new Date(), b.timezone)}T00:00:00Z`) -
+        SNAPSHOT_DAYS * 86_400_000,
+    )
+      .toISOString()
+      .slice(0, 10);
+    const select = async (table: string, own = false, where = '', values: unknown[] = []) => {
+      const conditions = where ? [`(${where})`] : [];
+      const params = [...values];
+      if (own && user.role === 'employee') {
+        params.push(user.id);
+        conditions.push(`user_id=$${params.length}`);
+      }
+      return (
+        await db.query(
+          `SELECT * FROM ${table}${conditions.length ? ` WHERE ${conditions.join(' AND ')}` : ''} ORDER BY id`,
+          params,
+        )
+      ).rows;
+    };
+    const active = b.active_shift
+      ? (await db.query('SELECT * FROM supplier_shifts WHERE id=$1', [b.active_shift])).rows[0]
+      : null;
+    const result: any = {
+      history_since: sinceDate,
+      branch: { ...b, active_shift: active },
+      suppliers: await select('suppliers'),
+      tasks: await select('tasks', true, 'due_date>=$1::date', [sinceDate]),
+      schedules: await select('schedules', true, 'business_date>=$1::date', [sinceDate]),
+      clock: await select('clock_records', true, 'clock_out IS NULL OR clock_in>=$1', [sinceAt]),
+      cuts: await select('cuts', true, 'business_date>=$1::date', [sinceDate]),
+      shortages: await select('shortages', false, 'NOT resolved OR occurred_at>=$1', [sinceAt]),
+      ...(await salesSnapshot(db, user.id)),
+    };
+    const selected =
+      user.role === 'employee'
+        ? (
+            await db.query('SELECT register_number FROM register_leases WHERE session_hash=$1', [
+              digest(req.headers.authorization!.slice(7)),
+            ])
+          ).rows[0]?.register_number
         : null;
-      const result: any = {
-        history_since: sinceDate,
-        branch: { ...b, active_shift: active },
-        suppliers: await select('suppliers'),
-        tasks: await select('tasks', true, 'due_date>=$1::date', [sinceDate]),
-        schedules: await select('schedules', true, 'business_date>=$1::date', [sinceDate]),
-        clock: await select('clock_records', true, 'clock_out IS NULL OR clock_in>=$1', [sinceAt]),
-        cuts: await select('cuts', true, 'business_date>=$1::date', [sinceDate]),
-        shortages: await select('shortages', false, 'NOT resolved OR occurred_at>=$1', [sinceAt]),
-        ...(await salesSnapshot(db, user.id)),
-      };
-      const selected =
-        user.role === 'employee'
-          ? (
-              await db.query('SELECT register_number FROM register_leases WHERE session_hash=$1', [
-                digest(req.headers.authorization!.slice(7)),
-              ])
-            ).rows[0]?.register_number
-          : null;
-      if (
-        user.role !== 'employee' ||
-        selected === b.supplier_register ||
-        (selected == null && b.device_id === req.query.device_id)
-      ) {
-        // The open shift and the last close always travel, whatever their age, for the relay.
-        const current = [b.active_shift, b.last_closed_shift].filter(Boolean);
-        result.tickets = await select(
-          'tickets',
-          false,
-          'occurred_at>=$1 OR shift_id=ANY($2::uuid[])',
-          [sinceAt, current],
-        );
-        result.shifts = await select(
-          'supplier_shifts',
-          false,
-          'opened_at>=$1 OR closed_at IS NULL OR id=ANY($2::uuid[])',
-          [sinceAt, current],
-        );
-      }
-      if (user.role !== 'employee') {
-        result.users = (
-          await db.query(
-            'SELECT id,username,name,role,branch_id,active,deleted_at,auth_version FROM users WHERE branch_id=$1 OR role=$2',
-            [b.id, 'superadmin'],
-          )
-        ).rows;
-        result.treasury = await select('treasury_entries', false, 'occurred_at>=$1', [sinceAt]);
-        // The general cash balance covers every movement, not only the recent ones sent above.
-        result.treasury_totals = (
-          await db.query(
-            'SELECT coalesce(sum(cash_cents),0)::text AS cash_cents,coalesce(sum(bank_cents),0)::text AS bank_cents FROM treasury_entries',
-          )
-        ).rows[0];
-        result.audit = await select('audit_events', false, 'received_at>=$1', [sinceAt]);
-        // The task lists of every register and shift, for Gestionar tareas.
-        result.task_setup = (await setupReady(db))
-          ? (
-              await db.query(
-                'SELECT id,shift,half,register_number,title,weekdays FROM task_setup_items WHERE active ORDER BY created_at,id',
-              )
-            ).rows
-          : [];
-        result.corrections = await select('supplier_corrections', false, 'occurred_at>=$1', [
-          sinceAt,
-        ]);
-        // Recent register movements (balance additions) for the supplier-register day detail.
-        result.supplier_events = (
-          await db.query(
-            "SELECT * FROM supplier_events WHERE type='supplier.balance.add' AND occurred_at > now() - interval '3 days' ORDER BY occurred_at",
-          )
-        ).rows;
-        result.categories = await select('expense_categories');
-        // Who is working right now and at which register, for the dashboard.
-        result.occupied_registers = (
-          await db.query(
-            'SELECT l.register_number,l.user_id FROM register_leases l JOIN auth_sessions s ON s.token_hash=l.session_hash AND (s.expires_at IS NULL OR s.expires_at>now())',
-          )
-        ).rows;
-        // The screen asks for its pages online; the snapshot keeps the 10 newest for offline use
-        // and the unread count for the menu.
-        const ownerAlerts = user.role === 'superadmin' && (await alertsReady(db));
-        result.alerts = ownerAlerts
-          ? (
-              await db.query(
-                'SELECT *,amount_cents::text AS amount_cents FROM alert_log ORDER BY occurred_at DESC,id DESC LIMIT 10',
-              )
-            ).rows
-          : [];
-        if (ownerAlerts)
-          result.alerts_unread = (
-            await db.query('SELECT count(*)::int AS n FROM alert_log WHERE read_at IS NULL')
-          ).rows[0].n;
-      }
-      return result;
-    }),
-  );
+    if (
+      user.role !== 'employee' ||
+      selected === b.supplier_register ||
+      (selected == null && b.device_id === req.query.device_id)
+    ) {
+      // The open shift and the last close always travel, whatever their age, for the relay.
+      const current = [b.active_shift, b.last_closed_shift].filter(Boolean);
+      result.tickets = await select(
+        'tickets',
+        false,
+        'occurred_at>=$1 OR shift_id=ANY($2::uuid[])',
+        [sinceAt, current],
+      );
+      result.shifts = await select(
+        'supplier_shifts',
+        false,
+        'opened_at>=$1 OR closed_at IS NULL OR id=ANY($2::uuid[])',
+        [sinceAt, current],
+      );
+    }
+    if (user.role !== 'employee') {
+      result.users = (
+        await db.query(
+          'SELECT id,username,name,role,branch_id,active,deleted_at,auth_version FROM users WHERE branch_id=$1 OR role=$2',
+          [b.id, 'superadmin'],
+        )
+      ).rows;
+      result.treasury = await select('treasury_entries', false, 'occurred_at>=$1', [sinceAt]);
+      // The general cash balance covers every movement, not only the recent ones sent above.
+      result.treasury_totals = (
+        await db.query(
+          'SELECT coalesce(sum(cash_cents),0)::text AS cash_cents,coalesce(sum(bank_cents),0)::text AS bank_cents FROM treasury_entries',
+        )
+      ).rows[0];
+      // Only who entered and left each register, for the activity of a person in Usuarios; the
+      // whole log is in Reportes.
+      result.audit = (
+        await db.query(
+          `SELECT id,actor_user_id,action,payload,received_at FROM audit_events
+             WHERE received_at>=$1 AND action IN ('register.select','register.leave') ORDER BY id`,
+          [sinceAt],
+        )
+      ).rows;
+      // The task lists of every register and shift, for Gestionar tareas.
+      result.task_setup = (await setupReady(db))
+        ? (
+            await db.query(
+              'SELECT id,shift,half,register_number,title,weekdays FROM task_setup_items WHERE active ORDER BY created_at,id',
+            )
+          ).rows
+        : [];
+      result.corrections = await select('supplier_corrections', false, 'occurred_at>=$1', [
+        sinceAt,
+      ]);
+      // Recent register movements (balance additions) for the supplier-register day detail.
+      result.supplier_events = (
+        await db.query(
+          "SELECT * FROM supplier_events WHERE type='supplier.balance.add' AND occurred_at > now() - interval '3 days' ORDER BY occurred_at",
+        )
+      ).rows;
+      result.categories = await select('expense_categories');
+      // Who is working right now and at which register, for the dashboard.
+      result.occupied_registers = (
+        await db.query(
+          'SELECT l.register_number,l.user_id FROM register_leases l JOIN auth_sessions s ON s.token_hash=l.session_hash AND (s.expires_at IS NULL OR s.expires_at>now())',
+        )
+      ).rows;
+      // The screen asks for its pages online; the snapshot keeps the 10 newest for offline use
+      // and the unread count for the menu.
+      const ownerAlerts = user.role === 'superadmin' && (await alertsReady(db));
+      result.alerts = ownerAlerts
+        ? (
+            await db.query(
+              'SELECT *,amount_cents::text AS amount_cents FROM alert_log ORDER BY occurred_at DESC,id DESC LIMIT 10',
+            )
+          ).rows
+        : [];
+      if (ownerAlerts)
+        result.alerts_unread = (
+          await db.query('SELECT count(*)::int AS n FROM alert_log WHERE read_at IS NULL')
+        ).rows[0].n;
+    }
+    return result;
+  });
+  // Most refreshes bring nothing new: a device that already holds this same copy is only told so.
+  const copy = digest(JSON.stringify(data));
+  res.json(req.query.copy === copy ? { unchanged: true } : { ...data, copy });
 });
 app.post('/api/v1/users', async (req, res) => {
   const u = await identity(req.headers.authorization);

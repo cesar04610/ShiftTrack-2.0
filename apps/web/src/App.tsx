@@ -1,4 +1,13 @@
-import { useState, useEffect, useId, useRef, type FormEvent, type ReactNode } from 'react';
+import {
+  lazy,
+  Suspense,
+  useState,
+  useEffect,
+  useId,
+  useRef,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import {
   ArrowLeft,
   Store,
@@ -52,9 +61,7 @@ import {
 } from './api';
 import SupplierImport from './SupplierImport';
 import SearchSelect from './SearchSelect';
-import Reports from './Reports';
 import AiConnections from './AiConnections';
-import Metrics from './Metrics';
 import SalesScreen, { ProductsAdmin, TurnSales, turnSales, usePhone } from './Sales';
 import OfflineReadiness, { ReadyLine } from './OfflineReadiness';
 import InventoryScreen from './Inventory';
@@ -1228,6 +1235,9 @@ function RegisterPicker({
     </form>
   );
 }
+// Only administrators open these: their code loads the first time, not at every sign-in.
+const Reports = lazy(() => import('./Reports')),
+  Metrics = lazy(() => import('./Metrics'));
 export default function App() {
   const [user, setUser] = useState<User | null>(null),
     [loginBranches, setLoginBranches] = useState<{ id: string; name: string }[]>([]),
@@ -1294,8 +1304,9 @@ export default function App() {
     setData(loaded);
     setPending(loadedPending);
   }
-  const live = useRef({ online, registerNumber, unclaimed });
-  live.current = { online, registerNumber, unclaimed };
+  const unsent = pending.some((p) => p.state !== 'needs_review' && p.state !== 'confirmed');
+  const live = useRef({ online, registerNumber, unclaimed, unsent });
+  live.current = { online, registerNumber, unclaimed, unsent };
   const phone = usePhone();
   // After working without Internet: opens the session again and asks the server for the register.
   async function goOnline() {
@@ -1370,14 +1381,26 @@ export default function App() {
     window.addEventListener('online', listener);
     window.addEventListener('offline', listener);
     window.addEventListener('focus', listener);
+    // Nobody is looking at a hidden window: it keeps sending what is still on the device but
+    // does not ask for the data of the screens, and catches up as soon as it is seen again.
+    const seen = () => {
+      if (document.hidden) return;
+      setNow(Date.now());
+      listener();
+    };
+    document.addEventListener('visibilitychange', seen);
     const interval = setInterval(() => {
       setNow(Date.now());
-      if (user) synchronize();
+      if (!user) return;
+      if (!document.hidden || live.current.unsent) synchronize();
+      // The supplier register still answers when an administrator asks for it to be handed over.
+      else if (live.current.online) sync().catch(() => {});
     }, 30_000);
     return () => {
       window.removeEventListener('online', listener);
       window.removeEventListener('offline', listener);
       window.removeEventListener('focus', listener);
+      document.removeEventListener('visibilitychange', seen);
       clearInterval(interval);
     };
   }, [user, branchId]);
@@ -1436,7 +1459,7 @@ export default function App() {
     // An employee already in a register does not change it here.
     if (user?.role === 'employee' && registerPicked) return;
     loadTakenRegisters();
-    const timer = setInterval(loadTakenRegisters, 30_000);
+    const timer = setInterval(() => !document.hidden && loadTakenRegisters(), 30_000);
     return () => clearInterval(timer);
   }, [user, branchId, online, registerPicked]);
   useEffect(() => {
@@ -3353,25 +3376,29 @@ export default function App() {
                 </>
               )}
               {page === 'Reportes' && (
-                <Reports
-                  key={branchId}
-                  branchId={branchId}
-                  branchName={b.name}
-                  zone={b.timezone}
-                  today={date}
-                  onError={notify}
-                />
+                <Suspense fallback={<p className="rp-note">Cargando…</p>}>
+                  <Reports
+                    key={branchId}
+                    branchId={branchId}
+                    branchName={b.name}
+                    zone={b.timezone}
+                    today={date}
+                    onError={notify}
+                  />
+                </Suspense>
               )}
               {page === 'Métricas' && isAdmin && (
-                <Metrics
-                  key={branchId}
-                  branchId={branchId}
-                  branchName={b.name}
-                  today={workDay}
-                  zone={b.timezone}
-                  onError={notify}
-                  owner={user.role === 'superadmin'}
-                />
+                <Suspense fallback={<p className="rp-note">Cargando…</p>}>
+                  <Metrics
+                    key={branchId}
+                    branchId={branchId}
+                    branchName={b.name}
+                    today={workDay}
+                    zone={b.timezone}
+                    onError={notify}
+                    owner={user.role === 'superadmin'}
+                  />
+                </Suspense>
               )}
               {page === 'Notificaciones' && (
                 <AlertsPanel

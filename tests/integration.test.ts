@@ -1669,9 +1669,15 @@ test('el snapshot solo envía 15 días de historia y el saldo de caja general in
     [audit.recent, ago(2)],
   ])
     await sql.query(
-      "INSERT INTO audit_events(branch_id,id,actor_user_id,action,payload,received_at) VALUES($1,$2,$3,'user.update','{}',$4)",
+      "INSERT INTO audit_events(branch_id,id,actor_user_id,action,payload,received_at) VALUES($1,$2,$3,'register.select','{}',$4)",
       [own, id, owner.id, at],
     );
+  // Of the log, only the register entries travel; the rest is in Reportes.
+  const otherEvent = randomUUID();
+  await sql.query(
+    "INSERT INTO audit_events(branch_id,id,actor_user_id,action,payload,received_at) VALUES($1,$2,$3,'user.update','{}',$4)",
+    [own, otherEvent, owner.id, ago(1)],
+  );
   for (const [id, days] of [
     [cut.old, 30],
     [cut.recent, 2],
@@ -1761,6 +1767,14 @@ test('el snapshot solo envía 15 días de historia y el saldo de caja general in
   a.ok(!has(data.shortages, oldResolvedShortage));
   // The general cash balance still counts the old movement.
   a.deepEqual(data.treasury_totals, { cash_cents: '102500', bank_cents: '5700' });
+  a.ok(!has(data.audit, otherEvent));
+  // A device that already holds this copy is not sent it again, until something changes.
+  const again = `/snapshot?branch_id=${own}&copy=${data.copy}`;
+  a.deepEqual((await call(again)).body, { unchanged: true });
+  await sql.query('UPDATE shortages SET resolved=true WHERE id=$1', [oldOpenShortage]);
+  const changed = (await call(again)).body;
+  a.notEqual(changed.copy, data.copy);
+  a.ok(!has(changed.shortages, oldOpenShortage));
 });
 test('movimientos bancarios de cualquier rango con saldo corrido sobre toda la historia', async () => {
   const own = randomUUID();
