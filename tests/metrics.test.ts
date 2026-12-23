@@ -610,6 +610,106 @@ test('día en curso: ventas, compras y gastos de hoy, aparte de los periodos', a
   );
 });
 
+test('métricas de productos: precios que suben, existencia negativa y más vendidos', async () => {
+  const [juice, bread, ham] = [randomUUID(), randomUUID(), randomUUID()];
+  for (const [id, clave, name, bulk] of [
+    [juice, '7501', 'Jugo', false],
+    [bread, '7502', 'Pan', false],
+    [ham, '7503', 'Jamón', true],
+  ])
+    await db.query(
+      'INSERT INTO products(branch_id,id,clave,description,price_cents,bulk) VALUES($1,$2,$3,$4,2000,$5)',
+      [branch, id, clave, name, bulk],
+    );
+  // Jugo: $10 en febrero, $11 el 3 de marzo (en caja de 12 por $132). Pan: nuevo en marzo, baja.
+  // Jamón: sube, pero en un ticket anulado.
+  const capture = async (at: string, items: [string, number, number, number][], voided = false) => {
+    const id = await ticket(employeeId, at, 10_000, voided);
+    await db.query(
+      'INSERT INTO ticket_captures(branch_id,ticket_id,user_id,ticket_cents,captured_cents,matched,occurred_at) VALUES($1,$2,$3,10000,10000,true,$4)',
+      [branch, id, employeeId, at],
+    );
+    for (const [i, [product, milli, cost, pack]] of items.entries())
+      await db.query(
+        `INSERT INTO ticket_capture_items(branch_id,ticket_id,line,product_id,clave,description,quantity_milli,
+           cost_mills,price_cents,pack_pieces,cost_per_pack) VALUES($1,$2,$3,$4,'x','x',$5,$6,2000,$7,$8)`,
+        [branch, id, i + 1, product, milli, cost, pack, pack > 1],
+      );
+  };
+  await capture('2026-02-20T18:00:00Z', [
+    [juice, 12_000, 10_000, 1],
+    [ham, 1_000, 80_000, 1],
+  ]);
+  await capture('2026-03-02T18:00:00Z', [[bread, 1_000, 9_000, 1]]);
+  await capture('2026-03-03T18:00:00Z', [
+    [juice, 12_000, 132_000, 12],
+    [bread, 1_000, 8_000, 1],
+  ]);
+  await capture('2026-03-04T18:00:00Z', [[ham, 1_000, 99_000, 1]], true);
+  await db.query(
+    `INSERT INTO inventory_counts(branch_id,id,product_id,user_id,previous_milli,counted_milli,occurred_at)
+     VALUES($1,gen_random_uuid(),$2,$3,0,2000,'2026-03-05T18:00:00Z')`,
+    [branch, juice, adminId],
+  );
+  const sale = async (
+    target: string,
+    user: string,
+    at: string,
+    items: [string, number, number][],
+  ) => {
+    const id = randomUUID(),
+      total = items.reduce((s, i) => s + i[2], 0);
+    await db.query(
+      `INSERT INTO sales(branch_id,id,user_id,register_number,payment,total_cents,received_cents,change_cents,occurred_at)
+       VALUES($1,$2,$3,1,'cash',$4,$4,0,$5)`,
+      [target, id, user, total, at],
+    );
+    for (const [i, [product, milli, cents]] of items.entries())
+      await db.query(
+        `INSERT INTO sale_items(branch_id,sale_id,line,product_id,clave,description,quantity_milli,unit_price_cents,total_cents)
+         VALUES($1,$2,$3,$4,'x','x',$5,2000,$6)`,
+        [target, id, i + 1, product, milli, cents],
+      );
+  };
+  // Después del conteo de 2 se venden 5 jugos; de jamón, nunca contado, 1.5 kg.
+  await sale(branch, employeeId, '2026-03-06T18:00:00Z', [
+    [juice, 5_000, 10_000],
+    [ham, 1_500, 3_000],
+  ]);
+  await sale(branch, employeeId, '2026-02-10T18:00:00Z', [[bread, 1_000, 2_000]]);
+  const path = `/metrics?branch_id=${branch}&from=2026-03-01&to=2026-03-07`;
+  const r = await get(`${path}&topics=products`);
+  a.equal(r.status, 200);
+  const p = r.body.products;
+  a.deepEqual(
+    p.rises.map((x: any) => [x.description, x.before_mills, x.cost_mills, x.company, x.date]),
+    [['Jugo', '10000', '11000', 'Abarrotes del Norte', '2026-03-03']],
+  );
+  a.deepEqual(
+    p.negative.map((x: any) => [x.description, x.stock_milli]),
+    [['Jugo', '-3000']],
+  );
+  // Jamón entró 1 kg y salieron 1.5: negativo, pero nunca se contó.
+  a.equal(p.uncounted, 1);
+  a.deepEqual(
+    p.sellers.map((x: any) => [x.description, x.quantity_milli, x.total_cents]),
+    [
+      ['Jugo', '5000', '10000'],
+      ['Jamón', '1500', '3000'],
+    ],
+  );
+  a.deepEqual(p.charged, { sales: 1, total_cents: '13000' });
+  // La misma existencia que Inventario.
+  const stock = await get(`/inventory/stock?branch_id=${branch}&ids=${juice},${ham},${bread}`);
+  a.deepEqual(Object.fromEntries(stock.body.stock.map((x: any) => [x.product_id, x.stock_milli])), {
+    [juice]: '-3000',
+    [ham]: '-500',
+    [bread]: '1000',
+  });
+  a.equal((await get(path)).body.products, undefined);
+  a.equal((await get(`${path}&topics=products`, employeeToken)).status, 403);
+});
+
 test('métricas: un día sin movimientos, permisos y rango', async () => {
   const empty = await get(`/metrics?branch_id=${branch}&from=2026-03-05&to=2026-03-05`);
   a.equal(empty.status, 200);

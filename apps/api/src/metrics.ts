@@ -508,6 +508,97 @@ async function cash(db: pg.PoolClient, zone: string, from: string, to: string) {
   };
 }
 
+// Productos: purchase prices that rose, stock below zero and what sells most. Only what Mostrador
+// knows: tickets captured product by product, and the sales charged here and not in SICAR.
+const PRODUCT_LIST = 50;
+async function products(db: pg.PoolClient, zone: string, { from, to }: Range) {
+  const args = [from, to, zone];
+  const [rises, negative, sellers, charged] = await serial([
+    // Price per piece without taxes: the last one of the period against the last one before it or,
+    // if the product had none, the first of the period.
+    () =>
+      db.query(
+        `WITH prices AS (
+           SELECT i.product_id,c.occurred_at,s.company,
+             i.cost_mills::numeric/CASE WHEN i.cost_per_pack THEN i.pack_pieces ELSE 1 END AS cost
+           FROM ticket_capture_items i
+           JOIN ticket_captures c ON c.branch_id=i.branch_id AND c.ticket_id=i.ticket_id
+           JOIN tickets t ON t.branch_id=c.branch_id AND t.id=c.ticket_id AND NOT t.voided
+           JOIN suppliers s ON s.branch_id=t.branch_id AND s.id=t.supplier_id
+           WHERE i.cost_mills>0 AND c.occurred_at<(($2::date+1)::timestamp AT TIME ZONE $3)),
+         now AS (
+           SELECT DISTINCT ON (product_id) * FROM prices
+           WHERE occurred_at>=($1::date::timestamp AT TIME ZONE $3)
+           ORDER BY product_id,occurred_at DESC)
+         SELECT p.id,p.clave,p.description,p.bulk,p.price_cents::text,n.company,
+           (n.occurred_at AT TIME ZONE $3)::date::text AS date,
+           round(n.cost)::text AS cost_mills,round(b.cost)::text AS before_mills
+         FROM now n JOIN products p ON p.id=n.product_id
+         CROSS JOIN LATERAL (
+           SELECT cost FROM prices x WHERE x.product_id=n.product_id AND x.occurred_at<n.occurred_at
+           ORDER BY x.occurred_at<($1::date::timestamp AT TIME ZONE $3) DESC,
+             CASE WHEN x.occurred_at<($1::date::timestamp AT TIME ZONE $3) THEN x.occurred_at END DESC,
+             x.occurred_at LIMIT 1) b
+         WHERE round(n.cost)>round(b.cost) ORDER BY n.cost/b.cost DESC,p.description`,
+        args,
+      ),
+    // The same stock as Inventario, right now: the last count, less what was sold after it, plus
+    // what captured tickets brought in.
+    () =>
+      db.query(
+        `WITH last AS (
+           SELECT DISTINCT ON (product_id) product_id,counted_milli,occurred_at
+           FROM inventory_counts ORDER BY product_id,occurred_at DESC,id DESC),
+         moves AS (
+           SELECT i.product_id,-i.quantity_milli AS milli,s.occurred_at FROM sale_items i
+           JOIN sales s ON s.branch_id=i.branch_id AND s.id=i.sale_id
+           UNION ALL
+           SELECT r.product_id,r.quantity_milli,c.occurred_at FROM ticket_capture_items r
+           JOIN ticket_captures c ON c.branch_id=r.branch_id AND c.ticket_id=r.ticket_id
+           JOIN tickets t ON t.branch_id=c.branch_id AND t.id=c.ticket_id AND NOT t.voided),
+         stock AS (
+           SELECT m.product_id,l.occurred_at AS counted_at,
+             coalesce(l.counted_milli,0)+sum(m.milli) AS milli
+           FROM moves m LEFT JOIN last l ON l.product_id=m.product_id
+           WHERE l.occurred_at IS NULL OR m.occurred_at>l.occurred_at
+           GROUP BY m.product_id,l.occurred_at,l.counted_milli)
+         SELECT p.id,p.clave,p.description,p.bulk,k.milli::text AS stock_milli,
+           (k.counted_at AT TIME ZONE $1)::date::text AS counted_at
+         FROM stock k JOIN products p ON p.id=k.product_id
+         WHERE p.active AND k.milli<0 ORDER BY k.counted_at IS NULL,k.milli,p.description`,
+        [zone],
+      ),
+    () =>
+      db.query(
+        `SELECT p.id,p.clave,p.description,p.bulk,sum(i.quantity_milli)::text AS quantity_milli,
+           sum(i.total_cents)::text AS total_cents
+         FROM sales s JOIN sale_items i ON i.branch_id=s.branch_id AND i.sale_id=s.id
+         JOIN products p ON p.id=i.product_id
+         WHERE ${inDays('s.occurred_at', '$1', '$2', '$3')}
+         GROUP BY p.id,p.clave,p.description,p.bulk
+         ORDER BY sum(i.total_cents) DESC,p.description LIMIT 20`,
+        args,
+      ),
+    () =>
+      db.query(
+        `SELECT count(*)::int AS sales,coalesce(sum(total_cents),0)::text AS total_cents
+         FROM sales s WHERE ${inDays('s.occurred_at', '$1', '$2', '$3')}`,
+        args,
+      ),
+  ]);
+  const counted = negative.rows.filter((r) => r.counted_at);
+  return {
+    rises: rises.rows.slice(0, PRODUCT_LIST),
+    rises_total: rises.rows.length,
+    negative: counted.slice(0, PRODUCT_LIST),
+    negative_total: counted.length,
+    // Sold here but never counted: their stock starts at zero, so below zero is expected.
+    uncounted: negative.rows.length - counted.length,
+    sellers: sellers.rows,
+    charged: charged.rows[0],
+  };
+}
+
 // What each topic needs, with the period before it. A screen asks only for the topics it shows.
 type Range = { from: string; to: string };
 const topics = {
@@ -526,6 +617,7 @@ const topics = {
     };
   },
   suppliers,
+  products,
   employees: async (db: pg.PoolClient, zone: string, now: Range, before: Range) => ({
     ...(await employees(db, zone, now.from, now.to)),
     previous: { totals: (await employees(db, zone, before.from, before.to, true)).totals },
@@ -550,12 +642,12 @@ const topicList = z
   .pipe(z.array(z.enum(topicNames)).min(1))
   .optional();
 
-// Without `topics` it answers all of them.
+// Without `topics` it answers all of them but the products, which only their own tab shows.
 metrics.get('/metrics', async (req, res) => {
   const user = await identity(req.headers.authorization);
   admin(user);
   const { branch_id, from, to } = period(req);
-  const wanted = topicList.parse(req.query.topics) ?? topicNames;
+  const wanted = topicList.parse(req.query.topics) ?? topicNames.filter((t) => t !== 'products');
   const b = await context(user, branch_id, true);
   const previous = previousPeriod(from, to);
   res.json(

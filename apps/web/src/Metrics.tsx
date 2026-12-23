@@ -25,13 +25,15 @@ import { addDays } from './ScheduleBoard';
 
 // Métricas compara la sucursal elegida al iniciar sesión con el periodo anterior de igual
 // duración. Reportes lista cada registro; aquí se ven tendencias.
-type Tab = 'resumen' | 'ventas' | 'compras' | 'personal' | 'dinero' | 'sucursales' | 'alertas';
+type Tab =
+  'resumen' | 'ventas' | 'compras' | 'productos' | 'personal' | 'dinero' | 'sucursales' | 'alertas';
 // Tabs only the owner sees.
 const ownerTabs: Tab[] = ['sucursales', 'alertas'];
 const tabs: [Tab, string][] = [
   ['resumen', 'Resumen'],
   ['ventas', 'Ventas'],
   ['compras', 'Compras'],
+  ['productos', 'Productos'],
   ['personal', 'Personal'],
   ['dinero', 'Dinero'],
   // Only the owner sees every branch.
@@ -76,6 +78,7 @@ type Topic =
   | 'sales'
   | 'purchases'
   | 'suppliers'
+  | 'products'
   | 'employees'
   | 'expenses'
   | 'cash'
@@ -86,6 +89,7 @@ const tabTopics: Record<Tab, Topic[]> = {
   resumen: ['sales', 'purchases', 'suppliers', 'employees', 'expenses', 'cash'],
   ventas: ['sales'],
   compras: ['purchases', 'sales', 'suppliers'],
+  productos: ['products', 'sales'],
   personal: ['employees'],
   dinero: ['sales', 'purchases', 'expenses', 'cash'],
   sucursales: ['branches'],
@@ -894,6 +898,8 @@ export default function Metrics({
               <h2 className="mt-section">Proveedores</h2>
               <SupplierMetrics m={ready} days={days} />
             </>
+          ) : tab === 'productos' ? (
+            <ProductMetrics m={ready} />
           ) : tab === 'personal' ? (
             <EmployeeMetrics m={ready} />
           ) : tab === 'dinero' ? (
@@ -1659,6 +1665,127 @@ function SupplierMetrics({ m, days }: { m: any; days: number }) {
           />
         ) : (
           <Empty text="Todos los proveedores siguen viniendo con su frecuencia habitual." />
+        )}
+      </Panel>
+    </>
+  );
+}
+
+// Productos: purchase prices that rose, stock below zero and what sells most.
+const perPiece = (mills: string | number) => pesos(Number(mills) / 10);
+const quantity = (milli: string, bulk: boolean) =>
+  `${(Number(milli) / 1000).toLocaleString('es-MX', { maximumFractionDigits: 3 })} ${bulk ? 'kg' : 'pzas'}`;
+function ProductMetrics({ m }: { m: any }) {
+  const p = m.products,
+    charged = num(p.charged.total_cents),
+    sold = num(m.sales.totals.sales_cents);
+  const name = (x: any) => (
+    <>
+      {x.description}
+      <small className="rp-sub">{x.clave}</small>
+    </>
+  );
+  const more = (shown: any[], total: number) =>
+    total > shown.length && (
+      <p className="rp-note">
+        Se muestran los {shown.length} de mayor cambio, de {total}.
+      </p>
+    );
+  return (
+    <>
+      <div className="mt-stats">
+        <Stat label="Subieron de precio de compra" value={String(p.rises_total)}>
+          <small>En los tickets capturados del periodo</small>
+        </Stat>
+        <Stat label="Con existencia negativa" value={String(p.negative_total)}>
+          <small>Ahora, entre los ya contados</small>
+        </Stat>
+        <Stat label="Vendidos sin contar" value={String(p.uncounted)}>
+          <small>Falta su primer conteo en Inventario</small>
+        </Stat>
+        <Stat label="Cobrado en Mostrador" value={pesos(charged)}>
+          <small>
+            {sold > 0
+              ? `${percent(charged / sold)} de lo vendido según los cortes`
+              : plural(p.charged.sales, 'venta', 'ventas')}
+          </small>
+        </Stat>
+      </div>
+      <Panel
+        main
+        title="Subió su precio de compra"
+        note="Precio por pieza o kilo, sin impuestos, del último ticket capturado contra el que tenía antes del periodo (o el primero del periodo, si es nuevo). Solo aparecen los productos de tickets capturados producto por producto."
+      >
+        {p.rises.length ? (
+          <>
+            <Table
+              headers={['Producto', 'Proveedor', 'Antes', 'Ahora', 'Cambio', 'Precio de venta']}
+              rows={(p.rises as any[]).map((x) => ({
+                key: x.id,
+                record: {
+                  key: 'gastos',
+                  from: x.date,
+                  to: x.date,
+                  target: { view: 'tickets', query: x.company },
+                },
+                cells: [
+                  name(x),
+                  `${x.company} · ${shortDate(x.date)}`,
+                  perPiece(x.before_mills),
+                  perPiece(x.cost_mills),
+                  <span className="badge amber-badge">
+                    Sube {percent(num(x.cost_mills) / num(x.before_mills) - 1)}
+                  </span>,
+                  pesos(num(x.price_cents)),
+                ],
+              }))}
+            />
+            {more(p.rises, p.rises_total)}
+          </>
+        ) : (
+          <Empty text="Ningún producto capturado subió de precio de compra en este periodo." />
+        )}
+      </Panel>
+      <Panel
+        main
+        title="Existencia negativa"
+        note="Se vendió más de lo que se contó o recibió: falta capturar un ticket o hacer un conteo. Es la existencia de este momento, no la del periodo."
+      >
+        {p.negative.length ? (
+          <>
+            <Table
+              headers={['Producto', 'Existencia', 'Último conteo']}
+              rows={(p.negative as any[]).map((x) => ({
+                key: x.id,
+                cells: [
+                  name(x),
+                  <span className="badge danger-badge">{quantity(x.stock_milli, x.bulk)}</span>,
+                  shortDate(x.counted_at),
+                ],
+              }))}
+            />
+            {more(p.negative, p.negative_total)}
+          </>
+        ) : (
+          <Empty text="Ningún producto contado está por debajo de cero." />
+        )}
+      </Panel>
+      <Panel
+        title="Los más vendidos en Mostrador"
+        note="Solo lo que se cobró en Mostrador. Lo que se cobró en SICAR no trae el detalle por producto, así que no aparece aquí."
+      >
+        {p.sellers.length ? (
+          <Rows
+            items={(p.sellers as any[]).map((x) => ({
+              key: x.id,
+              label: x.description,
+              sub: `${quantity(x.quantity_milli, x.bulk)} · ${percent(num(x.total_cents) / charged)} de lo cobrado en Mostrador`,
+              value: num(x.total_cents),
+              text: pesos(num(x.total_cents)),
+            }))}
+          />
+        ) : (
+          <Empty text="No se cobró nada en Mostrador en este periodo." />
         )}
       </Panel>
     </>
