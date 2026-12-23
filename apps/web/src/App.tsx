@@ -3367,7 +3367,7 @@ export default function App() {
                   key={branchId}
                   branchId={branchId}
                   branchName={b.name}
-                  today={date}
+                  today={workDay}
                   owner={user.role === 'superadmin'}
                 />
               )}

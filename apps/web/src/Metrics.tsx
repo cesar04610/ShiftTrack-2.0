@@ -1,4 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { ArrowDownRight, ArrowUpRight, Minus, Table2, BarChart3 } from 'lucide-react';
 import { money } from '../../../packages/domain/index.js';
 import { request } from './api';
@@ -38,17 +46,100 @@ const presets: [Preset, string][] = [
   ['year', 'Este año'],
   ['custom', 'Otro'],
 ];
+// Periods end on the last finished work day. Today is still short of sales, and comparing it with
+// whole days would show a drop that is not there; it is shown apart, as «en curso».
+// On the first day of a month or year there is no finished day yet: the period is today alone.
 function period(preset: Preset, today: string): [string, string] {
-  const monthStart = `${today.slice(0, 8)}01`;
-  if (preset === '7') return [addDays(today, -6), today];
-  if (preset === '90') return [addDays(today, -89), today];
-  if (preset === 'month') return [monthStart, today];
-  if (preset === 'year') return [`${today.slice(0, 4)}-01-01`, today];
+  const last = addDays(today, -1),
+    monthStart = `${today.slice(0, 8)}01`,
+    since = (start: string): [string, string] => (start > last ? [today, today] : [start, last]);
+  if (preset === '7') return [addDays(today, -7), last];
+  if (preset === '90') return [addDays(today, -90), last];
+  if (preset === 'month') return since(monthStart);
+  if (preset === 'year') return since(`${today.slice(0, 4)}-01-01`);
   if (preset === 'last-month') {
     const end = addDays(monthStart, -1);
     return [`${end.slice(0, 8)}01`, end];
   }
-  return [addDays(today, -29), today];
+  return [addDays(today, -30), last];
+}
+// Chosen dates that reach today also stop at yesterday, unless today is all that was asked for.
+const finished = ([from, to]: [string, string], today: string): [string, string] =>
+  from < today && to >= today ? [from, addDays(today, -1)] : [from, to];
+
+// Each tab asks only for what it draws, and what was already fetched is reused for a while.
+type Topic =
+  | 'sales'
+  | 'purchases'
+  | 'suppliers'
+  | 'employees'
+  | 'expenses'
+  | 'cash'
+  | 'today'
+  | 'branches'
+  | 'alerts';
+const tabTopics: Record<Tab, Topic[]> = {
+  ventas: ['sales'],
+  compras: ['purchases', 'sales'],
+  proveedores: ['suppliers'],
+  empleados: ['employees'],
+  rentabilidad: ['sales', 'purchases', 'expenses'],
+  efectivo: ['cash'],
+  sucursales: ['branches'],
+  alertas: ['alerts'],
+};
+// Topics with an address of their own; the rest travel together in one request.
+const ownPath: Partial<Record<Topic, (branch: string, dates: string) => string>> = {
+  today: (branch) => `/metrics/today?branch_id=${branch}`,
+  branches: (_branch, dates) => `/metrics/branches?${dates}`,
+  alerts: (branch, dates) => `/metrics/alerts?branch_id=${branch}&${dates}`,
+};
+const FRESH = 5 * 60_000;
+function useMetrics(branchId: string, from: string, to: string, wanted: Topic[]) {
+  const cache = useRef(new Map<string, { at: number; value: any }>()).current;
+  const [, redraw] = useState(0),
+    [error, setError] = useState(''),
+    [loading, setLoading] = useState(false);
+  const key = (t: Topic) => (t === 'today' ? t : `${t}|${from}|${to}`);
+  const valid = !!from && !!to && from <= to;
+  useEffect(() => {
+    setError('');
+    setLoading(false);
+    if (!valid) return;
+    const missing = wanted.filter(
+      (t) => !((cache.get(key(t))?.at ?? 0) > Date.now() - (t === 'today' ? 60_000 : FRESH)),
+    );
+    if (!missing.length) return;
+    let current = true;
+    const dates = `from=${from}&to=${to}`;
+    const save = (t: Topic, value: any) => cache.set(key(t), { at: Date.now(), value });
+    const shared = missing.filter((t) => !ownPath[t]);
+    const jobs = missing
+      .filter((t) => ownPath[t])
+      .map((t) => request(ownPath[t]!(branchId, dates)).then((r) => save(t, r)));
+    if (shared.length)
+      jobs.push(
+        request(`/metrics?branch_id=${branchId}&${dates}&topics=${shared.join(',')}`).then((r) => {
+          for (const t of shared) save(t, { range: r.range, previous: r.previous, [t]: r[t] });
+        }) as any,
+      );
+    setLoading(true);
+    Promise.all(jobs)
+      .then(() => current && redraw((n) => n + 1))
+      .catch((e) => current && setError(e instanceof Error ? e.message : String(e)))
+      .finally(() => current && setLoading(false));
+    return () => {
+      current = false;
+    };
+  }, [branchId, from, to, wanted.join()]);
+  // Only drawn when everything the tab needs is here, for the dates on screen.
+  const parts = wanted.map((t) => cache.get(key(t))?.value);
+  const main = wanted.filter((t) => t !== 'today');
+  const ready =
+    valid && main.every((t) => cache.has(key(t)))
+      ? Object.assign({}, ...main.map((t) => cache.get(key(t))!.value))
+      : null;
+  return { ready, today: parts[wanted.indexOf('today')] ?? null, loading, error };
 }
 const dayCount = (from: string, to: string) =>
   Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000) + 1;
@@ -136,6 +227,8 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 
 // --- Indicadores ----------------------------------------------------------------------
 type Tone = 'good' | 'bad' | 'neutral';
+// False while the period is today alone: a day in progress is not compared.
+const Comparable = createContext(true);
 // How a figure moved against the previous period. `upIs` says which direction is good news.
 function Change({
   now,
@@ -151,6 +244,8 @@ function Change({
   // Without «que el periodo anterior», for a table cell.
   brief?: boolean;
 }) {
+  if (!useContext(Comparable))
+    return brief ? null : <small className="mt-change">Día en curso: aún no se compara</small>;
   if (!points && !before)
     return (
       <small className="mt-change">
@@ -176,7 +271,7 @@ function Change({
 }
 // A comparison with few days on record (the app was new, or the store closed) deserves a note.
 function Coverage({ now, before, what }: { now: number; before: number; what: string }) {
-  if (!before || before >= now * 0.8) return null;
+  if (!useContext(Comparable) || !before || before >= now * 0.8) return null;
   return (
     <small>
       El periodo anterior solo tiene {plural(before, `día con ${what}`, `días con ${what}`)}
@@ -510,59 +605,20 @@ export default function Metrics({
 }) {
   const [tab, setTab] = useState<Tab>('ventas'),
     [preset, setPreset] = useState<Preset>('30'),
-    [custom, setCustom] = useState<[string, string]>([addDays(today, -29), today]),
-    [chosenGrain, setGrain] = useState<Grain | null>(null),
-    [data, setData] = useState<any>(null),
-    [loading, setLoading] = useState(false),
-    [error, setError] = useState(''),
-    [branches, setBranches] = useState<any>(null),
-    [alerts, setAlerts] = useState<any>(null);
-  const [from, to] = preset === 'custom' ? custom : period(preset, today);
+    [custom, setCustom] = useState<[string, string]>([addDays(today, -30), addDays(today, -1)]),
+    [chosenGrain, setGrain] = useState<Grain | null>(null);
+  const [from, to] = preset === 'custom' ? finished(custom, today) : period(preset, today);
   const days = dayCount(from, to);
   const grain =
     chosenGrain && !(chosenGrain === 'day' && days > MAX_DAILY) ? chosenGrain : defaultGrain(days);
-  useEffect(() => {
-    if (!from || !to || from > to) return;
-    let current = true;
-    setLoading(true);
-    setError('');
-    request(`/metrics?branch_id=${branchId}&from=${from}&to=${to}`)
-      .then((r) => current && setData(r))
-      .catch((e) => current && setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => current && setLoading(false));
-    return () => {
-      current = false;
-    };
-  }, [branchId, from, to]);
-  // The comparison reads every branch, so it loads only when its tab is open.
-  const comparing = owner && tab === 'sucursales';
-  useEffect(() => {
-    if (!comparing || !from || !to || from > to) return;
-    let current = true;
-    request(`/metrics/branches?from=${from}&to=${to}`)
-      .then((r) => current && setBranches(r))
-      .catch((e) => current && setError(e instanceof Error ? e.message : String(e)));
-    return () => {
-      current = false;
-    };
-  }, [comparing, from, to]);
-  const compared =
-    branches && branches.range.from === from && branches.range.to === to ? branches : null;
-  // The alert trend is the owner's too, like Notificaciones.
-  const alerting = owner && tab === 'alertas';
-  useEffect(() => {
-    if (!alerting || !from || !to || from > to) return;
-    let current = true;
-    request(`/metrics/alerts?branch_id=${branchId}&from=${from}&to=${to}`)
-      .then((r) => current && setAlerts(r))
-      .catch((e) => current && setError(e instanceof Error ? e.message : String(e)));
-    return () => {
-      current = false;
-    };
-  }, [alerting, branchId, from, to]);
-  const alerted = alerts && alerts.range.from === from && alerts.range.to === to ? alerts : null;
-  // Only the answer for the dates on screen is drawn.
-  const ready = data && data.range.from === from && data.range.to === to ? data : null;
+  const onlyToday = from === today;
+  const withToday = !onlyToday && ['ventas', 'compras', 'rentabilidad'].includes(tab);
+  const {
+    ready,
+    today: current,
+    loading,
+    error,
+  } = useMetrics(branchId, from, to, withToday ? [...tabTopics[tab], 'today'] : tabTopics[tab]);
   return (
     <div className="metrics">
       <div className="rp-bar">
@@ -638,51 +694,82 @@ export default function Metrics({
         )}
       </div>
       <p className="rp-context">
-        {comparing ? 'Todas las sucursales activas' : branchName} ·{' '}
+        {tab === 'sucursales' ? 'Todas las sucursales activas' : branchName} ·{' '}
         <strong>
-          {shortDate(from)} – {shortDate(to)}
+          {onlyToday ? `Hoy, ${shortDate(from)}` : `${shortDate(from)} – ${shortDate(to)}`}
         </strong>
-        {ready && (
+        {onlyToday && (
+          <>
+            {' '}
+            · el día sigue en curso
+            {preset === 'month' || preset === 'year'
+              ? ` y es el primero ${preset === 'month' ? 'del mes' : 'del año'}`
+              : ''}
+          </>
+        )}
+        {ready && !onlyToday && (
           <>
             {' '}
             · comparado con {shortDate(ready.previous.from)} – {shortDate(ready.previous.to)}
           </>
         )}
-        {loading && data && <span> · Actualizando…</span>}
+        {loading && ready && <span> · Actualizando…</span>}
       </p>
       {error && (
         <div className="error" role="alert">
           {error}
         </div>
       )}
-      {!ready ? (
-        !error && <p className="rp-note">Cargando métricas…</p>
-      ) : tab === 'ventas' ? (
-        <SalesMetrics m={ready} grain={grain} days={days} />
-      ) : alerting ? (
-        alerted ? (
-          <AlertMetrics a={alerted} grain={grain} />
-        ) : (
-          <p className="rp-note">Cargando alertas…</p>
-        )
-      ) : comparing ? (
-        compared ? (
-          <BranchMetrics c={compared} current={branchId} />
-        ) : (
-          <p className="rp-note">Cargando sucursales…</p>
-        )
-      ) : tab === 'efectivo' ? (
-        <CashMetrics m={ready} grain={grain} />
-      ) : tab === 'rentabilidad' ? (
-        <ProfitMetrics m={ready} grain={grain} />
-      ) : tab === 'empleados' ? (
-        <EmployeeMetrics m={ready} />
-      ) : tab === 'proveedores' ? (
-        <SupplierMetrics m={ready} days={days} />
-      ) : (
-        <PurchaseMetrics m={ready} grain={grain} days={days} />
+      {preset === 'custom' && custom[1] >= today && !onlyToday && (
+        <p className="rp-note mt-caveat">
+          Hoy sigue en curso: el periodo llega hasta ayer y lo de hoy se muestra aparte.
+        </p>
       )}
+      {withToday && current && <Today t={current} />}
+      <Comparable value={!onlyToday}>
+        {!ready ? (
+          !error && <p className="rp-note">Cargando métricas…</p>
+        ) : tab === 'ventas' ? (
+          <SalesMetrics m={ready} grain={grain} days={days} />
+        ) : tab === 'alertas' ? (
+          <AlertMetrics a={ready} grain={grain} />
+        ) : tab === 'sucursales' ? (
+          <BranchMetrics c={ready} current={branchId} />
+        ) : tab === 'efectivo' ? (
+          <CashMetrics m={ready} grain={grain} />
+        ) : tab === 'rentabilidad' ? (
+          <ProfitMetrics m={ready} grain={grain} />
+        ) : tab === 'empleados' ? (
+          <EmployeeMetrics m={ready} />
+        ) : tab === 'proveedores' ? (
+          <SupplierMetrics m={ready} days={days} />
+        ) : (
+          <PurchaseMetrics m={ready} grain={grain} days={days} />
+        )}
+      </Comparable>
     </div>
+  );
+}
+
+// The day in progress, apart from every comparison.
+function Today({ t }: { t: any }) {
+  return (
+    <p className="mt-today">
+      <strong>Hoy, en curso</strong>
+      <span>
+        Ventas <b>{pesos(num(t.sales_cents))}</b>{' '}
+        {t.cuts ? `en ${plural(t.cuts, 'corte', 'cortes')}` : 'todavía sin cortes'}
+      </span>
+      <span>
+        Compras <b>{pesos(num(t.purchases_cents))}</b>
+        {t.tickets ? ` en ${plural(t.tickets, 'ticket', 'tickets')}` : ''}
+      </span>
+      {num(t.expenses_cents) > 0 && (
+        <span>
+          Gastos <b>{pesos(num(t.expenses_cents))}</b>
+        </span>
+      )}
+    </p>
   );
 }
 

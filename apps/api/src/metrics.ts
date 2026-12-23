@@ -37,13 +37,6 @@ function period(req: express.Request) {
   );
   return q;
 }
-async function load(req: express.Request) {
-  const user = await identity(req.headers.authorization);
-  admin(user);
-  const q = period(req);
-  const b = await context(user, q.branch_id, true);
-  return { b, from: q.from, to: q.to };
-}
 
 // One connection runs one query at a time.
 async function serial<T>(queries: (() => Promise<T>)[]) {
@@ -52,98 +45,117 @@ async function serial<T>(queries: (() => Promise<T>)[]) {
   return out;
 }
 
-// Sales come from the cuts, dated by their work day (05:00 to 05:00), as in Reportes.
+// The instants of whole local days, so an index on the column can find them.
+const inDays = (column: string, from: string, to: string, zone: string) =>
+  `${column}>=(${from}::date::timestamp AT TIME ZONE ${zone})
+   AND ${column}<((${to}::date+1)::timestamp AT TIME ZONE ${zone})`;
+const isoWeekday = (date: string) => new Date(`${date}T00:00:00Z`).getUTCDay() || 7;
+const sumOf = (rows: any[], key: string) => rows.reduce((s, r) => s + BigInt(r[key]), 0n);
+const countOf = (rows: any[], key: string) => rows.reduce((s, r) => s + r[key], 0);
+// Rows that share a key, in the order of the key.
+function groupBy<K extends string | number>(rows: any[], key: (r: any) => K) {
+  const out = new Map<K, any[]>();
+  for (const r of rows) {
+    const list = out.get(key(r));
+    if (list) list.push(r);
+    else out.set(key(r), [r]);
+  }
+  return [...out].sort(([a], [b]) =>
+    typeof a === 'number' ? a - (b as number) : a < b ? -1 : a > b ? 1 : 0,
+  );
+}
+const distinctDays = (rows: any[]) => new Set(rows.map((r) => r.date)).size;
+
+// Sales come from the cuts, dated by their work day (05:00 to 05:00), as in Reportes. One query
+// brings a row per day, shift and register, and every view of the sales adds them up.
 async function sales(db: pg.PoolClient, from: string, to: string) {
-  const args = [from, to];
-  const [totals, byDay, byShift, byWeekday, byRegister] = await serial([
-    () =>
-      db.query(
-        `SELECT count(*)::int AS cuts,coalesce(sum(sales_cents),0)::text AS sales_cents,
-         coalesce(sum(card_cents),0)::text AS card_cents,
-         coalesce(sum(sales_cents-card_cents),0)::text AS cash_cents,
-         count(DISTINCT business_date)::int AS days
-       FROM cuts WHERE business_date BETWEEN $1 AND $2`,
-        args,
-      ),
-    () =>
-      db.query(
-        `SELECT business_date::text AS date,count(*)::int AS cuts,sum(sales_cents)::text AS sales_cents,
-         sum(card_cents)::text AS card_cents
-       FROM cuts WHERE business_date BETWEEN $1 AND $2 GROUP BY business_date ORDER BY business_date`,
-        args,
-      ),
-    () =>
-      db.query(
-        `SELECT label,count(*)::int AS cuts,sum(sales_cents)::text AS sales_cents,
-         count(DISTINCT business_date)::int AS days
-       FROM cuts WHERE business_date BETWEEN $1 AND $2 GROUP BY label ORDER BY label`,
-        args,
-      ),
-    // Average of the days that had cuts: days before the store used the app don't drag it down.
-    () =>
-      db.query(
-        `SELECT extract(isodow FROM business_date)::int AS weekday,count(DISTINCT business_date)::int AS days,
-         sum(sales_cents)::text AS sales_cents
-       FROM cuts WHERE business_date BETWEEN $1 AND $2 GROUP BY 1 ORDER BY 1`,
-        args,
-      ),
-    () =>
-      db.query(
-        `SELECT register_number,count(*)::int AS cuts,sum(sales_cents)::text AS sales_cents
-       FROM cuts WHERE business_date BETWEEN $1 AND $2 GROUP BY register_number ORDER BY register_number`,
-        args,
-      ),
-  ]);
+  const { rows } = await db.query(
+    `SELECT business_date::text AS date,label,register_number,count(*)::int AS cuts,
+       sum(sales_cents)::text AS sales_cents,sum(card_cents)::text AS card_cents
+     FROM cuts WHERE business_date BETWEEN $1 AND $2 GROUP BY 1,2,3 ORDER BY 1,2,3`,
+    [from, to],
+  );
+  const measure = (list: any[]) => ({
+    cuts: countOf(list, 'cuts'),
+    sales_cents: sumOf(list, 'sales_cents').toString(),
+  });
   return {
-    totals: totals.rows[0],
-    by_day: byDay.rows,
-    by_shift: byShift.rows,
-    by_weekday: byWeekday.rows,
-    by_register: byRegister.rows,
+    totals: {
+      ...measure(rows),
+      card_cents: sumOf(rows, 'card_cents').toString(),
+      cash_cents: (sumOf(rows, 'sales_cents') - sumOf(rows, 'card_cents')).toString(),
+      days: distinctDays(rows),
+    },
+    by_day: groupBy(rows, (r) => r.date).map(([date, list]) => ({
+      date,
+      ...measure(list),
+      card_cents: sumOf(list, 'card_cents').toString(),
+    })),
+    by_shift: groupBy(rows, (r) => r.label).map(([label, list]) => ({
+      label,
+      ...measure(list),
+      days: distinctDays(list),
+    })),
+    // Average of the days that had cuts: days before the store used the app don't drag it down.
+    by_weekday: groupBy(rows, (r) => isoWeekday(r.date)).map(([weekday, list]) => ({
+      weekday,
+      days: distinctDays(list),
+      sales_cents: measure(list).sales_cents,
+    })),
+    by_register: groupBy(rows, (r) => r.register_number).map(([register_number, list]) => ({
+      register_number,
+      ...measure(list),
+    })),
   };
 }
 
 // Purchases are the supplier tickets by local calendar date. Net, like Reportes, is each
 // live ticket minus its corrections; voided tickets count apart.
+async function purchaseDays(db: pg.PoolClient, zone: string, from: string, to: string) {
+  const { rows } = await db.query(
+    `SELECT date::text,count(*) FILTER (WHERE NOT voided)::int AS tickets,
+       coalesce(sum(amount_cents) FILTER (WHERE NOT voided),0)::text AS gross_cents,
+       coalesce(sum(corrected) FILTER (WHERE NOT voided),0)::text AS corrected_cents,
+       coalesce(sum(amount_cents-corrected) FILTER (WHERE NOT voided),0)::text AS net_cents,
+       count(*) FILTER (WHERE voided)::int AS voided,
+       coalesce(sum(amount_cents) FILTER (WHERE voided),0)::text AS voided_cents
+     FROM (SELECT t.amount_cents,t.voided,(t.occurred_at AT TIME ZONE $3)::date AS date,
+         coalesce((SELECT sum(c.amount_cents) FROM supplier_corrections c WHERE c.ticket_id=t.id),0) AS corrected
+       FROM tickets t WHERE ${inDays('t.occurred_at', '$1', '$2', '$3')}) t
+     GROUP BY date ORDER BY date`,
+    [from, to, zone],
+  );
+  const live = rows.filter((r) => r.tickets);
+  const total = (key: string) => sumOf(rows, key).toString();
+  return {
+    totals: {
+      tickets: countOf(rows, 'tickets'),
+      gross_cents: total('gross_cents'),
+      corrected_cents: total('corrected_cents'),
+      net_cents: total('net_cents'),
+      voided: countOf(rows, 'voided'),
+      voided_cents: total('voided_cents'),
+      days: live.length,
+    },
+    by_day: live.map(({ date, tickets, net_cents }) => ({ date, tickets, net_cents })),
+    by_weekday: groupBy(live, (r) => isoWeekday(r.date)).map(([weekday, list]) => ({
+      weekday,
+      days: list.length,
+      net_cents: sumOf(list, 'net_cents').toString(),
+    })),
+  };
+}
 async function purchases(db: pg.PoolClient, zone: string, from: string, to: string) {
-  const day = (column: string) => `(${column} AT TIME ZONE $3)::date`;
   const args = [from, to, zone];
-  const live = `SELECT t.*,${day('t.occurred_at')} AS date,
-      coalesce((SELECT sum(c.amount_cents) FROM supplier_corrections c WHERE c.ticket_id=t.id),0) AS corrected
-    FROM tickets t WHERE ${day('t.occurred_at')} BETWEEN $1 AND $2`;
-  const [totals, byDay, byWeekday, voids, corrections] = await serial([
-    () =>
-      db.query(
-        `SELECT count(*) FILTER (WHERE NOT voided)::int AS tickets,
-         coalesce(sum(amount_cents) FILTER (WHERE NOT voided),0)::text AS gross_cents,
-         coalesce(sum(corrected) FILTER (WHERE NOT voided),0)::text AS corrected_cents,
-         coalesce(sum(amount_cents-corrected) FILTER (WHERE NOT voided),0)::text AS net_cents,
-         count(*) FILTER (WHERE voided)::int AS voided,
-         coalesce(sum(amount_cents) FILTER (WHERE voided),0)::text AS voided_cents,
-         count(DISTINCT date) FILTER (WHERE NOT voided)::int AS days
-       FROM (${live}) t`,
-        args,
-      ),
-    () =>
-      db.query(
-        `SELECT date::text,count(*)::int AS tickets,sum(amount_cents-corrected)::text AS net_cents
-       FROM (${live}) t WHERE NOT voided GROUP BY date ORDER BY date`,
-        args,
-      ),
-    () =>
-      db.query(
-        `SELECT extract(isodow FROM date)::int AS weekday,count(DISTINCT date)::int AS days,
-         sum(amount_cents-corrected)::text AS net_cents
-       FROM (${live}) t WHERE NOT voided GROUP BY 1 ORDER BY 1`,
-        args,
-      ),
+  const days = await purchaseDays(db, zone, from, to);
+  const [voids, corrections] = await serial([
     // Only whoever registered a ticket can void it, within five minutes.
     () =>
       db.query(
         `SELECT t.actor_user_id AS user_id,u.name AS employee,count(*)::int AS voided,
          sum(t.amount_cents)::text AS voided_cents
        FROM tickets t JOIN users u ON u.id=t.actor_user_id
-       WHERE t.voided AND ${day('t.occurred_at')} BETWEEN $1 AND $2 GROUP BY 1,2`,
+       WHERE t.voided AND ${inDays('t.occurred_at', '$1', '$2', '$3')} GROUP BY 1,2`,
         args,
       ),
     // Corrections count on the day they were made.
@@ -152,7 +164,7 @@ async function purchases(db: pg.PoolClient, zone: string, from: string, to: stri
         `SELECT c.actor_user_id AS user_id,u.name AS employee,count(*)::int AS corrections,
          sum(c.amount_cents)::text AS corrections_cents
        FROM supplier_corrections c JOIN users u ON u.id=c.actor_user_id
-       WHERE ${day('c.occurred_at')} BETWEEN $1 AND $2 GROUP BY 1,2`,
+       WHERE ${inDays('c.occurred_at', '$1', '$2', '$3')} GROUP BY 1,2`,
         args,
       ),
   ]);
@@ -174,13 +186,12 @@ async function purchases(db: pg.PoolClient, zone: string, from: string, to: stri
       a.employee.localeCompare(b.employee, 'es'),
   );
   return {
+    ...days,
     totals: {
-      ...totals.rows[0],
-      corrections: by_person.reduce((s, p) => s + p.corrections, 0),
-      corrections_cents: by_person.reduce((s, p) => s + BigInt(p.corrections_cents), 0n).toString(),
+      ...days.totals,
+      corrections: countOf(by_person, 'corrections'),
+      corrections_cents: sumOf(by_person, 'corrections_cents').toString(),
     },
-    by_day: byDay.rows,
-    by_weekday: byWeekday.rows,
     by_person,
   };
 }
@@ -199,7 +210,7 @@ async function suppliers(
       `WITH live AS (
          SELECT t.supplier_id,${day} AS date,
            t.amount_cents-coalesce((SELECT sum(c.amount_cents) FROM supplier_corrections c WHERE c.ticket_id=t.id),0) AS net
-         FROM tickets t WHERE NOT t.voided AND ${day} BETWEEN $3 AND $2)
+         FROM tickets t WHERE NOT t.voided AND ${inDays('t.occurred_at', '$3', '$2', '$5')})
        SELECT s.id,s.company,s.product_type,s.active,
          count(*) FILTER (WHERE l.date>=$1)::int AS tickets,
          count(DISTINCT l.date) FILTER (WHERE l.date>=$1)::int AS days,
@@ -207,8 +218,9 @@ async function suppliers(
          count(*) FILTER (WHERE l.date<=$4)::int AS previous_tickets,
          count(DISTINCT l.date) FILTER (WHERE l.date<=$4)::int AS previous_days,
          coalesce(sum(l.net) FILTER (WHERE l.date<=$4),0)::text AS previous_net_cents,
-         (SELECT max(${day})::text FROM tickets t
-          WHERE t.supplier_id=s.id AND NOT t.voided AND ${day}<=$2) AS last_visit
+         ((SELECT max(t.occurred_at) FROM tickets t
+           WHERE t.supplier_id=s.id AND NOT t.voided
+             AND t.occurred_at<(($2::date+1)::timestamp AT TIME ZONE $5)) AT TIME ZONE $5)::date::text AS last_visit
        FROM suppliers s JOIN live l ON l.supplier_id=s.id
        GROUP BY s.id,s.company,s.product_type,s.active
        ORDER BY sum(l.net) FILTER (WHERE l.date>=$1) DESC NULLS LAST,s.company`,
@@ -217,10 +229,19 @@ async function suppliers(
   ).rows;
 }
 
+async function namesOf(db: pg.PoolClient, ids: string[]) {
+  const { rows } = await db.query(
+    'SELECT id,name,role,deleted_at IS NOT NULL AS deleted FROM users WHERE id=ANY($1)',
+    [ids],
+  );
+  return new Map<string, any>(rows.map((u) => [u.id, u]));
+}
+
 // Empleados, with the rules of Reportes and Notificaciones: an absence is a finished schedule
 // without an entry from two hours before its start; late arrivals, early exits and shifts
 // without a cut come from the alert log; a task is missed once its work day is over.
-async function employees(db: pg.PoolClient, zone: string, from: string, to: string) {
+// `brief` leaves out what only the list of people needs, for comparing totals.
+async function employees(db: pg.PoolClient, zone: string, from: string, to: string, brief = false) {
   const args = [from, to, zone];
   const alerts = await alertsReady(db);
   const workDay = shiftBusinessDate(new Date(), zone);
@@ -280,14 +301,16 @@ async function employees(db: pg.PoolClient, zone: string, from: string, to: stri
       ),
     // Sales per hour: each cut against the hours of the entry it closed, by shift.
     () =>
-      db.query(
-        `SELECT c.user_id,c.label,sum(c.sales_cents)::text AS sales_cents,
-           sum(extract(epoch FROM (r.clock_out-r.clock_in))/3600)::float AS hours
-         FROM cuts c JOIN clock_records r ON r.id=c.clock_record_id AND r.clock_out IS NOT NULL
-         WHERE c.business_date BETWEEN $1 AND $2 AND r.clock_out>r.clock_in
-         GROUP BY c.user_id,c.label`,
-        args.slice(0, 2),
-      ),
+      brief
+        ? Promise.resolve({ rows: [] } as any)
+        : db.query(
+            `SELECT c.user_id,c.label,sum(c.sales_cents)::text AS sales_cents,
+               sum(extract(epoch FROM (r.clock_out-r.clock_in))/3600)::float AS hours
+             FROM cuts c JOIN clock_records r ON r.id=c.clock_record_id AND r.clock_out IS NOT NULL
+             WHERE c.business_date BETWEEN $1 AND $2 AND r.clock_out>r.clock_in
+             GROUP BY c.user_id,c.label`,
+            args.slice(0, 2),
+          ),
   ]);
   const people = new Map<string, any>();
   const person = (id: string) => {
@@ -336,14 +359,7 @@ async function employees(db: pg.PoolClient, zone: string, from: string, to: stri
     // Whoever is the only one in every shift they worked has no one to compare with.
     p.rate_alone = (p.rate_alone ?? true) && t.people.size === 1;
   }
-  const names = new Map<string, any>(
-    (
-      await db.query(
-        'SELECT id,name,role,deleted_at IS NOT NULL AS deleted FROM users WHERE id=ANY($1)',
-        [[...people.keys()]],
-      )
-    ).rows.map((u) => [u.id, u]),
-  );
+  const names = brief ? new Map<string, any>() : await namesOf(db, [...people.keys()]);
   const round = (n: number) => Math.round(n * 100) / 100;
   const list = [...people.values()]
     .map((p) => ({
@@ -396,7 +412,7 @@ async function expenses(db: pg.PoolClient, zone: string, from: string, to: strin
       `SELECT t.id,${day}::text AS date,t.occurred_at,t.note,(-(t.cash_cents+t.bank_cents))::text AS amount_cents,
          u.name AS employee
        FROM treasury_entries t JOIN users u ON u.id=t.actor_user_id
-       WHERE t.kind='expense' AND ${day} BETWEEN $1 AND $2 ORDER BY t.occurred_at DESC`,
+       WHERE t.kind='expense' AND ${inDays('t.occurred_at', '$1', '$2', '$3')} ORDER BY t.occurred_at DESC`,
       [from, to, zone],
     )
   ).rows;
@@ -416,130 +432,178 @@ async function expenses(db: pg.PoolClient, zone: string, from: string, to: strin
 
 // Control de efectivo: every count against what was expected, from the sales cuts and the
 // supplier cash closes. Shortages and overages stay apart, so one never hides the other.
-async function cash(db: pg.PoolClient, zone: string, from: string, to: string) {
-  const counts = `SELECT 'cut' AS source,user_id,register_number::text AS register,label,business_date AS date,
-      difference_cents AS diff FROM cuts WHERE business_date BETWEEN $1 AND $2
-    UNION ALL
-    SELECT 'supplier',actor_user_id,'supplier',NULL,business_date,difference_cents FROM supplier_shifts
-    WHERE closed_at IS NOT NULL AND difference_cents IS NOT NULL AND business_date BETWEEN $1 AND $2`;
-  const measures = `count(*)::int AS counts,
-      count(*) FILTER (WHERE diff<0)::int AS short,
-      coalesce(-sum(diff) FILTER (WHERE diff<0),0)::text AS short_cents,
-      count(*) FILTER (WHERE diff>0)::int AS over,
-      coalesce(sum(diff) FILTER (WHERE diff>0),0)::text AS over_cents`;
-  // Groups and sorts by the position of the chosen columns, which may carry an alias.
-  const group = (...columns: string[]) => {
-    const at = columns.map((_, i) => i + 1).join(',');
-    return db.query(
-      `SELECT ${columns.join(',')},${measures} FROM (${counts}) d GROUP BY ${at} ORDER BY ${at}`,
-      [from, to],
-    );
-  };
-  const [bySource, byDay, byPerson, byRegister, byShift, adjustments] = await serial([
-    () => group('source'),
-    () => group('date::text AS date'),
-    () => group('source', 'user_id'),
-    () => group('register'),
-    () =>
-      db.query(
-        `SELECT label,${measures} FROM (${counts}) d WHERE source='cut' GROUP BY label ORDER BY label`,
-        [from, to],
-      ),
-    // Manual adjustments to Caja general: money that appeared or vanished without a count.
-    () =>
-      db.query(
-        `SELECT t.id,(t.occurred_at AT TIME ZONE $3)::date::text AS date,t.kind,t.note,
-           t.cash_cents::text,t.bank_cents::text,u.name AS employee
-         FROM treasury_entries t JOIN users u ON u.id=t.actor_user_id
-         WHERE t.kind IN ('cash_adjustment','bank_adjustment')
-           AND (t.occurred_at AT TIME ZONE $3)::date BETWEEN $1 AND $2
-         ORDER BY t.occurred_at DESC`,
-        [from, to, zone],
-      ),
-  ]);
-  const empty = { counts: 0, short: 0, short_cents: '0', over: 0, over_cents: '0' };
-  const strip = ({ source, user_id, register, label, date, ...m }: any) => m;
-  const totals = {
-    cut: { ...empty, ...strip(bySource.rows.find((r) => r.source === 'cut') ?? {}) },
-    supplier: { ...empty, ...strip(bySource.rows.find((r) => r.source === 'supplier') ?? {}) },
-  };
-  const ids = [...new Set(byPerson.rows.map((r) => r.user_id))];
-  const names = new Map<string, any>(
-    (
-      await db.query(
-        'SELECT id,name,deleted_at IS NOT NULL AS deleted FROM users WHERE id=ANY($1)',
-        [ids],
-      )
-    ).rows.map((u) => [u.id, u]),
+async function counts(db: pg.PoolClient, from: string, to: string) {
+  const { rows } = await db.query(
+    `SELECT source,user_id,register,label,date::text,count(*)::int AS counts,
+       count(*) FILTER (WHERE diff<0)::int AS short,
+       coalesce(-sum(diff) FILTER (WHERE diff<0),0)::text AS short_cents,
+       count(*) FILTER (WHERE diff>0)::int AS over,
+       coalesce(sum(diff) FILTER (WHERE diff>0),0)::text AS over_cents
+     FROM (SELECT 'cut' AS source,user_id,register_number::text AS register,label,business_date AS date,
+         difference_cents AS diff FROM cuts WHERE business_date BETWEEN $1 AND $2
+       UNION ALL
+       SELECT 'supplier',actor_user_id,'supplier',NULL,business_date,difference_cents FROM supplier_shifts
+       WHERE closed_at IS NOT NULL AND difference_cents IS NOT NULL AND business_date BETWEEN $1 AND $2) d
+     GROUP BY 1,2,3,4,5`,
+    [from, to],
   );
-  const by_person = ids
-    .map((id) => ({
-      user_id: id,
-      employee: names.get(id)?.name ?? '—',
-      deleted: names.get(id)?.deleted ?? false,
-      cut: {
-        ...empty,
-        ...strip(byPerson.rows.find((r) => r.user_id === id && r.source === 'cut') ?? {}),
-      },
-      supplier: {
-        ...empty,
-        ...strip(byPerson.rows.find((r) => r.user_id === id && r.source === 'supplier') ?? {}),
-      },
-    }))
-    .sort((a, b) => a.employee.localeCompare(b.employee, 'es'));
+  return rows;
+}
+const countSums = (list: any[]) => ({
+  counts: countOf(list, 'counts'),
+  short: countOf(list, 'short'),
+  short_cents: sumOf(list, 'short_cents').toString(),
+  over: countOf(list, 'over'),
+  over_cents: sumOf(list, 'over_cents').toString(),
+});
+const bySource = (rows: any[]) => ({
+  cut: countSums(rows.filter((r) => r.source === 'cut')),
+  supplier: countSums(rows.filter((r) => r.source === 'supplier')),
+});
+async function cash(db: pg.PoolClient, zone: string, from: string, to: string) {
+  const rows = await counts(db, from, to);
+  // Manual adjustments to Caja general: money that appeared or vanished without a count.
+  const adjustments = (
+    await db.query(
+      `SELECT t.id,(t.occurred_at AT TIME ZONE $3)::date::text AS date,t.kind,t.note,
+         t.cash_cents::text,t.bank_cents::text,u.name AS employee
+       FROM treasury_entries t JOIN users u ON u.id=t.actor_user_id
+       WHERE t.kind IN ('cash_adjustment','bank_adjustment')
+         AND ${inDays('t.occurred_at', '$1', '$2', '$3')}
+       ORDER BY t.occurred_at DESC`,
+      [from, to, zone],
+    )
+  ).rows;
+  const people = groupBy(rows, (r) => r.user_id as string);
+  const names = await namesOf(
+    db,
+    people.map(([id]) => id),
+  );
+  const group = (list: any[], name: string) =>
+    groupBy(list, (r) => r[name] as string).map(([value, list]) => ({
+      [name]: value,
+      ...countSums(list),
+    }));
   return {
     totals: {
-      ...totals,
-      adjustments: adjustments.rows.length,
-      adjustments_cash_cents: adjustments.rows
-        .reduce((s, r) => s + BigInt(r.cash_cents), 0n)
-        .toString(),
+      ...bySource(rows),
+      adjustments: adjustments.length,
+      adjustments_cash_cents: sumOf(adjustments, 'cash_cents').toString(),
     },
-    by_day: byDay.rows,
-    by_person,
-    by_register: byRegister.rows,
-    by_shift: byShift.rows,
-    adjustments: adjustments.rows,
+    by_day: group(rows, 'date'),
+    by_person: people
+      .map(([id, list]) => ({
+        user_id: id,
+        employee: (names.get(id)?.name ?? '—') as string,
+        deleted: names.get(id)?.deleted ?? false,
+        ...bySource(list),
+      }))
+      .sort((a, b) => a.employee.localeCompare(b.employee, 'es')),
+    by_register: group(rows, 'register'),
+    by_shift: group(
+      rows.filter((r) => r.source === 'cut'),
+      'label',
+    ),
+    adjustments,
   };
 }
 
-export async function buildMetrics(db: pg.PoolClient, zone: string, from: string, to: string) {
-  const previous = previousPeriod(from, to);
-  const s = await sales(db, from, to),
-    p = await purchases(db, zone, from, to),
-    ps = await sales(db, previous.from, previous.to),
-    pp = await purchases(db, zone, previous.from, previous.to),
-    sp = await suppliers(db, zone, { from, to }, previous),
-    e = await employees(db, zone, from, to),
-    pe = await employees(db, zone, previous.from, previous.to),
-    x = await expenses(db, zone, from, to),
-    px = await expenses(db, zone, previous.from, previous.to),
-    c = await cash(db, zone, from, to),
-    pc = await cash(db, zone, previous.from, previous.to);
-  return {
-    range: { from, to },
-    previous,
-    sales: { ...s, previous: { totals: ps.totals, by_day: ps.by_day } },
-    purchases: { ...p, previous: { totals: pp.totals, by_day: pp.by_day } },
-    suppliers: sp,
-    employees: { ...e, previous: { totals: pe.totals } },
-    expenses: { ...x, previous: { totals: px.totals, by_day: px.by_day } },
-    cash: { ...c, previous: { totals: pc.totals, by_day: pc.by_day } },
-  };
-}
+// What each topic needs, with the period before it. A screen asks only for the topics it shows.
+type Range = { from: string; to: string };
+const topics = {
+  sales: async (db: pg.PoolClient, _zone: string, now: Range, before: Range) => {
+    const p = await sales(db, before.from, before.to);
+    return {
+      ...(await sales(db, now.from, now.to)),
+      previous: { totals: p.totals, by_day: p.by_day },
+    };
+  },
+  purchases: async (db: pg.PoolClient, zone: string, now: Range, before: Range) => {
+    const p = await purchaseDays(db, zone, before.from, before.to);
+    return {
+      ...(await purchases(db, zone, now.from, now.to)),
+      previous: { totals: p.totals, by_day: p.by_day },
+    };
+  },
+  suppliers,
+  employees: async (db: pg.PoolClient, zone: string, now: Range, before: Range) => ({
+    ...(await employees(db, zone, now.from, now.to)),
+    previous: { totals: (await employees(db, zone, before.from, before.to, true)).totals },
+  }),
+  expenses: async (db: pg.PoolClient, zone: string, now: Range, before: Range) => {
+    const p = await expenses(db, zone, before.from, before.to);
+    return {
+      ...(await expenses(db, zone, now.from, now.to)),
+      previous: { totals: p.totals, by_day: p.by_day },
+    };
+  },
+  cash: async (db: pg.PoolClient, zone: string, now: Range, before: Range) => ({
+    ...(await cash(db, zone, now.from, now.to)),
+    previous: { totals: bySource(await counts(db, before.from, before.to)) },
+  }),
+};
+type Topic = keyof typeof topics;
+const topicNames = Object.keys(topics) as [Topic, ...Topic[]];
+const topicList = z
+  .string()
+  .transform((v) => [...new Set(v.split(','))])
+  .pipe(z.array(z.enum(topicNames)).min(1))
+  .optional();
 
+// Without `topics` it answers all of them.
 metrics.get('/metrics', async (req, res) => {
-  const { b, from, to } = await load(req);
-  res.json(await transaction(b.id, (db) => buildMetrics(db, b.timezone, from, to)));
+  const user = await identity(req.headers.authorization);
+  admin(user);
+  const { branch_id, from, to } = period(req);
+  const wanted = topicList.parse(req.query.topics) ?? topicNames;
+  const b = await context(user, branch_id, true);
+  const previous = previousPeriod(from, to);
+  res.json(
+    await transaction(b.id, async (db) => {
+      const out: Record<string, unknown> = { range: { from, to }, previous };
+      for (const topic of wanted)
+        out[topic] = await topics[topic](db, b.timezone, { from, to }, previous);
+      return out;
+    }),
+  );
+});
+
+// The work day in progress, apart from the comparisons: half a day against whole days always
+// looks like a drop.
+metrics.get('/metrics/today', async (req, res) => {
+  const user = await identity(req.headers.authorization);
+  admin(user);
+  const b = await context(user, z.string().optional().parse(req.query.branch_id), true);
+  const date = shiftBusinessDate(new Date(), b.timezone);
+  res.json(
+    await transaction(b.id, async (db) => {
+      const s = (await sales(db, date, date)).totals;
+      // Tickets carry the calendar date: those paid after midnight still belong to this work day.
+      const tickets = await purchaseDays(db, b.timezone, date, shift(date, 1));
+      const spent = await expenses(db, b.timezone, date, shift(date, 1));
+      const c = bySource(await counts(db, date, date));
+      return {
+        date,
+        cuts: s.cuts,
+        sales_cents: s.sales_cents,
+        tickets: tickets.totals.tickets,
+        purchases_cents: tickets.totals.net_cents,
+        expenses: spent.totals.entries,
+        expenses_cents: spent.totals.amount_cents,
+        short_counts: c.cut.short + c.supplier.short,
+        short_cents: (BigInt(c.cut.short_cents) + BigInt(c.supplier.short_cents)).toString(),
+      };
+    }),
+  );
 });
 
 // The few figures that compare one branch with another, for one period.
 async function branchSummary(db: pg.PoolClient, zone: string, from: string, to: string) {
   const s = (await sales(db, from, to)).totals,
-    p = (await purchases(db, zone, from, to)).totals,
+    p = (await purchaseDays(db, zone, from, to)).totals,
     x = (await expenses(db, zone, from, to)).totals,
-    c = (await cash(db, zone, from, to)).totals,
-    e = (await employees(db, zone, from, to)).totals;
+    c = bySource(await counts(db, from, to)),
+    e = (await employees(db, zone, from, to, true)).totals;
   return {
     sales_cents: s.sales_cents,
     card_cents: s.card_cents,

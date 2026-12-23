@@ -15,6 +15,7 @@ const { app } = await import('../apps/api/src/server.js');
 const { pool } = await import('../apps/api/src/db.js');
 const { issueSession } = await import('../apps/api/src/security.js');
 const { previousPeriod } = await import('../apps/api/src/metrics.js');
+const { shiftBusinessDate } = await import('../packages/domain/index.js');
 const db = new pg.Client({ connectionString: process.env.MIGRATION_DATABASE_URL });
 const branch = randomUUID(),
   other = randomUUID();
@@ -576,6 +577,37 @@ test('tendencia de alertas: solo el dueño, por tipo, día y persona', async () 
     [['absent', 1]],
   );
   a.deepEqual(r.body.before.by_day, [{ date: '2026-02-26', kind: 'absent', alerts: 1 }]);
+});
+
+test('métricas por tema: cada pantalla pide solo lo suyo', async () => {
+  const path = `/metrics?branch_id=${branch}&from=2026-03-01&to=2026-03-07`;
+  const all = (await get(path)).body;
+  const some = await get(`${path}&topics=cash,sales`);
+  a.equal(some.status, 200);
+  a.deepEqual(Object.keys(some.body).sort(), ['cash', 'previous', 'range', 'sales']);
+  a.deepEqual(some.body.sales, all.sales);
+  a.deepEqual(some.body.cash, all.cash);
+  a.equal((await get(`${path}&topics=nomina`)).status, 400);
+  a.equal((await get(`${path}&topics=sales`, employeeToken)).status, 403);
+});
+
+test('día en curso: ventas, compras y gastos de hoy, aparte de los periodos', async () => {
+  const path = `/metrics/today?branch_id=${branch}`;
+  a.equal((await get(path, employeeToken)).status, 403);
+  a.notEqual((await get(`/metrics/today?branch_id=${other}`)).status, 200);
+  const before = await get(path);
+  a.equal(before.status, 200);
+  a.equal(before.body.sales_cents, '0');
+  a.equal(before.body.purchases_cents, '0');
+  const today = shiftBusinessDate(new Date(), 'America/Chihuahua');
+  a.equal(before.body.date, today);
+  await cut(branch, employeeId, today, 'Mañana', 1, 45_000, 0, null, -1_000);
+  await ticket(employeeId, new Date().toISOString(), 6_000);
+  const r = (await get(path)).body;
+  a.deepEqual(
+    [r.cuts, r.sales_cents, r.tickets, r.purchases_cents, r.short_counts, r.short_cents],
+    [1, '45000', 1, '6000', 1, '1000'],
+  );
 });
 
 test('métricas: un día sin movimientos, permisos y rango', async () => {
