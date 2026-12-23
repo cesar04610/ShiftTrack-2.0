@@ -1,0 +1,1151 @@
+import express from 'express';
+import type pg from 'pg';
+import { rateLimit } from 'express-rate-limit';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import {
+  AppError,
+  assert,
+  lineCents,
+  localTime,
+  unitCents,
+} from '../../../packages/domain/index.js';
+import { digest, identity } from './security.js';
+import { writeAudit } from './audit-detail.js';
+import { admin, context, pool, transaction } from './db.js';
+import { stockOf } from './inventory.js';
+import { recordSale } from './sales.js';
+import {
+  DEFAULT_EXCLUDED,
+  excluder,
+  findProducts,
+  fold,
+  indexProducts,
+  parseAsk,
+  quantityFor,
+  splitAsks,
+  type Indexed,
+} from './order-text.js';
+
+// Home delivery. The customer orders from a public page of the store, without an account: the phone
+// keeps a random token per order and only that token reads it. The cashiers prepare it, whoever
+// delivers it follows a QR code, and the sale is registered when the money reaches a register.
+export type OrderStatus =
+  | 'new'
+  | 'preparing'
+  | 'ready'
+  | 'on_way'
+  | 'outside'
+  | 'delivered'
+  | 'rejected'
+  | 'cancelled'
+  | 'failed';
+const MAX_LINES = 60;
+const MAX_PIECES = 50_000; // 50 pieces, in thousandths
+const MAX_KILOS = 20_000;
+const MAX_OPEN_PER_PHONE = 3;
+// Goods that left the shelf, or are about to, but are not in a sale yet.
+const HOLDS_STOCK = `(o.status IN ('new','preparing','ready','on_way','outside') OR (o.status='delivered' AND o.sale_id IS NULL))`;
+// From each status, what the store may do; the second half are corrections of a wrong tap.
+const storeMoves: Record<OrderStatus, OrderStatus[]> = {
+  new: ['preparing', 'rejected'],
+  preparing: ['ready', 'cancelled'],
+  ready: ['on_way', 'cancelled', 'preparing'],
+  on_way: ['outside', 'delivered', 'failed', 'ready'],
+  outside: ['delivered', 'failed', 'on_way'],
+  delivered: ['on_way'],
+  rejected: [],
+  cancelled: [],
+  failed: [],
+};
+const courierMoves: Partial<Record<OrderStatus, OrderStatus[]>> = {
+  ready: ['on_way'],
+  on_way: ['outside', 'delivered', 'failed'],
+  outside: ['delivered', 'failed'],
+};
+const NEEDS_REASON: OrderStatus[] = ['rejected', 'cancelled', 'failed'];
+
+let ready = false;
+export async function deliveryReady(db: Pick<pg.PoolClient, 'query'>) {
+  if (ready) return true;
+  ready = !!(await db.query("SELECT to_regclass('public.delivery_orders') AS t")).rows[0].t;
+  return ready;
+}
+type Settings = {
+  branch_id: string;
+  branch_name: string;
+  timezone: string;
+  enabled: boolean;
+  paused: boolean;
+  slug: string;
+  phone: string;
+  colonies: { name: string; fee_cents: number }[];
+  min_order_cents: number;
+  opens: string;
+  closes: string;
+  weekdays: number[];
+  card: boolean;
+  excluded_words: string;
+  privacy_notice: string;
+};
+const settingColumns = `s.branch_id,b.name AS branch_name,b.timezone,s.enabled,s.paused,s.slug,s.phone,s.colonies,
+  s.min_order_cents::int AS min_order_cents,to_char(s.opens,'HH24:MI') AS opens,to_char(s.closes,'HH24:MI') AS closes,
+  s.weekdays,s.card,s.excluded_words,s.privacy_notice`;
+
+function isOpen(s: Settings, at = new Date()) {
+  const { date, minutes } = localTime(at, s.timezone);
+  const clock = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  return (
+    s.weekdays.includes(new Date(`${date}T12:00:00Z`).getUTCDay()) &&
+    minutes >= clock(s.opens) &&
+    minutes < clock(s.closes)
+  );
+}
+
+// The products offered online, ready to search. Kept in memory while the catalog, the restricted
+// words and the recent sales behind the order of the results are the same.
+const cache = new Map<string, { key: string; at: number; products: Map<string, Indexed> }>();
+async function catalogOf(db: pg.PoolClient, s: Pick<Settings, 'branch_id' | 'excluded_words'>) {
+  const version = (await db.query('SELECT version FROM product_catalogs')).rows[0]?.version ?? 0,
+    key = `${version}|${s.excluded_words}`,
+    kept = cache.get(s.branch_id);
+  if (kept?.key === key && Date.now() - kept.at < 10 * 60_000) return kept.products;
+  const rows = (
+    await db.query(
+      `SELECT p.id,p.clave,p.description,p.category,p.department,p.price_cents::int AS price,p.bulk,p.wholesale,
+              coalesce(n.sold,0)::int AS sold
+       FROM products p LEFT JOIN (
+         SELECT i.product_id,count(*) AS sold FROM sales s
+         JOIN sale_items i ON i.branch_id=s.branch_id AND i.sale_id=s.id
+         WHERE s.occurred_at>now()-interval '60 days' GROUP BY i.product_id) n ON n.product_id=p.id
+       WHERE p.active AND p.price_cents>0`,
+    )
+  ).rows;
+  const out = excluder(s.excluded_words);
+  const products = new Map(
+    indexProducts(rows)
+      .filter((p) => !out(p))
+      .map((p) => [p.id, p]),
+  );
+  cache.set(s.branch_id, { key, at: Date.now(), products });
+  return products;
+}
+
+export type Offer = {
+  id: string;
+  description: string;
+  price: number;
+  bulk: boolean;
+  wholesale: [number, number][];
+  // ask: nobody has counted it, so the store confirms it when preparing the order.
+  available: 'yes' | 'ask' | 'no';
+  max_milli: number;
+};
+// What can still be promised: the stock minus what other orders are waiting for.
+async function offers(db: pg.PoolClient, products: Indexed[]): Promise<Map<string, Offer>> {
+  const ids = products.map((p) => p.id);
+  if (!ids.length) return new Map();
+  const stock = new Map((await stockOf(db, ids)).map((s) => [s.product_id, s]));
+  const held = new Map(
+    (
+      await db.query(
+        `SELECT i.product_id,sum(i.quantity_milli)::text AS milli FROM delivery_order_items i
+         JOIN delivery_orders o ON o.branch_id=i.branch_id AND o.id=i.order_id
+         WHERE i.product_id=ANY($1::uuid[]) AND ${HOLDS_STOCK} GROUP BY i.product_id`,
+        [ids],
+      )
+    ).rows.map((r) => [r.product_id, Number(r.milli)]),
+  );
+  return new Map(
+    products.map((p) => {
+      const s = stock.get(p.id),
+        cap = p.bulk ? MAX_KILOS : MAX_PIECES,
+        left = Number(s?.stock_milli ?? 0) - (held.get(p.id) ?? 0),
+        whole = p.bulk ? left : Math.floor(left / 1000) * 1000,
+        available = whole > 0 ? 'yes' : s?.counted_at ? 'no' : 'ask';
+      return [
+        p.id,
+        {
+          id: p.id,
+          description: p.description,
+          price: p.price,
+          bulk: p.bulk,
+          wholesale: p.wholesale,
+          available,
+          // The exact stock is not published beyond what one order may take.
+          max_milli: available === 'ask' ? cap : Math.max(0, Math.min(cap, whole)),
+        },
+      ];
+    }),
+  );
+}
+
+const orderColumns = `o.id,o.number,o.status,o.needs_approval,o.customer_name,o.phone,o.colony,o.street,o.house_number,
+  o.reference,o.note,o.payment,o.pays_with_cents::int AS pays_with_cents,o.fee_cents::int AS fee_cents,
+  o.total_cents::int AS total_cents,o.sale_id,o.created_at,o.updated_at`;
+async function itemsOf(db: pg.PoolClient, orders: string[]) {
+  const by = new Map<string, any[]>(orders.map((id) => [id, []]));
+  for (const { order_id, ...item } of (
+    await db.query(
+      `SELECT order_id,line,product_id,clave,description,bulk,requested_milli::int AS requested_milli,
+              quantity_milli::int AS quantity_milli,unit_price_cents::int AS unit_price_cents,total_cents::int AS total_cents
+       FROM delivery_order_items WHERE order_id=ANY($1::uuid[]) ORDER BY order_id,line`,
+      [orders],
+    )
+  ).rows)
+    by.get(order_id)!.push(item);
+  return by;
+}
+async function eventsOf(db: pg.PoolClient, orders: string[]) {
+  const by = new Map<string, any[]>(orders.map((id) => [id, []]));
+  for (const { order_id, ...event } of (
+    await db.query(
+      `SELECT e.order_id,e.kind,e.actor,e.note,e.occurred_at,u.name AS user_name FROM delivery_order_events e
+       LEFT JOIN users u ON u.id=e.user_id WHERE e.order_id=ANY($1::uuid[]) ORDER BY e.id`,
+      [orders],
+    )
+  ).rows)
+    by.get(order_id)!.push(event);
+  return by;
+}
+const event = (
+  db: pg.PoolClient,
+  branch: string,
+  order: string,
+  kind: string,
+  actor: 'customer' | 'store' | 'courier',
+  note = '',
+  user: string | null = null,
+) =>
+  db.query(
+    'INSERT INTO delivery_order_events(branch_id,order_id,kind,actor,user_id,note) VALUES($1,$2,$3,$4,$5,$6)',
+    [branch, order, kind, actor, user, note],
+  );
+const sameVersion = (order: any, version: string) =>
+  new Date(order.updated_at).getTime() === Date.parse(version);
+const CHANGED = 'El pedido cambió mientras lo veías. Revisa cómo está ahora.';
+async function move(
+  db: pg.PoolClient,
+  order: any,
+  to: OrderStatus,
+  allowed: OrderStatus[] | undefined,
+  reason: string,
+) {
+  assert(allowed?.includes(to), 'VERSION_CONFLICT', CHANGED, 409);
+  assert(
+    !NEEDS_REASON.includes(to) || reason,
+    'REASON_REQUIRED',
+    'Escribe el motivo; el cliente lo verá.',
+    400,
+  );
+  assert(
+    !order.needs_approval || to === 'cancelled',
+    'NEEDS_APPROVAL',
+    'Falta que el cliente acepte los cambios del pedido.',
+    409,
+  );
+  assert(!order.sale_id, 'VERSION_CONFLICT', 'Este pedido ya se cobró.', 409);
+  await db.query(
+    'UPDATE delivery_orders SET status=$2,needs_approval=false,updated_at=now() WHERE id=$1',
+    [order.id, to],
+  );
+}
+
+// ───────────── The customer ─────────────
+const testing = ['development', 'test'].includes(process.env.NODE_ENV || '');
+const limited = (minutes: number, limit: number) =>
+  rateLimit({
+    windowMs: minutes * 60_000,
+    // Phone companies put many customers behind one address, so these only stop abuse.
+    limit: testing ? limit * 50 : limit,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { code: 'RATE_LIMIT', message: 'Demasiados intentos. Espera unos minutos.' },
+  });
+export const publicDelivery = express.Router();
+publicDelivery.use(limited(5, 900));
+
+// Turning the orders off stops new ones; those already on their way can still be followed.
+async function store(slug: unknown, selling = true): Promise<Settings> {
+  const missing = new AppError('NOT_FOUND', 'Esta tienda no recibe pedidos en línea.', 404);
+  if (typeof slug !== 'string' || !(await deliveryReady(pool))) throw missing;
+  const row = (
+    await pool.query(
+      `SELECT ${settingColumns} FROM delivery_settings s JOIN branches b ON b.id=s.branch_id
+       WHERE s.slug=$1 AND (s.enabled OR NOT $2) AND b.active`,
+      [slug.toLowerCase(), selling],
+    )
+  ).rows[0];
+  if (!row) throw missing;
+  return row;
+}
+const token = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+function bearer(req: express.Request, scheme: 'Order' | 'Courier') {
+  const [kind, value] = (req.headers.authorization || '').split(' ');
+  const parsed = token.safeParse(value);
+  assert(kind === scheme && parsed.success, 'NOT_FOUND', 'No encontramos ese pedido.', 404);
+  return parsed.data;
+}
+const cartSchema = z
+  .array(
+    z.object({ product_id: z.uuid(), quantity_milli: z.number().int().positive().max(MAX_PIECES) }),
+  )
+  .min(1)
+  .max(MAX_LINES)
+  .refine((items) => new Set(items.map((i) => i.product_id)).size === items.length);
+
+publicDelivery.get('/:slug', async (req, res) => {
+  const s = await store(req.params.slug, false);
+  res.json({
+    enabled: s.enabled,
+    name: s.branch_name,
+    phone: s.phone,
+    open: s.enabled && isOpen(s) && !s.paused,
+    paused: s.paused,
+    opens: s.opens,
+    closes: s.closes,
+    weekdays: s.weekdays,
+    colonies: s.colonies,
+    min_order_cents: s.min_order_cents,
+    card: s.card,
+    privacy_notice: s.privacy_notice,
+  });
+});
+publicDelivery.get('/:slug/products', async (req, res) => {
+  const s = await store(req.params.slug),
+    q = z.string().trim().min(1).max(100).parse(req.query.q);
+  res.json(
+    await transaction(s.branch_id, async (db) => {
+      const found = findProducts([...(await catalogOf(db, s)).values()], q, 24),
+        offer = await offers(db, found);
+      return { products: sorted(found.map((p) => offer.get(p.id)!)) };
+    }),
+  );
+});
+const rank = { yes: 0, ask: 1, no: 2 };
+const sorted = (list: Offer[]) => [...list].sort((x, y) => rank[x.available] - rank[y.available]);
+// What the customer wrote or said, with the products that could be each thing.
+publicDelivery.post('/:slug/interpret', async (req, res) => {
+  const s = await store(req.params.slug),
+    { text } = z.object({ text: z.string().trim().min(1).max(1000) }).parse(req.body);
+  const asks = splitAsks(text)
+    .map(parseAsk)
+    .filter((a) => a !== null)
+    .slice(0, 30);
+  res.json(
+    await transaction(s.branch_id, async (db) => {
+      const catalog = [...(await catalogOf(db, s)).values()];
+      const found = asks.map((ask) => findProducts(catalog, ask.text, 12));
+      const offer = await offers(db, [...new Map(found.flat().map((p) => [p.id, p])).values()]);
+      return {
+        asks: asks.map((ask, i) => ({
+          text: ask.text,
+          options: sorted(found[i].map((p) => offer.get(p.id)!))
+            .slice(0, 8)
+            .map((p) => {
+              const wanted = quantityFor(ask, p);
+              return {
+                ...p,
+                quantity_milli: p.available === 'no' ? 0 : Math.min(wanted, p.max_milli),
+                // Sold by weight, and the customer did not say how much.
+                choose_weight: p.bulk && ask.unit === 'piece',
+              };
+            }),
+        })),
+      };
+    }),
+  );
+});
+// Current price and availability of the cart; a product that is no longer offered is left out.
+publicDelivery.post('/:slug/quote', async (req, res) => {
+  const s = await store(req.params.slug),
+    { product_ids } = z
+      .object({ product_ids: z.array(z.uuid()).min(1).max(MAX_LINES) })
+      .parse(req.body);
+  res.json(
+    await transaction(s.branch_id, async (db) => {
+      const catalog = await catalogOf(db, s);
+      const offer = await offers(
+        db,
+        product_ids.flatMap((id) => catalog.get(id) ?? []),
+      );
+      return { products: [...offer.values()] };
+    }),
+  );
+});
+const line = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .transform((v) => v.replace(/\s+/g, ' '));
+const phoneOf = (value: string) => value.replace(/\D/g, '').replace(/^(?:521?)(?=\d{10}$)/, '');
+const phoneSchema = z
+  .string()
+  .max(30)
+  .transform(phoneOf)
+  .pipe(z.string().regex(/^\d{10}$/));
+publicDelivery.post('/:slug/orders', limited(60, 30), async (req, res) => {
+  const s = await store(req.params.slug);
+  const p = z
+    .object({
+      token,
+      items: cartSchema,
+      total_cents: z.number().int().positive(),
+      customer_name: line(80).pipe(z.string().min(2)),
+      phone: z.string().max(30),
+      colony: line(80).pipe(z.string().min(1)),
+      street: line(120).pipe(z.string().min(2)),
+      house_number: line(20).pipe(z.string().min(1)),
+      reference: line(200).default(''),
+      note: line(300).default(''),
+      payment: z.enum(['cash', 'card']),
+      pays_with_cents: z.number().int().positive().max(100_000_000).nullable().default(null),
+    })
+    .strict()
+    .parse(req.body);
+  const phone = phoneSchema.safeParse(p.phone);
+  assert(phone.success, 'INVALID_PHONE', 'Escribe tu teléfono a 10 dígitos.', 400);
+  const hash = digest(p.token);
+  const result = await transaction(s.branch_id, async (db) => {
+    // One order at a time per store: consecutive numbers, and nobody is promised the same piece.
+    const { next_number: number } = (
+      await db.query('SELECT next_number FROM delivery_settings WHERE branch_id=$1 FOR UPDATE', [
+        s.branch_id,
+      ])
+    ).rows[0];
+    const sent = (await db.query('SELECT id FROM delivery_orders WHERE token_hash=$1', [hash]))
+      .rows[0];
+    // The answer to a previous attempt was lost: the order is already here.
+    if (sent) return customerView(db, sent.id);
+    assert(!s.paused, 'STORE_CLOSED', 'La tienda pausó los pedidos por un momento.', 409);
+    assert(isOpen(s), 'STORE_CLOSED', `Recibimos pedidos de ${s.opens} a ${s.closes}.`, 409);
+    const colony = s.colonies.find((c) => c.name === p.colony);
+    assert(colony, 'INVALID_COLONY', 'Todavía no llegamos a esa colonia.', 400);
+    assert(p.payment === 'cash' || s.card, 'INVALID_PAYMENT', 'El pago es en efectivo.', 400);
+    assert(
+      !(
+        await db.query('SELECT 1 FROM delivery_blocked_phones WHERE phone=$1 AND blocked', [
+          phone.data,
+        ])
+      ).rowCount,
+      'PHONE_BLOCKED',
+      'No podemos recibir tu pedido en línea. Comunícate con la tienda.',
+      403,
+    );
+    const open = (
+      await db.query(
+        `SELECT count(*)::int AS n FROM delivery_orders o WHERE phone=$1 AND status IN ('new','preparing','ready','on_way','outside')`,
+        [phone.data],
+      )
+    ).rows[0].n;
+    assert(
+      open < MAX_OPEN_PER_PHONE,
+      'TOO_MANY_ORDERS',
+      'Ya tienes varios pedidos en camino. Espera a recibir uno para hacer otro.',
+      409,
+    );
+    const catalog = await catalogOf(db, s),
+      offer = await offers(
+        db,
+        p.items.flatMap((i) => catalog.get(i.product_id) ?? []),
+      );
+    let total = 0;
+    const lines = p.items.map((i) => {
+      const o = offer.get(i.product_id),
+        product = catalog.get(i.product_id);
+      assert(
+        o && product && o.available !== 'no' && i.quantity_milli <= o.max_milli,
+        'NOT_AVAILABLE',
+        o
+          ? `Ya no hay suficiente «${o.description}». Revisa tu pedido.`
+          : 'Un producto de tu pedido ya no está a la venta. Revisa tu pedido.',
+        409,
+      );
+      assert(
+        o.bulk || i.quantity_milli % 1000 === 0,
+        'INVALID_QUANTITY',
+        'Pide piezas enteras.',
+        400,
+      );
+      const unit = unitCents(o, i.quantity_milli),
+        amount = lineCents(i.quantity_milli, unit);
+      total += amount;
+      return { product, quantity: i.quantity_milli, unit, amount };
+    });
+    assert(
+      total >= s.min_order_cents,
+      'MINIMUM',
+      `El pedido mínimo es de $${(s.min_order_cents / 100).toFixed(2)}, sin contar el envío.`,
+      400,
+    );
+    total += colony.fee_cents;
+    assert(
+      total === p.total_cents,
+      'PRICE_CHANGED',
+      'Cambió un precio mientras hacías tu pedido. Revisa el nuevo total.',
+      409,
+    );
+    assert(
+      p.payment === 'card' || p.pays_with_cents === null || p.pays_with_cents >= total,
+      'INVALID_PAYMENT',
+      'La cantidad con la que pagas no cubre el total.',
+      400,
+    );
+    const id = randomUUID();
+    await db.query('UPDATE delivery_settings SET next_number=next_number+1 WHERE branch_id=$1', [
+      s.branch_id,
+    ]);
+    await db.query(
+      `INSERT INTO delivery_orders(branch_id,id,number,token_hash,courier_token,customer_name,phone,colony,street,house_number,reference,note,payment,pays_with_cents,fee_cents,total_cents)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+      [
+        s.branch_id,
+        id,
+        number,
+        hash,
+        randomBytes(32).toString('base64url'),
+        p.customer_name,
+        phone.data,
+        colony.name,
+        p.street,
+        p.house_number,
+        p.reference,
+        p.note,
+        p.payment,
+        p.payment === 'cash' ? p.pays_with_cents : null,
+        colony.fee_cents,
+        total,
+      ],
+    );
+    await saveLines(db, s.branch_id, id, lines);
+    await event(db, s.branch_id, id, 'new', 'customer');
+    return customerView(db, id);
+  });
+  res.status(201).json(result);
+});
+type NewLine = { product: Indexed; quantity: number; unit: number; amount: number };
+const saveLines = (
+  db: pg.PoolClient,
+  branch: string,
+  order: string,
+  lines: NewLine[],
+  from = 0,
+  requested = true,
+) =>
+  db.query(
+    `INSERT INTO delivery_order_items(branch_id,order_id,line,product_id,clave,description,bulk,requested_milli,quantity_milli,unit_price_cents,total_cents)
+     SELECT $1,$2,* FROM unnest($3::int[],$4::uuid[],$5::text[],$6::text[],$7::boolean[],$8::bigint[],$9::bigint[],$10::bigint[],$11::bigint[])`,
+    [
+      branch,
+      order,
+      lines.map((_, i) => from + i + 1),
+      lines.map((l) => l.product.id),
+      lines.map((l) => l.product.clave),
+      lines.map((l) => l.product.description),
+      lines.map((l) => l.product.bulk),
+      lines.map((l) => (requested ? l.quantity : 0)),
+      lines.map((l) => l.quantity),
+      lines.map((l) => l.unit),
+      lines.map((l) => l.amount),
+    ],
+  );
+async function customerView(db: pg.PoolClient, id: string) {
+  const order = (await db.query(`SELECT ${orderColumns} FROM delivery_orders o WHERE id=$1`, [id]))
+    .rows[0];
+  const { sale_id: _, ...visible } = order;
+  return {
+    ...visible,
+    items: (await itemsOf(db, [id])).get(id)!.map(({ clave: _c, ...item }) => item),
+    // Who did it inside the store is not published.
+    events: (await eventsOf(db, [id]))
+      .get(id)!
+      .map(({ kind, note, occurred_at }) => ({ kind, note, occurred_at })),
+  };
+}
+async function customerOrder(db: pg.PoolClient, req: express.Request) {
+  const order = (
+    await db.query('SELECT * FROM delivery_orders WHERE token_hash=$1 FOR UPDATE', [
+      digest(bearer(req, 'Order')),
+    ])
+  ).rows[0];
+  assert(order, 'NOT_FOUND', 'No encontramos ese pedido.', 404);
+  return order;
+}
+publicDelivery.get('/:slug/order', async (req, res) => {
+  const s = await store(req.params.slug, false),
+    hash = digest(bearer(req, 'Order'));
+  res.json(
+    await transaction(s.branch_id, async (db) => {
+      const order = (await db.query('SELECT id FROM delivery_orders WHERE token_hash=$1', [hash]))
+        .rows[0];
+      assert(order, 'NOT_FOUND', 'No encontramos ese pedido.', 404);
+      return customerView(db, order.id);
+    }),
+  );
+});
+publicDelivery.post('/:slug/order/cancel', async (req, res) => {
+  const s = await store(req.params.slug, false);
+  res.json(
+    await transaction(s.branch_id, async (db) => {
+      const order = await customerOrder(db, req);
+      if (order.status === 'cancelled') return customerView(db, order.id);
+      assert(
+        order.status === 'new' || (order.needs_approval && order.status === 'preparing'),
+        'VERSION_CONFLICT',
+        'La tienda ya está con tu pedido. Llama para cancelarlo.',
+        409,
+      );
+      await db.query(
+        "UPDATE delivery_orders SET status='cancelled',needs_approval=false,updated_at=now() WHERE id=$1",
+        [order.id],
+      );
+      await event(db, s.branch_id, order.id, 'cancelled', 'customer', 'Cancelado por el cliente');
+      return customerView(db, order.id);
+    }),
+  );
+});
+// The customer accepts exactly what they were shown.
+publicDelivery.post('/:slug/order/approve', async (req, res) => {
+  const s = await store(req.params.slug, false),
+    { version } = z.object({ version: z.iso.datetime() }).parse(req.body);
+  res.json(
+    await transaction(s.branch_id, async (db) => {
+      const order = await customerOrder(db, req);
+      // The answer to a previous tap was lost.
+      if (!order.needs_approval && order.status !== 'cancelled') return customerView(db, order.id);
+      assert(order.needs_approval && sameVersion(order, version), 'VERSION_CONFLICT', CHANGED, 409);
+      await db.query(
+        'UPDATE delivery_orders SET needs_approval=false,updated_at=now() WHERE id=$1',
+        [order.id],
+      );
+      await event(db, s.branch_id, order.id, 'approved', 'customer');
+      return customerView(db, order.id);
+    }),
+  );
+});
+
+// ───────────── Whoever delivers it, from the QR code ─────────────
+async function courierView(db: pg.PoolClient, s: Settings, id: string) {
+  const o = (await db.query(`SELECT ${orderColumns} FROM delivery_orders o WHERE id=$1`, [id]))
+    .rows[0];
+  const base = {
+    number: o.number,
+    status: o.status,
+    store: s.branch_name,
+    store_phone: s.phone,
+    payment: o.payment,
+    total_cents: o.total_cents,
+    pays_with_cents: o.pays_with_cents,
+  };
+  // Once it is delivered or closed, the QR no longer shows whose house it was.
+  if (!courierMoves[o.status as OrderStatus]) return base;
+  return {
+    ...base,
+    customer_name: o.customer_name,
+    phone: o.phone,
+    colony: o.colony,
+    street: o.street,
+    house_number: o.house_number,
+    reference: o.reference,
+    note: o.note,
+    items: (await itemsOf(db, [id]))
+      .get(id)!
+      .filter((i) => i.quantity_milli > 0)
+      .map(({ description, bulk, quantity_milli }) => ({ description, bulk, quantity_milli })),
+  };
+}
+async function courierOrder(db: pg.PoolClient, req: express.Request, lock = '') {
+  const order = (
+    await db.query(`SELECT * FROM delivery_orders WHERE courier_token=$1 ${lock}`, [
+      bearer(req, 'Courier'),
+    ])
+  ).rows[0];
+  assert(order, 'NOT_FOUND', 'No encontramos ese pedido.', 404);
+  return order;
+}
+publicDelivery.get('/:slug/delivery', async (req, res) => {
+  const s = await store(req.params.slug, false);
+  res.json(
+    await transaction(s.branch_id, async (db) =>
+      courierView(db, s, (await courierOrder(db, req)).id),
+    ),
+  );
+});
+publicDelivery.post('/:slug/delivery/status', async (req, res) => {
+  const s = await store(req.params.slug, false),
+    p = z
+      .object({
+        status: z.enum(['on_way', 'outside', 'delivered', 'failed']),
+        reason: line(200).default(''),
+      })
+      .parse(req.body);
+  res.json(
+    await transaction(s.branch_id, async (db) => {
+      const order = await courierOrder(db, req, 'FOR UPDATE');
+      if (order.status !== p.status) {
+        await move(db, order, p.status, courierMoves[order.status as OrderStatus], p.reason);
+        await event(db, s.branch_id, order.id, p.status, 'courier', p.reason);
+      }
+      return courierView(db, s, order.id);
+    }),
+  );
+});
+
+// ───────────── The store ─────────────
+export const delivery = express.Router();
+const branchBody = z.object({ branch_id: z.string().optional() });
+async function settingsOf(db: Pick<pg.PoolClient, 'query'>, branch: string) {
+  return (
+    await db.query(
+      `SELECT ${settingColumns} FROM delivery_settings s JOIN branches b ON b.id=s.branch_id WHERE s.branch_id=$1`,
+      [branch],
+    )
+  ).rows[0] as Settings | undefined;
+}
+// Open orders, those whose money has not reached a register, and the ones closed in the last day.
+delivery.get('/orders', async (req, res) => {
+  const user = await identity(req.headers.authorization),
+    branch = await context(user, req.query.branch_id as string, true);
+  res.json(
+    await transaction(branch.id, async (db) => {
+      const s = (await deliveryReady(db)) ? await settingsOf(db, branch.id) : undefined;
+      if (!s) return { enabled: false, paused: false, orders: [] };
+      const orders = (
+        await db.query(
+          `SELECT ${orderColumns},o.courier_token,
+             (SELECT count(*)::int FROM delivery_orders p WHERE p.phone=o.phone AND p.status='delivered' AND p.id<>o.id) AS previous_orders,
+             EXISTS(SELECT 1 FROM delivery_blocked_phones k WHERE k.phone=o.phone AND k.blocked) AS blocked
+           FROM delivery_orders o WHERE ${HOLDS_STOCK} OR o.updated_at>now()-interval '24 hours'
+           ORDER BY o.number LIMIT 300`,
+        )
+      ).rows;
+      const ids = orders.map((o) => o.id),
+        items = await itemsOf(db, ids),
+        events = await eventsOf(db, ids);
+      return {
+        enabled: s.enabled,
+        paused: s.paused,
+        slug: s.slug,
+        card: s.card,
+        orders: orders.map(({ courier_token, ...o }) => ({
+          ...o,
+          // Only while there is something to deliver.
+          courier_token: courierMoves[o.status as OrderStatus] ? courier_token : null,
+          items: items.get(o.id),
+          events: events.get(o.id),
+        })),
+      };
+    }),
+  );
+});
+async function storeOrder(db: pg.PoolClient, id: string) {
+  const order = (await db.query('SELECT * FROM delivery_orders WHERE id=$1 FOR UPDATE', [id]))
+    .rows[0];
+  assert(order, 'NOT_FOUND', 'El pedido no existe en esta sucursal.', 404);
+  return order;
+}
+const statuses = Object.keys(storeMoves) as [OrderStatus, ...OrderStatus[]];
+delivery.post('/orders/:id/status', async (req, res) => {
+  const user = await identity(req.headers.authorization),
+    p = branchBody
+      .extend({
+        // What the person was looking at, so two cashiers do not step on each other.
+        from: z.enum(statuses),
+        status: z.enum(statuses),
+        reason: line(200).default(''),
+      })
+      .parse(req.body);
+  const branch = await context(user, p.branch_id),
+    id = z.uuid().parse(req.params.id);
+  await transaction(branch.id, async (db) => {
+    const order = await storeOrder(db, id);
+    if (order.status === p.status) return;
+    assert(order.status === p.from, 'VERSION_CONFLICT', CHANGED, 409);
+    await move(db, order, p.status, storeMoves[p.from], p.reason);
+    await event(db, branch.id, id, p.status, 'store', p.reason, user.id);
+    if (NEEDS_REASON.includes(p.status))
+      await writeAudit(db, branch.id, user.id, 'order.status', {
+        number: order.number,
+        status: p.status,
+        reason: p.reason,
+      });
+  });
+  res.json({ ok: true });
+});
+// What was really found and weighed. Anything the customer did not ask for, or a noticeably higher
+// total, waits until they accept it (on their phone, or by telephone with the cashier).
+delivery.post('/orders/:id/items', async (req, res) => {
+  const user = await identity(req.headers.authorization),
+    p = branchBody
+      .extend({
+        // updated_at of the order that was being edited.
+        version: z.iso.datetime(),
+        confirmed_by_phone: z.boolean().default(false),
+        items: z
+          .array(
+            z.object({
+              product_id: z.uuid(),
+              quantity_milli: z.number().int().min(0).max(9_999_000),
+            }),
+          )
+          .min(1)
+          .max(MAX_LINES * 2)
+          .refine((items) => new Set(items.map((i) => i.product_id)).size === items.length),
+      })
+      .parse(req.body);
+  const branch = await context(user, p.branch_id),
+    id = z.uuid().parse(req.params.id);
+  const result = await transaction(branch.id, async (db) => {
+    const order = await storeOrder(db, id);
+    assert(
+      ['new', 'preparing'].includes(order.status) && sameVersion(order, p.version),
+      'VERSION_CONFLICT',
+      CHANGED,
+      409,
+    );
+    const old = new Map<string, any>(
+      (await itemsOf(db, [id])).get(id)!.map((i) => [i.product_id, i]),
+    );
+    const current = new Map(
+      (
+        await db.query(
+          'SELECT id,clave,description,bulk,price_cents::int AS price,wholesale,active FROM products WHERE id=ANY($1::uuid[])',
+          [p.items.map((i) => i.product_id)],
+        )
+      ).rows.map((r) => [r.id, r]),
+    );
+    const added: NewLine[] = [];
+    let total = Number(order.fee_cents),
+      pieces = 0,
+      asks = false;
+    const wanted = new Map(p.items.map((i) => [i.product_id, i.quantity_milli]));
+    for (const i of old.values())
+      if (!wanted.has(i.product_id)) wanted.set(i.product_id, i.quantity_milli);
+    for (const [productId, quantity] of wanted) {
+      const was = old.get(productId),
+        product = current.get(productId) ?? was;
+      assert(product, 'NOT_FOUND', 'Un producto no existe en esta sucursal.', 404);
+      assert(
+        product.bulk || quantity % 1000 === 0,
+        'INVALID_QUANTITY',
+        `«${product.description}» se vende en piezas enteras.`,
+        400,
+      );
+      if (quantity) pieces++;
+      if (was) {
+        // The price they saw stays, unless a different quantity reaches or leaves wholesale.
+        const unit =
+          was.quantity_milli === quantity || !quantity || !current.has(productId)
+            ? was.unit_price_cents
+            : unitCents(product, quantity) || was.unit_price_cents;
+        const amount = lineCents(quantity, unit);
+        total += amount;
+        if (was.quantity_milli === quantity) continue;
+        // Weighing never gives the exact kilos; pieces, or taking a product off, are a change.
+        if (!was.bulk || !quantity) asks = true;
+        await db.query(
+          'UPDATE delivery_order_items SET quantity_milli=$3,unit_price_cents=$4,total_cents=$5 WHERE order_id=$1 AND product_id=$2',
+          [id, productId, quantity, unit, amount],
+        );
+      } else if (quantity) {
+        assert(
+          product.active && product.price > 0,
+          'NOT_FOUND',
+          `«${product.description}» no está a la venta.`,
+          400,
+        );
+        const unit = unitCents(product, quantity),
+          amount = lineCents(quantity, unit);
+        total += amount;
+        asks = true;
+        added.push({ product, quantity, unit, amount });
+      }
+    }
+    assert(
+      pieces,
+      'EMPTY_ORDER',
+      'El pedido no puede quedar vacío. Si no hay nada, recházalo o cancélalo.',
+      400,
+    );
+    if (added.length) await saveLines(db, branch.id, id, added, old.size, false);
+    if (total > Number(order.total_cents) * 1.1) asks = true;
+    const waits = (asks || order.needs_approval) && !p.confirmed_by_phone;
+    await db.query(
+      `UPDATE delivery_orders SET total_cents=$2,needs_approval=$3,status='preparing',updated_at=now() WHERE id=$1`,
+      [id, total, waits],
+    );
+    if (order.status === 'new') await event(db, branch.id, id, 'preparing', 'store', '', user.id);
+    await event(
+      db,
+      branch.id,
+      id,
+      waits ? 'changed' : asks ? 'approved_by_phone' : 'weighed',
+      'store',
+      '',
+      user.id,
+    );
+    await writeAudit(db, branch.id, user.id, 'order.items', {
+      number: order.number,
+      before_cents: Number(order.total_cents),
+      after_cents: total,
+    });
+    return { total_cents: total, needs_approval: waits };
+  });
+  res.json(result);
+});
+// The money reached a register: the order becomes a sale of that cashier's shift, which is also
+// what takes the products out of the inventory.
+delivery.post('/orders/:id/settle', async (req, res) => {
+  const user = await identity(req.headers.authorization),
+    p = branchBody
+      .extend({ payment: z.enum(['cash', 'card']), total_cents: z.number().int() })
+      .parse(req.body);
+  const branch = await context(user, p.branch_id),
+    id = z.uuid().parse(req.params.id),
+    session = digest(req.headers.authorization!.slice(7));
+  await transaction(branch.id, async (db) => {
+    const order = await storeOrder(db, id);
+    if (order.sale_id) return;
+    assert(
+      order.status === 'delivered' && Number(order.total_cents) === p.total_cents,
+      'VERSION_CONFLICT',
+      CHANGED,
+      409,
+    );
+    const register = (
+      await db.query(
+        'SELECT register_number FROM register_leases WHERE session_hash=$1 AND branch_id=$2',
+        [session, branch.id],
+      )
+    ).rows[0]?.register_number;
+    assert(register, 'REGISTER_REQUIRED', 'Selecciona tu caja para recibir el dinero.', 409);
+    const sale = randomUUID(),
+      items = (await itemsOf(db, [id])).get(id)!.filter((i) => i.quantity_milli > 0);
+    await recordSale(
+      db,
+      branch,
+      {
+        actor_user_id: user.id,
+        occurred_at: new Date().toISOString(),
+        payload: {
+          id: sale,
+          payment: p.payment,
+          register_number: String(register),
+          items: JSON.stringify(
+            items.map((i) => [i.product_id, i.quantity_milli, i.unit_price_cents]),
+          ),
+          total_cents: String(order.total_cents),
+          received_cents: String(order.total_cents),
+        },
+      },
+      BigInt(order.fee_cents),
+    );
+    await db.query(
+      'UPDATE delivery_orders SET sale_id=$2,payment=$3,updated_at=now() WHERE id=$1',
+      [id, sale, p.payment],
+    );
+    await event(db, branch.id, id, 'settled', 'store', '', user.id);
+    await writeAudit(db, branch.id, user.id, 'order.settle', {
+      number: order.number,
+      total_cents: Number(order.total_cents),
+      payment: p.payment,
+      register_number: register,
+    });
+  });
+  res.json({ ok: true });
+});
+delivery.post('/orders/pause', async (req, res) => {
+  const user = await identity(req.headers.authorization),
+    p = branchBody.extend({ paused: z.boolean() }).parse(req.body);
+  const branch = await context(user, p.branch_id);
+  await transaction(branch.id, async (db) => {
+    const done = await db.query(
+      'UPDATE delivery_settings SET paused=$2 WHERE branch_id=$1 AND paused<>$2',
+      [branch.id, p.paused],
+    );
+    if (done.rowCount)
+      await writeAudit(db, branch.id, user.id, 'order.pause', { paused: p.paused });
+  });
+  res.json({ ok: true });
+});
+delivery.post('/orders/block', async (req, res) => {
+  const user = await identity(req.headers.authorization),
+    p = branchBody.extend({ phone: phoneSchema, blocked: z.boolean() }).parse(req.body);
+  const branch = await context(user, p.branch_id);
+  await transaction(branch.id, async (db) => {
+    await db.query(
+      `INSERT INTO delivery_blocked_phones(branch_id,phone,blocked,user_id) VALUES($1,$2,$3,$4)
+       ON CONFLICT(branch_id,phone) DO UPDATE SET blocked=EXCLUDED.blocked,user_id=EXCLUDED.user_id,updated_at=now()`,
+      [branch.id, p.phone, p.blocked, user.id],
+    );
+    await writeAudit(db, branch.id, user.id, 'order.block', {
+      phone: p.phone,
+      blocked: p.blocked,
+    });
+  });
+  res.json({ ok: true });
+});
+
+const DEFAULT_PRIVACY =
+  'Usamos tu nombre, teléfono y dirección solo para preparar, entregar y cobrar tu pedido, y para comunicarnos contigo sobre él. No los compartimos con nadie más. Para consultar, corregir o eliminar tus datos, comunícate con la tienda.';
+delivery.get('/orders/settings', async (req, res) => {
+  const user = await identity(req.headers.authorization);
+  admin(user);
+  const branch = await context(user, req.query.branch_id as string, true);
+  res.json(
+    await transaction(branch.id, async (db) => {
+      assert(await deliveryReady(db), 'SCHEMA_NOT_READY', 'Los pedidos aún no están disponibles.');
+      const saved = await settingsOf(db, branch.id);
+      return {
+        saved: !!saved,
+        settings: saved ?? {
+          enabled: false,
+          paused: false,
+          slug: fold(branch.name)
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-|-$/g, '')
+            .slice(0, 40),
+          phone: '',
+          colonies: [],
+          min_order_cents: 0,
+          opens: '09:00',
+          closes: '21:00',
+          weekdays: [0, 1, 2, 3, 4, 5, 6],
+          card: false,
+          excluded_words: DEFAULT_EXCLUDED,
+          privacy_notice: DEFAULT_PRIVACY,
+        },
+        blocked: (
+          await db.query(
+            'SELECT phone FROM delivery_blocked_phones WHERE blocked ORDER BY updated_at DESC LIMIT 200',
+          )
+        ).rows.map((r) => r.phone),
+        // Products that were never counted are offered as «por confirmar».
+        uncounted: (
+          await db.query(
+            'SELECT count(*)::int AS n FROM products p WHERE active AND price_cents>0 AND NOT EXISTS(SELECT 1 FROM inventory_counts c WHERE c.product_id=p.id)',
+          )
+        ).rows[0].n,
+      };
+    }),
+  );
+});
+// Which products some restricted words leave out, to check them before saving.
+delivery.post('/orders/settings/restricted', async (req, res) => {
+  const user = await identity(req.headers.authorization);
+  admin(user);
+  const p = branchBody.extend({ words: z.string().max(3000) }).parse(req.body),
+    branch = await context(user, p.branch_id);
+  res.json(
+    await transaction(branch.id, async (db) => {
+      const out = excluder(p.words);
+      const hidden = indexProducts(
+        (
+          await db.query(
+            `SELECT id,clave,description,category,department,price_cents::int AS price,bulk,wholesale,0 AS sold
+             FROM products WHERE active AND price_cents>0 ORDER BY description`,
+          )
+        ).rows,
+      ).filter(out);
+      return { count: hidden.length, products: hidden.slice(0, 300).map((h) => h.description) };
+    }),
+  );
+});
+delivery.post('/orders/settings', async (req, res) => {
+  const user = await identity(req.headers.authorization);
+  admin(user);
+  const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+  const p = branchBody
+    .extend({
+      enabled: z.boolean(),
+      slug: z.string().trim().toLowerCase(),
+      phone: z.string().max(30),
+      colonies: z
+        .array(
+          z.object({
+            name: line(80).pipe(z.string().min(1)),
+            fee_cents: z.number().int().min(0).max(100_000),
+          }),
+        )
+        .max(100),
+      min_order_cents: z.number().int().min(0).max(1_000_000),
+      opens: time,
+      closes: time,
+      weekdays: z.array(z.number().int().min(0).max(6)).max(7),
+      card: z.boolean(),
+      excluded_words: z.string().max(3000),
+      privacy_notice: z.string().trim().max(5000),
+    })
+    .strict()
+    .parse(req.body);
+  const branch = await context(user, p.branch_id),
+    phone = phoneOf(p.phone);
+  assert(
+    /^[a-z0-9-]{3,40}$/.test(p.slug),
+    'INVALID_SLUG',
+    'La dirección lleva de 3 a 40 letras sin acentos, números o guiones.',
+    400,
+  );
+  assert(
+    p.opens < p.closes,
+    'INVALID_HOURS',
+    'La hora de cierre va después de la de apertura.',
+    400,
+  );
+  assert(
+    new Set(p.colonies.map((c) => fold(c.name))).size === p.colonies.length,
+    'INVALID_COLONY',
+    'Hay una colonia repetida.',
+    400,
+  );
+  assert(!phone || /^\d{10}$/.test(phone), 'INVALID_PHONE', 'El teléfono lleva 10 dígitos.', 400);
+  assert(
+    !p.enabled || (phone && p.colonies.length && p.weekdays.length && p.privacy_notice),
+    'INCOMPLETE',
+    'Para activar los pedidos falta el teléfono de la tienda, al menos una colonia, un día y el aviso de privacidad.',
+    400,
+  );
+  await transaction(branch.id, async (db) => {
+    assert(await deliveryReady(db), 'SCHEMA_NOT_READY', 'Los pedidos aún no están disponibles.');
+    const taken = (
+      await db.query('SELECT 1 FROM delivery_settings WHERE slug=$1 AND branch_id<>$2', [
+        p.slug,
+        branch.id,
+      ])
+    ).rowCount;
+    assert(!taken, 'SLUG_TAKEN', 'Otra sucursal ya usa esa dirección.', 409);
+    await db.query(
+      `INSERT INTO delivery_settings(branch_id,enabled,slug,phone,colonies,min_order_cents,opens,closes,weekdays,card,excluded_words,privacy_notice,updated_by)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+       ON CONFLICT(branch_id) DO UPDATE SET enabled=EXCLUDED.enabled,slug=EXCLUDED.slug,phone=EXCLUDED.phone,
+         colonies=EXCLUDED.colonies,min_order_cents=EXCLUDED.min_order_cents,opens=EXCLUDED.opens,closes=EXCLUDED.closes,
+         weekdays=EXCLUDED.weekdays,card=EXCLUDED.card,excluded_words=EXCLUDED.excluded_words,
+         privacy_notice=EXCLUDED.privacy_notice,updated_by=EXCLUDED.updated_by,updated_at=now()`,
+      [
+        branch.id,
+        p.enabled,
+        p.slug,
+        phone,
+        JSON.stringify(p.colonies),
+        p.min_order_cents,
+        p.opens,
+        p.closes,
+        p.weekdays,
+        p.card,
+        p.excluded_words,
+        p.privacy_notice,
+        user.id,
+      ],
+    );
+    await writeAudit(db, branch.id, user.id, 'order.settings', {
+      enabled: p.enabled,
+      slug: p.slug,
+      colonies: p.colonies.length,
+      min_order_cents: p.min_order_cents,
+      opens: p.opens,
+      closes: p.closes,
+    });
+  });
+  res.json({ ok: true });
+});

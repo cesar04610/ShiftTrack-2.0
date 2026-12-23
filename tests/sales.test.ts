@@ -156,7 +156,7 @@ test('precio al público: suma IEPS 8% e IVA 16% y redondea a centavos', () => {
   a.equal(publicPrice(17_500_000n, false, false).uneven, false);
 });
 
-test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 1, precio de compra, granel e impuestos', () => {
+test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 1, precio de compra, granel, impuestos y existencia', () => {
   const parsed = parseCatalog(
     sicarFile([
       ...[
@@ -183,6 +183,7 @@ test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 
       wholesale: [],
       category: '',
       department: '',
+      stock_milli: 5000,
     },
     {
       clave: '1000',
@@ -196,6 +197,7 @@ test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 
       wholesale: [],
       category: '',
       department: '',
+      stock_milli: 5000,
     },
     {
       clave: '500',
@@ -209,6 +211,7 @@ test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 
       wholesale: [],
       category: '',
       department: '',
+      stock_milli: 5000,
     },
   ]);
   a.equal(parsed.unpriced, 1);

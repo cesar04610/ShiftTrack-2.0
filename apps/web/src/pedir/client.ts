@@ -1,0 +1,124 @@
+import { lineCents, money, unitCents } from '../../../../packages/domain/index.js';
+
+export type Offer = {
+  id: string;
+  description: string;
+  price: number;
+  bulk: boolean;
+  wholesale: [number, number][];
+  available: 'yes' | 'ask' | 'no';
+  max_milli: number;
+};
+export type StoreInfo = {
+  enabled: boolean;
+  name: string;
+  phone: string;
+  open: boolean;
+  paused: boolean;
+  opens: string;
+  closes: string;
+  weekdays: number[];
+  colonies: { name: string; fee_cents: number }[];
+  min_order_cents: number;
+  card: boolean;
+  privacy_notice: string;
+};
+export type OrderItem = {
+  line: number;
+  product_id: string;
+  description: string;
+  bulk: boolean;
+  requested_milli: number;
+  quantity_milli: number;
+  total_cents: number;
+};
+export type Order = {
+  id: string;
+  number: number;
+  status: string;
+  needs_approval: boolean;
+  colony: string;
+  street: string;
+  house_number: string;
+  payment: 'cash' | 'card';
+  pays_with_cents: number | null;
+  fee_cents: number;
+  total_cents: number;
+  created_at: string;
+  updated_at: string;
+  items: OrderItem[];
+  events: { kind: string; note: string; occurred_at: string }[];
+};
+export class CallError extends Error {
+  constructor(
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+export async function call(slug: string, path: string, body?: unknown, authorization?: string) {
+  let response: Response, result: any;
+  try {
+    response = await fetch(`/api/v1/public/${encodeURIComponent(slug)}${path}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authorization ? { Authorization: authorization } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(20_000),
+    });
+    result = await response.json();
+  } catch {
+    throw new CallError('NETWORK', 'No hay conexión. Revisa tu Internet e intenta de nuevo.');
+  }
+  if (!response.ok) {
+    if (response.status >= 500)
+      throw new CallError('NETWORK', 'La tienda no pudo responder. Intenta de nuevo.');
+    throw new CallError(result.code, result.message);
+  }
+  return result;
+}
+export const pesos = (cents: number) => money(String(cents));
+export const amountOf = (o: Offer, milli: number) => lineCents(milli, unitCents(o, milli));
+export const quantityText = (milli: number, bulk: boolean) =>
+  bulk
+    ? milli < 1000
+      ? `${milli} g`
+      : `${Number((milli / 1000).toFixed(3))} kg`
+    : String(milli / 1000);
+export const hour = (iso: string) =>
+  new Intl.DateTimeFormat('es-MX', { timeStyle: 'short' }).format(new Date(iso));
+export const phoneText = (phone: string) => phone.replace(/^(\d{3})(\d{3})(\d{4})$/, '$1 $2 $3');
+
+// The cart, the address and the orders stay on this phone.
+export function read<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+export function write(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* Navegación privada: el pedido sigue mientras la página esté abierta. */
+  }
+}
+export function newToken() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+export function paintStore(name: string) {
+  document.documentElement.dataset.store = /madeira/i.test(name)
+    ? 'madeira'
+    : /quates|cuates/i.test(name)
+      ? 'quates'
+      : '';
+}

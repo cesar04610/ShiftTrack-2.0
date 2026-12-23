@@ -37,6 +37,19 @@ export function money(value: string | bigint): string {
     abs = n < 0n ? -n : n;
   return `${n < 0n ? '-' : ''}$${(abs / 100n).toLocaleString('es-MX')}.${(abs % 100n).toString().padStart(2, '0')}`;
 }
+// Quantities are thousandths: 1000 is one piece or one kilo.
+export const lineCents = (quantityMilli: number, unitCents: number) =>
+  Math.floor((quantityMilli * unitCents + 500) / 1000);
+// The price of each unit in a line: from the wholesale units on, the whole line is charged at that
+// price, as in SICAR. A wholesale price left above the normal one is never charged.
+export const unitCents = (
+  product: { price: number; wholesale: [number, number][] },
+  quantityMilli: number,
+) =>
+  Math.min(
+    product.price,
+    product.wholesale.filter(([units]) => quantityMilli >= units).at(-1)?.[1] ?? product.price,
+  );
 export function localTime(instant: string | Date, zone: string) {
   const p = new Intl.DateTimeFormat('en-CA', {
     timeZone: zone,
@@ -194,6 +207,12 @@ export const auditActions: Record<string, string> = {
   'user.delete': 'Usuario eliminado',
   'register.release': 'Caja liberada',
   'branch.deactivate': 'Sucursal eliminada',
+  'order.settings': 'Configuración de pedidos a domicilio',
+  'order.pause': 'Pedidos a domicilio pausados o reanudados',
+  'order.status': 'Avance de pedido a domicilio',
+  'order.items': 'Pedido a domicilio modificado',
+  'order.settle': 'Pedido a domicilio cobrado',
+  'order.block': 'Teléfono bloqueado o desbloqueado para pedidos',
 };
 
 // Entries this long before a schedule starts count as arriving for it (same rule as the alerts).

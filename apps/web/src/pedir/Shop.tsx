@@ -1,0 +1,726 @@
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { Check, ChevronLeft, Mic, Minus, Phone, Plus, Search, ShoppingBasket } from 'lucide-react';
+import {
+  amountOf,
+  call,
+  CallError,
+  newToken,
+  paintStore,
+  pesos,
+  phoneText,
+  quantityText,
+  read,
+  write,
+  type Offer,
+  type Order,
+  type StoreInfo,
+} from './client';
+import Tracking from './Tracking';
+
+type CartLine = { offer: Offer; milli: number };
+type Option = Offer & { quantity_milli: number; choose_weight: boolean };
+type Ask = { text: string; options: Option[] };
+type Profile = {
+  name: string;
+  phone: string;
+  colony: string;
+  street: string;
+  house: string;
+  reference: string;
+};
+type Sent = { token: string; number: number; at: string };
+const blank: Profile = { name: '', phone: '', colony: '', street: '', house: '', reference: '' };
+const DAYS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+const STEP = 250;
+
+export function Stepper({
+  offer,
+  milli,
+  onChange,
+}: {
+  offer: Offer;
+  milli: number;
+  onChange: (milli: number) => void;
+}) {
+  const step = offer.bulk ? STEP : 1000;
+  // After an odd weight (20 pesos of ham) the buttons go to the next quarter of a kilo.
+  const less = Math.max(0, (Math.ceil(milli / step) - 1) * step),
+    more = Math.min(offer.max_milli, (Math.floor(milli / step) + 1) * step);
+  return (
+    <div className="stepper" role="group" aria-label={`Cantidad de ${offer.description}`}>
+      <button type="button" aria-label="Menos" onClick={() => onChange(less)}>
+        <Minus size={20} />
+      </button>
+      <output>{quantityText(milli, offer.bulk)}</output>
+      <button
+        type="button"
+        aria-label="Más"
+        disabled={milli >= offer.max_milli}
+        onClick={() => onChange(more)}
+      >
+        <Plus size={20} />
+      </button>
+    </div>
+  );
+}
+
+// The browser's own dictation. Where it does not exist, the microphone of the keyboard works.
+function useDictation(onText: (text: string, done: boolean) => void) {
+  const Recognition =
+    (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition || null;
+  const [listening, setListening] = useState(false),
+    [error, setError] = useState('');
+  const session = useRef<any>(null),
+    heard = useRef(onText);
+  heard.current = onText;
+  useEffect(() => () => session.current?.abort(), []);
+  function toggle() {
+    if (listening) return session.current?.stop();
+    setError('');
+    const r = new Recognition();
+    session.current = r;
+    r.lang = 'es-MX';
+    r.interimResults = true;
+    r.continuous = false;
+    let text = '';
+    r.onresult = (event: any) => {
+      text = Array.from(event.results as any[], (x: any) => x[0].transcript).join(' ');
+      heard.current(text, false);
+    };
+    r.onerror = (event: any) => {
+      if (event.error === 'aborted') return;
+      setError(
+        event.error === 'not-allowed'
+          ? 'Permite el micrófono para dictar tu pedido, o escríbelo.'
+          : event.error === 'no-speech'
+            ? 'No se escuchó nada. Toca el micrófono y vuelve a decirlo.'
+            : 'No se pudo usar el dictado. Escribe tu pedido.',
+      );
+    };
+    r.onend = () => {
+      setListening(false);
+      if (text) heard.current(text, true);
+    };
+    setListening(true);
+    try {
+      r.start();
+    } catch {
+      setListening(false);
+    }
+  }
+  return { available: !!Recognition, listening, error, toggle };
+}
+
+export default function Shop({ slug }: { slug: string }) {
+  const key = (name: string) => `mostrador-pedidos-${slug}-${name}`;
+  const [store, setStore] = useState<StoreInfo | null>(null),
+    [failed, setFailed] = useState<CallError | null>(null),
+    [cart, setCart] = useState<CartLine[]>(() => read(key('cart'), [])),
+    [sent, setSent] = useState<Sent[]>(() => read(key('orders'), [])),
+    [view, setView] = useState<'shop' | 'cart' | { token: string }>(() => {
+      const last = read<Sent[]>(key('orders'), []).at(-1);
+      // Coming back to the page with an order on its way opens the order.
+      return last && Date.now() - Date.parse(last.at) < 6 * 3600_000 && !read(key('seen'), false)
+        ? { token: last.token }
+        : 'shop';
+    }),
+    [text, setText] = useState(''),
+    [asks, setAsks] = useState<Ask[] | null>(null),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState('');
+  const box = useId(),
+    results = useRef<HTMLDivElement>(null);
+  const load = useCallback(() => {
+    call(slug, '')
+      .then((s) => {
+        setStore(s);
+        setFailed(null);
+        paintStore(s.name);
+        document.title = `${s.name} · Pedidos a domicilio`;
+      })
+      .catch(setFailed);
+  }, [slug]);
+  useEffect(() => {
+    load();
+    const timer = setInterval(() => document.visibilityState === 'visible' && load(), 60_000);
+    return () => clearInterval(timer);
+  }, [load]);
+  useEffect(() => write(key('cart'), cart), [cart]);
+  useEffect(() => write(key('orders'), sent.slice(-10)), [sent]);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [view]);
+  // Prices and stock of a cart left from another moment.
+  const refresh = useCallback(async () => {
+    const lines: CartLine[] = read(key('cart'), []);
+    if (!lines.length) return '';
+    const { products } = await call(slug, '/quote', { product_ids: lines.map((l) => l.offer.id) });
+    const now = new Map<string, Offer>(products.map((p: Offer) => [p.id, p]));
+    const notes: string[] = [];
+    const next = lines.flatMap((l) => {
+      const offer = now.get(l.offer.id);
+      if (!offer || !offer.max_milli) {
+        notes.push(`Ya no hay «${l.offer.description}».`);
+        return [];
+      }
+      if (offer.price !== l.offer.price)
+        notes.push(`«${offer.description}» ahora cuesta ${pesos(offer.price)}.`);
+      if (l.milli > offer.max_milli)
+        notes.push(`De «${offer.description}» hay ${quantityText(offer.max_milli, offer.bulk)}.`);
+      return [{ offer, milli: Math.min(l.milli, offer.max_milli) }];
+    });
+    setCart(next);
+    return notes.join(' ');
+  }, [slug]);
+
+  const quantity = (id: string) => cart.find((l) => l.offer.id === id)?.milli ?? 0;
+  function put(offer: Offer, milli: number) {
+    setCart((lines) =>
+      !milli
+        ? lines.filter((l) => l.offer.id !== offer.id)
+        : lines.some((l) => l.offer.id === offer.id)
+          ? lines.map((l) => (l.offer.id === offer.id ? { offer, milli } : l))
+          : [...lines, { offer, milli }],
+    );
+  }
+  async function search(words: string) {
+    if (!words.trim() || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const r = await call(slug, '/interpret', { text: words.trim().slice(0, 1000) });
+      setAsks(r.asks);
+      if (!r.asks.length) setError('Escribe qué productos necesitas, por ejemplo: una leche.');
+      else setTimeout(() => results.current?.focus(), 0);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const dictation = useDictation((heard, done) => {
+    setText(heard);
+    if (done) search(heard);
+  });
+
+  if (failed && !store)
+    return (
+      <main className="message">
+        <h1>
+          {failed.code === 'NETWORK' ? 'Sin conexión' : 'Esta tienda no recibe pedidos en línea'}
+        </h1>
+        <p>
+          {failed.code === 'NETWORK'
+            ? failed.message
+            : 'Revisa que el enlace esté completo o pregunta en la tienda.'}
+        </p>
+        {failed.code === 'NETWORK' && (
+          <button className="main" onClick={load}>
+            Intentar de nuevo
+          </button>
+        )}
+      </main>
+    );
+  if (!store)
+    return (
+      <main className="message">
+        <p>Cargando la tienda…</p>
+      </main>
+    );
+  if (typeof view === 'object')
+    return (
+      <Tracking
+        slug={slug}
+        store={store}
+        token={view.token}
+        onBack={() => {
+          write(key('seen'), true);
+          setView('shop');
+        }}
+        onGone={() => {
+          setSent((list) => list.filter((s) => s.token !== view.token));
+          setView('shop');
+        }}
+      />
+    );
+  if (view === 'cart')
+    return (
+      <Checkout
+        slug={slug}
+        store={store}
+        cart={cart}
+        put={put}
+        refresh={refresh}
+        storageKey={key}
+        onBack={() => setView('shop')}
+        onSent={(token, order) => {
+          setSent((list) => [
+            ...list.filter((s) => s.token !== token),
+            { token, number: order.number, at: order.created_at },
+          ]);
+          write(key('seen'), false);
+          setCart([]);
+          setAsks(null);
+          setText('');
+          setView({ token });
+        }}
+      />
+    );
+  const total = cart.reduce((sum, l) => sum + amountOf(l.offer, l.milli), 0);
+  const last = sent.at(-1);
+  return (
+    <>
+      <header className="top">
+        <p>Pedidos a domicilio</p>
+        <h1>{store.name}</h1>
+        <span className={store.open ? 'state open' : 'state'}>
+          {store.open
+            ? `Abierto hasta las ${store.closes}`
+            : store.paused
+              ? 'Pedidos en pausa por un momento'
+              : 'Cerrado por ahora'}
+        </span>
+      </header>
+      <main className="shop">
+        {last && (
+          <button className="last-order" onClick={() => setView({ token: last.token })}>
+            Ver mi pedido #{last.number}
+          </button>
+        )}
+        {!store.open && (
+          <p className="note" role="status">
+            {!store.enabled
+              ? 'La tienda no está recibiendo pedidos en línea por ahora.'
+              : store.paused
+                ? 'La tienda no está recibiendo pedidos en este momento. Intenta en unos minutos.'
+                : `Recibimos pedidos de ${store.opens} a ${store.closes}${
+                    store.weekdays.length < 7
+                      ? `: ${store.weekdays.map((d) => DAYS[d]).join(', ')}`
+                      : ' todos los días'
+                  }. Puedes ir armando tu pedido.`}
+          </p>
+        )}
+        <form
+          className="ask"
+          onSubmit={(e) => {
+            e.preventDefault();
+            search(text);
+          }}
+        >
+          <label htmlFor={box}>¿Qué necesitas?</label>
+          <textarea
+            id={box}
+            rows={3}
+            maxLength={1000}
+            value={text}
+            placeholder="Una leche, medio kilo de tortillas y una pasta de dientes"
+            onChange={(e) => setText(e.target.value)}
+          />
+          <div className="ask-actions">
+            {dictation.available && (
+              <button
+                type="button"
+                className={dictation.listening ? 'mic on' : 'mic'}
+                aria-pressed={dictation.listening}
+                onClick={dictation.toggle}
+              >
+                <Mic size={20} /> {dictation.listening ? 'Escuchando…' : 'Decirlo'}
+              </button>
+            )}
+            <button className="main" disabled={busy || !text.trim()}>
+              <Search size={20} /> {busy ? 'Buscando…' : 'Buscar'}
+            </button>
+          </div>
+          {!dictation.available && (
+            <small>También puedes dictarlo con el micrófono de tu teclado.</small>
+          )}
+        </form>
+        {(error || dictation.error) && (
+          <p className="problem" role="alert">
+            {error || dictation.error}
+          </p>
+        )}
+        <div ref={results} tabIndex={-1} className="asks">
+          {asks?.map((ask, i) => (
+            <AskResult key={`${i}-${ask.text}`} ask={ask} quantity={quantity} put={put} />
+          ))}
+        </div>
+      </main>
+      {cart.length > 0 && (
+        <div className="cart-bar">
+          <button className="main" onClick={() => setView('cart')}>
+            <ShoppingBasket size={20} />
+            <span>
+              Ver mi pedido ({cart.length} {cart.length === 1 ? 'producto' : 'productos'})
+            </span>
+            <strong>{pesos(total)}</strong>
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
+function AskResult({
+  ask,
+  quantity,
+  put,
+}: {
+  ask: Ask;
+  quantity: (id: string) => number;
+  put: (offer: Offer, milli: number) => void;
+}) {
+  const [all, setAll] = useState(false);
+  const chosen = ask.options.some((o) => quantity(o.id) > 0);
+  const shown = all ? ask.options : ask.options.slice(0, 4);
+  return (
+    <section className={chosen ? 'result chosen' : 'result'} aria-label={ask.text}>
+      <h2>
+        <span className="asked">{ask.text}</span>
+        {chosen && (
+          <span className="tick">
+            <Check size={16} /> Agregado
+          </span>
+        )}
+      </h2>
+      {!ask.options.length ? (
+        <p className="none">
+          No lo encontramos. Prueba con otra palabra o escríbelo en las notas del pedido.
+        </p>
+      ) : (
+        <>
+          {!chosen && ask.options.length > 1 && <p className="hint">Elige cuál quieres:</p>}
+          <ul>
+            {shown.map((o) => {
+              const milli = quantity(o.id);
+              return (
+                <li key={o.id} className={o.available === 'no' ? 'out' : ''}>
+                  <div>
+                    <strong>{o.description}</strong>
+                    <span>
+                      {pesos(o.price)}
+                      {o.bulk ? ' por kilo' : ''}
+                      {o.available === 'ask' && ' · por confirmar'}
+                      {o.available === 'no' && ' · agotado'}
+                    </span>
+                  </div>
+                  {milli > 0 ? (
+                    <Stepper offer={o} milli={milli} onChange={(m) => put(o, m)} />
+                  ) : (
+                    o.available !== 'no' && (
+                      <button
+                        type="button"
+                        className="add"
+                        aria-label={`Agregar ${o.description}`}
+                        onClick={() => put(o, o.quantity_milli)}
+                      >
+                        Agregar
+                        {(o.bulk || o.quantity_milli > 1000) &&
+                          ` ${quantityText(o.quantity_milli, o.bulk)}`}
+                      </button>
+                    )
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          {!all && ask.options.length > 4 && (
+            <button type="button" className="more" onClick={() => setAll(true)}>
+              Ver más opciones
+            </button>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+function Checkout({
+  slug,
+  store,
+  cart,
+  put,
+  refresh,
+  storageKey,
+  onBack,
+  onSent,
+}: {
+  slug: string;
+  store: StoreInfo;
+  cart: CartLine[];
+  put: (offer: Offer, milli: number) => void;
+  refresh: () => Promise<string>;
+  storageKey: (name: string) => string;
+  onBack: () => void;
+  onSent: (token: string, order: Order) => void;
+}) {
+  const [profile, setProfile] = useState<Profile>(() => ({
+      ...blank,
+      ...read(storageKey('profile'), blank),
+    })),
+    [note, setNote] = useState(''),
+    [payment, setPayment] = useState<'cash' | 'card'>('cash'),
+    [paysWith, setPaysWith] = useState(''),
+    [busy, setBusy] = useState(false),
+    [notice, setNotice] = useState(''),
+    [error, setError] = useState('');
+  const form = useId();
+  useEffect(() => {
+    refresh()
+      .then(setNotice)
+      .catch(() => {});
+  }, [refresh]);
+  const products = cart.reduce((sum, l) => sum + amountOf(l.offer, l.milli), 0),
+    colony = store.colonies.find((c) => c.name === profile.colony),
+    total = products + (colony?.fee_cents ?? 0),
+    missing = store.min_order_cents - products,
+    weighed = cart.some((l) => l.offer.bulk);
+  const field = (name: keyof Profile) => ({
+    id: `${form}-${name}`,
+    name,
+    value: profile[name],
+    onChange: (e: { target: { value: string } }) =>
+      setProfile((p) => ({ ...p, [name]: e.target.value })),
+  });
+  async function send(event: FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    const cash = paysWith.trim() ? Math.round(Number(paysWith.replace(/[$,\s]/g, '')) * 100) : null;
+    if (payment === 'cash' && cash !== null && !(cash >= total)) {
+      setError(`Escribe una cantidad que cubra ${pesos(total)}, o deja la casilla vacía.`);
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setNotice('');
+    write(storageKey('profile'), profile);
+    // The same token goes again when nobody knows if the order arrived, so it is never doubled.
+    const token = read<string | null>(storageKey('sending'), null) ?? newToken();
+    write(storageKey('sending'), token);
+    try {
+      const order = await call(slug, '/orders', {
+        token,
+        items: cart.map((l) => ({ product_id: l.offer.id, quantity_milli: l.milli })),
+        total_cents: total,
+        customer_name: profile.name,
+        phone: profile.phone,
+        colony: profile.colony,
+        street: profile.street,
+        house_number: profile.house,
+        reference: profile.reference,
+        note,
+        payment,
+        pays_with_cents: payment === 'cash' ? cash : null,
+      });
+      write(storageKey('sending'), null);
+      onSent(token, order);
+    } catch (e) {
+      const code = (e as CallError).code;
+      if (code !== 'NETWORK') write(storageKey('sending'), null);
+      setError(
+        code === 'NETWORK'
+          ? 'No sabemos si tu pedido llegó. Revisa tu Internet y toca otra vez «Enviar»: no se duplicará.'
+          : code === 'VALIDATION_ERROR'
+            ? 'Revisa tu nombre, teléfono y dirección.'
+            : (e as Error).message,
+      );
+      if (['PRICE_CHANGED', 'NOT_AVAILABLE'].includes(code))
+        refresh()
+          .then(setNotice)
+          .catch(() => {});
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <header className="bar">
+        <button className="back" onClick={onBack}>
+          <ChevronLeft size={22} /> Seguir comprando
+        </button>
+      </header>
+      <main className="shop">
+        <h1>Tu pedido</h1>
+        {notice && (
+          <p className="note" role="status">
+            {notice}
+          </p>
+        )}
+        {!cart.length ? (
+          <p className="none">Todavía no agregas productos.</p>
+        ) : (
+          <form onSubmit={send}>
+            <ul className="cart" aria-label="Productos de tu pedido">
+              {cart.map((l) => (
+                <li key={l.offer.id}>
+                  <div>
+                    <strong>{l.offer.description}</strong>
+                    <span>
+                      {pesos(amountOf(l.offer, l.milli))}
+                      {l.offer.available === 'ask' && ' · por confirmar'}
+                    </span>
+                  </div>
+                  <Stepper offer={l.offer} milli={l.milli} onChange={(m) => put(l.offer, m)} />
+                </li>
+              ))}
+            </ul>
+            <h2>¿A dónde lo llevamos?</h2>
+            <div className="fields">
+              <label htmlFor={`${form}-name`}>
+                Tu nombre
+                <input
+                  {...field('name')}
+                  required
+                  minLength={2}
+                  maxLength={80}
+                  autoComplete="name"
+                />
+              </label>
+              <label htmlFor={`${form}-phone`}>
+                Teléfono (10 dígitos)
+                <input
+                  {...field('phone')}
+                  required
+                  type="tel"
+                  inputMode="tel"
+                  maxLength={20}
+                  autoComplete="tel-national"
+                />
+              </label>
+              <label htmlFor={`${form}-colony`}>
+                Colonia
+                <select {...field('colony')} required>
+                  <option value="">Elige tu colonia</option>
+                  {store.colonies.map((c) => (
+                    <option key={c.name} value={c.name}>
+                      {c.name} · {c.fee_cents ? `envío ${pesos(c.fee_cents)}` : 'envío gratis'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="two">
+                <label htmlFor={`${form}-street`}>
+                  Calle
+                  <input
+                    {...field('street')}
+                    required
+                    minLength={2}
+                    maxLength={120}
+                    autoComplete="address-line1"
+                  />
+                </label>
+                <label htmlFor={`${form}-house`}>
+                  Número
+                  <input {...field('house')} required maxLength={20} />
+                </label>
+              </div>
+              <label htmlFor={`${form}-reference`}>
+                Cómo encontrar tu casa (opcional)
+                <input
+                  {...field('reference')}
+                  maxLength={200}
+                  placeholder="Portón verde, entre 5a y 7a"
+                />
+              </label>
+              <label htmlFor={`${form}-note`}>
+                Nota para la tienda (opcional)
+                <input
+                  id={`${form}-note`}
+                  value={note}
+                  maxLength={300}
+                  placeholder="Si no hay de esa leche, mándame otra"
+                  onChange={(e) => setNote(e.target.value)}
+                />
+              </label>
+            </div>
+            <h2>¿Cómo pagas al recibirlo?</h2>
+            {store.card && (
+              <div className="choice" role="radiogroup" aria-label="Forma de pago">
+                {(['cash', 'card'] as const).map((p) => (
+                  <label key={p} className={payment === p ? 'on' : ''}>
+                    <input
+                      type="radio"
+                      name="payment"
+                      checked={payment === p}
+                      onChange={() => setPayment(p)}
+                    />
+                    {p === 'cash' ? 'Efectivo' : 'Tarjeta'}
+                  </label>
+                ))}
+              </div>
+            )}
+            {payment === 'cash' && (
+              <div className="fields">
+                <label htmlFor={`${form}-cash`}>
+                  {store.card ? '' : 'En efectivo. '}¿Con cuánto pagas? (para llevarte cambio)
+                  <input
+                    id={`${form}-cash`}
+                    inputMode="decimal"
+                    value={paysWith}
+                    placeholder="Exacto"
+                    onChange={(e) => setPaysWith(e.target.value)}
+                  />
+                </label>
+              </div>
+            )}
+            <dl className="totals">
+              <div>
+                <dt>Productos</dt>
+                <dd>{pesos(products)}</dd>
+              </div>
+              <div>
+                <dt>Envío</dt>
+                <dd>
+                  {!colony
+                    ? 'Elige tu colonia'
+                    : colony.fee_cents
+                      ? pesos(colony.fee_cents)
+                      : 'Gratis'}
+                </dd>
+              </div>
+              <div className="sum">
+                <dt>Total{weighed ? ' aproximado' : ''}</dt>
+                <dd>{pesos(total)}</dd>
+              </div>
+            </dl>
+            {weighed && (
+              <p className="hint">
+                Lo que se vende por kilo puede variar un poco al pesarlo. Si el total sube más de
+                10%, te pedimos aceptarlo antes.
+              </p>
+            )}
+            {missing > 0 && (
+              <p className="note">
+                El pedido mínimo es de {pesos(store.min_order_cents)} en productos. Te faltan{' '}
+                {pesos(missing)}.
+              </p>
+            )}
+            {!store.open && (
+              <p className="note">La tienda no está recibiendo pedidos en este momento.</p>
+            )}
+            {error && (
+              <p className="problem" role="alert">
+                {error}
+              </p>
+            )}
+            <button className="main send" disabled={busy || !store.open || missing > 0}>
+              {busy ? 'Enviando…' : 'Enviar pedido a la tienda'}
+            </button>
+            <details className="privacy">
+              <summary>Al enviar aceptas el aviso de privacidad</summary>
+              <p>{store.privacy_notice}</p>
+            </details>
+          </form>
+        )}
+        <CallStore store={store} />
+      </main>
+    </>
+  );
+}
+export function CallStore({ store }: { store: StoreInfo }) {
+  return (
+    <a className="call" href={`tel:+52${store.phone}`}>
+      <Phone size={18} /> Llamar a la tienda: {phoneText(store.phone)}
+    </a>
+  );
+}

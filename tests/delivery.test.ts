@@ -1,0 +1,467 @@
+import { test, before, after } from 'node:test';
+import { strict as a } from 'node:assert';
+import { randomBytes, randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { sicarFile, sicarRow } from './xls-fixture.js';
+if (
+  !process.env.MIGRATION_DATABASE_URL ||
+  process.env.NODE_ENV === 'production' ||
+  !['localhost', '127.0.0.1', '[::1]'].includes(
+    new URL(process.env.MIGRATION_DATABASE_URL).hostname,
+  )
+)
+  throw Error('Las pruebas requieren PostgreSQL local.');
+process.env.NODE_ENV = 'test';
+const { app } = await import('../apps/api/src/server.js');
+const { pool } = await import('../apps/api/src/db.js');
+const { issueSession, digest } = await import('../apps/api/src/security.js');
+const db = new pg.Client({ connectionString: process.env.MIGRATION_DATABASE_URL });
+const branch = randomUUID(),
+  other = randomUUID(),
+  slug = `prueba-${randomUUID().slice(0, 8)}`;
+let server: ReturnType<typeof app.listen>, base: string;
+const tokens: Record<string, string> = {},
+  products: Record<string, string> = {};
+let cashier: any;
+
+async function call(path: string, body?: unknown, authorization?: string) {
+  const r = await fetch(`${base}/api/v1${path}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(authorization ? { Authorization: authorization } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: r.status, body: await r.json() };
+}
+const staff = (path: string, body?: object, who = 'employee') =>
+  call(path, body, `Bearer ${tokens[who]}`);
+const shop = (path: string, body?: unknown, order?: string) =>
+  call(`/public/${slug}${path}`, body, order ? `Order ${order}` : undefined);
+const newToken = () => randomBytes(32).toString('base64url');
+const settings = {
+  enabled: true,
+  slug,
+  phone: '(614) 123-4567',
+  colonies: [
+    { name: 'Centro', fee_cents: 2000 },
+    { name: 'Las Granjas', fee_cents: 0 },
+  ],
+  min_order_cents: 3000,
+  opens: '00:00',
+  closes: '23:59',
+  weekdays: [0, 1, 2, 3, 4, 5, 6],
+  card: false,
+  excluded_words: 'cerveza',
+  privacy_notice: 'Solo para entregar tu pedido.',
+};
+const setup = (patch: object = {}, who = 'admin') =>
+  staff('/orders/settings', { branch_id: branch, ...settings, ...patch }, who);
+let phones = 0;
+const order = (items: Record<string, number>, total: number, patch: object = {}) => ({
+  token: newToken(),
+  items: Object.entries(items).map(([k, q]) => ({
+    product_id: products[k],
+    quantity_milli: q * 1000,
+  })),
+  total_cents: total,
+  customer_name: 'María  Pérez',
+  phone: `614 000 ${String(1000 + phones++)}`,
+  colony: 'Las Granjas',
+  street: 'Calle 5a',
+  house_number: '12-B',
+  reference: 'Portón verde',
+  note: '',
+  payment: 'cash',
+  pays_with_cents: null,
+  ...patch,
+});
+const board = async (who = 'employee') =>
+  (await staff(`/orders?branch_id=${branch}`, undefined, who)).body;
+const seen = async (id: string) => (await board()).orders.find((o: any) => o.id === id);
+const move = (id: string, from: string, status: string, reason = '') =>
+  staff(`/orders/${id}/status`, { branch_id: branch, from, status, reason });
+const stock = async (key: string) =>
+  Number(
+    (await staff(`/inventory/stock?branch_id=${branch}&ids=${products[key]}`)).body.stock[0]
+      .stock_milli,
+  ) / 1000;
+async function upload(
+  file: Buffer,
+  mode: string,
+  extra: Record<string, string> = {},
+  who = 'admin',
+) {
+  const query = new URLSearchParams({ branch_id: branch, mode, ...extra });
+  const r = await fetch(`${base}/api/v1/products/import?${query}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/vnd.ms-excel', Authorization: `Bearer ${tokens[who]}` },
+    body: new Uint8Array(file),
+  });
+  return { status: r.status, body: await r.json() };
+}
+const withStock = (row: string[], stock: string) => {
+  const copy = [...row];
+  copy[14] = stock;
+  return copy;
+};
+const file = sicarFile([
+  withStock(sicarRow('750100', '', 'LECHE LALA ENTERA 1 LT', '29.000000'), '5.0000'),
+  withStock(sicarRow('750101', '', 'CREMA DENTAL COLGATE 100 ML', '42.000000'), '3.7000'),
+  withStock(sicarRow('1000', '', 'TORTILLA DE MAIZ KG', '26.000000', { bulk: true }), '12.3450'),
+  withStock(sicarRow('750102', '', 'PAN BLANCO BIMBO', '50.000000'), '-4.0000'),
+  withStock(
+    sicarRow('750103', '', 'TECATE LATA', '22.000000', { category: 'CERVEZAS' }),
+    '40.0000',
+  ),
+  withStock(
+    sicarRow('750104', '', 'GALLETAS MARIAS', '18.000000', { tiers: ['15.000000', '6.000'] }),
+    'x',
+  ),
+]);
+
+before(async () => {
+  await db.connect();
+  await db.query('INSERT INTO branches(id,name,register_count) VALUES($1,$2,2),($3,$4,1)', [
+    branch,
+    'Domicilio prueba',
+    other,
+    'Otra domicilio',
+  ]);
+  for (const [key, role, home, name] of [
+    ['admin', 'admin', branch, 'Admin Domicilio'],
+    ['employee', 'employee', branch, 'Cajera Uno'],
+    ['other', 'admin', other, 'Admin otra'],
+  ]) {
+    const u = (
+      await db.query(
+        'INSERT INTO users(id,username,name,role,branch_id) VALUES($1,$2,$3,$4,$5) RETURNING *',
+        [randomUUID(), `${key}-${randomUUID().slice(0, 8)}`, name, role, home],
+      )
+    ).rows[0];
+    if (key === 'employee') cashier = u;
+    tokens[key] = (await issueSession(u)).access_token;
+  }
+  server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  base = `http://127.0.0.1:${(server.address() as any).port}`;
+});
+after(async () => {
+  server.close();
+  server.closeAllConnections();
+  await db.end();
+  await pool.end();
+});
+
+test('importar existencias de SICAR: opcional, se revisa antes y queda como conteo', async () => {
+  // Sin pedirlas, el catálogo no toca el inventario.
+  const plain = await upload(file, 'preview');
+  a.equal(plain.body.summary.stock, undefined);
+  const preview = await upload(file, 'preview', { stock: '1' });
+  a.equal(preview.status, 200);
+  a.deepEqual(
+    [
+      preview.body.summary.stock,
+      preview.body.summary.stock_available,
+      preview.body.summary.stock_negative,
+      preview.body.summary.stock_invalid,
+    ],
+    [5, 4, 1, 1],
+  );
+  const operation = randomUUID(),
+    confirm = () =>
+      upload(file, 'confirm', {
+        stock: '1',
+        operation_id: operation,
+        preview_hash: preview.body.preview_hash,
+      });
+  a.equal((await confirm()).status, 200);
+  a.equal((await confirm()).status, 200);
+  for (const [key, clave] of Object.entries({
+    milk: '750100',
+    paste: '750101',
+    tortilla: '1000',
+    bread: '750102',
+    beer: '750103',
+    cookies: '750104',
+  }))
+    products[key] = (
+      await db.query('SELECT id FROM products WHERE branch_id=$1 AND clave=$2', [branch, clave])
+    ).rows[0].id;
+  a.equal(await stock('milk'), 5);
+  // Una pieza no se parte y un negativo empieza en cero.
+  a.equal(await stock('paste'), 3);
+  a.equal(await stock('tortilla'), 12.345);
+  a.equal(await stock('bread'), 0);
+  a.equal(await stock('cookies'), 0);
+  const counts = await db.query(
+    'SELECT source,count(*)::int AS n FROM inventory_counts WHERE branch_id=$1 GROUP BY source',
+    [branch],
+  );
+  a.deepEqual(counts.rows, [{ source: 'sicar', n: 5 }]);
+  // En la bitácora es un solo movimiento; al seguir un producto se ve el suyo.
+  const today = new Date().toISOString().slice(0, 10),
+    from = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+  const log = await staff(
+    `/inventory/log?branch_id=${branch}&from=${from}&to=${today}`,
+    undefined,
+    'admin',
+  );
+  a.deepEqual(
+    log.body.entries.map((e: any) => [e.kind, e.change_milli]),
+    [['import', '5']],
+  );
+  const one = await staff(
+    `/inventory/log?branch_id=${branch}&from=${from}&to=${today}&product_id=${products.milk}`,
+    undefined,
+    'admin',
+  );
+  a.deepEqual(
+    one.body.entries.map((e: any) => [e.kind, e.counted_milli]),
+    [['count', '5000']],
+  );
+  a.equal((await upload(file, 'preview', { stock: '1' }, 'employee')).status, 403);
+});
+
+test('la tienda no aparece hasta que el administrador la activa con datos completos', async () => {
+  a.equal((await shop('')).status, 404);
+  a.equal((await setup({}, 'employee')).status, 403);
+  a.equal((await setup({}, 'other')).status, 403);
+  a.equal((await setup({ colonies: [] })).body.code, 'INCOMPLETE');
+  a.equal((await setup({ slug: 'con espacios' })).body.code, 'INVALID_SLUG');
+  a.equal((await setup({ opens: '20:00', closes: '08:00' })).body.code, 'INVALID_HOURS');
+  a.equal((await setup({ enabled: false })).status, 200);
+  a.equal((await shop('')).body.enabled, false);
+  a.equal((await shop('/products?q=leche')).status, 404);
+  a.equal((await setup()).status, 200);
+  a.equal(
+    (await staff('/orders/settings', { branch_id: other, ...settings }, 'other')).body.code,
+    'SLUG_TAKEN',
+  );
+  const info = await shop('');
+  a.equal(info.body.open, true);
+  a.equal(info.body.phone, '6141234567');
+  a.equal(info.body.excluded_words, undefined);
+  const hidden = await staff(
+    '/orders/settings/restricted',
+    { branch_id: branch, words: 'cerveza' },
+    'admin',
+  );
+  a.deepEqual(hidden.body, { count: 1, products: ['TECATE LATA'] });
+});
+
+test('el cliente pide con sus palabras y ve lo que hay, sin lo restringido', async () => {
+  const r = await shop('/interpret', {
+    text: 'una leche, 3 cervezas, medio kilo de tortillas y 9 pasta de dientes',
+  });
+  a.deepEqual(
+    r.body.asks.map((x: any) => [
+      x.text,
+      x.options[0]?.description,
+      x.options[0]?.quantity_milli,
+      x.options[0]?.available,
+    ]),
+    [
+      ['leche', 'LECHE LALA ENTERA 1 LT', 1000, 'yes'],
+      ['cervezas', undefined, undefined, undefined],
+      ['tortillas', 'TORTILLA DE MAIZ KG', 500, 'yes'],
+      ['pasta de dientes', 'CREMA DENTAL COLGATE 100 ML', 3000, 'yes'],
+    ],
+  );
+  const bread = (await shop('/products?q=pan')).body.products[0];
+  a.deepEqual([bread.available, bread.max_milli], ['no', 0]);
+  // Nunca contado: se ofrece por confirmar.
+  a.equal((await shop('/products?q=galletas')).body.products[0].available, 'ask');
+  a.deepEqual(
+    (await shop('/quote', { product_ids: [products.beer, products.milk] })).body.products.map(
+      (p: any) => p.id,
+    ),
+    [products.milk],
+  );
+  // Ni la clave del producto ni su costo salen a la calle.
+  a.equal(bread.clave, undefined);
+});
+
+test('valida total, mínimo, colonia, teléfono, existencias y artículos restringidos', async () => {
+  const code = async (body: object) => (await shop('/orders', body)).body.code;
+  a.equal(await code(order({ milk: 2 }, 5000)), 'PRICE_CHANGED');
+  a.equal(await code(order({ milk: 1 }, 2900)), 'MINIMUM');
+  a.equal(await code(order({ milk: 2 }, 5800, { colony: 'Lejana' })), 'INVALID_COLONY');
+  a.equal(await code(order({ milk: 2 }, 5800, { phone: '123' })), 'INVALID_PHONE');
+  a.equal(await code(order({ milk: 6 }, 17400)), 'NOT_AVAILABLE');
+  a.equal(await code(order({ bread: 1 }, 5000)), 'NOT_AVAILABLE');
+  a.equal(await code(order({ beer: 2 }, 4400)), 'NOT_AVAILABLE');
+  a.equal(await code(order({ milk: 1.5 }, 4350)), 'INVALID_QUANTITY');
+  a.equal(await code(order({ milk: 2 }, 5800, { payment: 'card' })), 'INVALID_PAYMENT');
+  a.equal(await code(order({ milk: 2 }, 5800, { pays_with_cents: 5000 })), 'INVALID_PAYMENT');
+  a.equal((await board()).orders.length, 0);
+  await setup({ weekdays: [], enabled: false });
+  a.equal((await shop('/orders', order({ milk: 2 }, 5800))).status, 404);
+  await setup();
+  await staff('/orders/pause', { branch_id: branch, paused: true });
+  a.equal(await code(order({ milk: 2 }, 5800)), 'STORE_CLOSED');
+  a.equal((await shop('')).body.open, false);
+  await staff('/orders/pause', { branch_id: branch, paused: false });
+});
+
+test('pedido completo: aparta, se prepara, el repartidor avanza y el cobro es una venta', async () => {
+  const body = order({ milk: 2, cookies: 6 }, 16800, {
+    colony: 'Centro',
+    pays_with_cents: 20000,
+  });
+  const [sent, again] = [await shop('/orders', body), await shop('/orders', body)];
+  a.equal(sent.status, 201);
+  // Reenviar el mismo pedido no lo duplica.
+  a.equal(again.body.id, sent.body.id);
+  a.equal(sent.body.number, 1);
+  a.equal(sent.body.customer_name, 'María Pérez');
+  // Seis galletas alcanzan mayoreo.
+  a.equal(sent.body.items[1].unit_price_cents, 1500);
+  a.equal(sent.body.courier_token, undefined);
+  const id = sent.body.id;
+  // Apartado: el siguiente cliente solo ve tres leches; la existencia no cambia hasta la venta.
+  a.equal((await shop('/products?q=leche')).body.products[0].max_milli, 3000);
+  a.equal(await stock('milk'), 5);
+  a.equal((await shop('/order', undefined, newToken())).status, 404);
+  a.equal((await shop('/order')).status, 404);
+
+  a.equal((await move(id, 'new', 'ready')).status, 409);
+  a.equal((await move(id, 'new', 'preparing')).status, 200);
+  // Otra cajera con la pantalla vieja.
+  a.equal((await move(id, 'new', 'rejected', 'x')).body.code, 'VERSION_CONFLICT');
+  a.equal((await shop('/order/cancel', {}, body.token)).status, 409);
+  a.equal((await shop('/order', undefined, body.token)).body.status, 'preparing');
+  a.equal((await seen(id)).courier_token, null);
+  a.equal((await move(id, 'preparing', 'ready')).status, 200);
+
+  const qr = `Courier ${(await seen(id)).courier_token}`,
+    courier = (path: string, data?: object) => call(`/public/${slug}/delivery${path}`, data, qr);
+  a.equal((await courier('')).body.street, 'Calle 5a');
+  a.equal((await courier('/status', { status: 'outside' })).status, 409);
+  a.equal((await courier('/status', { status: 'on_way' })).body.status, 'on_way');
+  a.equal((await courier('/status', { status: 'outside' })).body.status, 'outside');
+  a.equal((await shop('/order', undefined, body.token)).body.status, 'outside');
+  a.equal((await courier('/status', { status: 'failed' })).body.code, 'REASON_REQUIRED');
+  const done = await courier('/status', { status: 'delivered' });
+  a.equal(done.body.status, 'delivered');
+  // Ya entregado, el QR deja de mostrar la dirección.
+  a.equal(done.body.street, undefined);
+  a.equal((await courier('')).body.phone, undefined);
+
+  const settle = (total = 16800) =>
+    staff(`/orders/${id}/settle`, { branch_id: branch, payment: 'cash', total_cents: total });
+  a.equal((await settle()).body.code, 'REGISTER_REQUIRED');
+  await db.query(
+    'INSERT INTO register_leases(branch_id,register_number,session_hash,user_id) VALUES($1,2,$2,$3)',
+    [branch, digest(tokens.employee), cashier.id],
+  );
+  a.equal((await settle(1)).status, 409);
+  a.equal((await settle()).status, 200);
+  a.equal((await settle()).status, 200);
+  const sales = (
+    await db.query(
+      'SELECT user_id,register_number,total_cents::int,delivery_fee_cents::int FROM sales WHERE branch_id=$1',
+      [branch],
+    )
+  ).rows;
+  a.deepEqual(sales, [
+    { user_id: cashier.id, register_number: 2, total_cents: 16800, delivery_fee_cents: 2000 },
+  ]);
+  a.equal(await stock('milk'), 3);
+  a.equal(await stock('cookies'), -6);
+  // Ya vendido, no se aparta otra vez.
+  a.equal((await shop('/products?q=leche')).body.products[0].max_milli, 3000);
+  a.equal((await move(id, 'delivered', 'on_way')).status, 409);
+  const day = new Date(Date.now() - 11 * 3600_000).toISOString().slice(0, 10);
+  const listed = await staff(`/sales?branch_id=${branch}&date=${day}`, undefined, 'admin');
+  a.deepEqual(
+    listed.body.sales.map((s: any) => [s.order_number, s.delivery_fee_cents]),
+    [[1, '2000']],
+  );
+  const snapshot = await staff(`/snapshot?branch_id=${branch}`);
+  a.equal(snapshot.body.sales[0].total_cents, '16800');
+  a.equal(snapshot.body.delivery_enabled, true);
+});
+
+test('cambios al pedido: el peso no pide permiso; faltantes y sustitutos sí', async () => {
+  const body = order({ milk: 2, tortilla: 1 }, 8400);
+  const id = (await shop('/orders', body)).body.id;
+  const edit = async (items: Record<string, number>, extra: object = {}) =>
+    staff(`/orders/${id}/items`, {
+      branch_id: branch,
+      version: (await seen(id)).updated_at,
+      items: Object.entries(items).map(([k, q]) => ({
+        product_id: products[k],
+        quantity_milli: Math.round(q * 1000),
+      })),
+      ...extra,
+    });
+  const weighed = await edit({ milk: 2, tortilla: 1.05 });
+  a.deepEqual(weighed.body, { total_cents: 8530, needs_approval: false });
+  // Editar lo acepta: ya se está preparando.
+  a.equal((await seen(id)).status, 'preparing');
+  const old = (await seen(id)).updated_at;
+  a.deepEqual((await edit({ milk: 1, paste: 1 })).body, {
+    total_cents: 9830,
+    needs_approval: true,
+  });
+  a.equal((await edit({ milk: 1 }, { version: old })).status, 409);
+  a.equal((await move(id, 'preparing', 'ready')).body.code, 'NEEDS_APPROVAL');
+  const view = (await shop('/order', undefined, body.token)).body;
+  a.deepEqual(
+    view.items.map((i: any) => [i.requested_milli, i.quantity_milli]),
+    [
+      [2000, 1000],
+      [1000, 1050],
+      [0, 1000],
+    ],
+  );
+  a.equal((await shop('/order/approve', { version: old }, body.token)).status, 409);
+  a.equal(
+    (await shop('/order/approve', { version: view.updated_at }, body.token)).body.needs_approval,
+    false,
+  );
+  // Confirmado por teléfono no espera al cliente.
+  a.equal((await edit({ paste: 0 }, { confirmed_by_phone: true })).body.needs_approval, false);
+  a.equal((await edit({ milk: 0, tortilla: 0 })).body.code, 'EMPTY_ORDER');
+  // Si no acepta el cambio, puede cancelar aunque ya se esté preparando.
+  await edit({ milk: 0 });
+  a.equal((await shop('/order/cancel', {}, body.token)).body.status, 'cancelled');
+  a.equal((await shop('/products?q=leche')).body.products[0].max_milli, 3000);
+});
+
+test('rechazar pide motivo; bloqueo y límite por teléfono; otra sucursal no ve nada', async () => {
+  const phone = '6149990000',
+    first = await shop('/orders', order({ tortilla: 2 }, 5200, { phone: '+52 1 614 999 0000' }));
+  a.equal(first.body.phone, phone);
+  a.equal((await move(first.body.id, 'new', 'rejected')).body.code, 'REASON_REQUIRED');
+  a.equal((await move(first.body.id, 'new', 'rejected', 'Sin repartidor')).status, 200);
+  for (let i = 0; i < 3; i++)
+    a.equal((await shop('/orders', order({ tortilla: 2 }, 5200, { phone }))).status, 201);
+  a.equal(
+    (await shop('/orders', order({ tortilla: 2 }, 5200, { phone }))).body.code,
+    'TOO_MANY_ORDERS',
+  );
+  await staff('/orders/block', { branch_id: branch, phone, blocked: true });
+  a.equal(
+    (await shop('/orders', order({ tortilla: 2 }, 5200, { phone }))).body.code,
+    'PHONE_BLOCKED',
+  );
+  a.equal((await seen(first.body.id)).blocked, true);
+  a.equal((await staff(`/orders?branch_id=${branch}`, undefined, 'other')).status, 403);
+  a.deepEqual((await staff(`/orders?branch_id=${other}`, undefined, 'other')).body.orders, []);
+  a.equal((await call(`/orders?branch_id=${branch}`)).status, 401);
+  // Apagar los pedidos no deja sin seguimiento a quien ya pidió.
+  const last = order({ tortilla: 2 }, 5200);
+  a.equal((await shop('/orders', last)).status, 201);
+  await setup({ enabled: false });
+  a.equal((await shop('/order', undefined, last.token)).status, 200);
+  a.equal((await staff(`/snapshot?branch_id=${branch}`)).body.delivery_enabled, true);
+  await setup();
+});
+
+test('dos clientes a la vez no se llevan la misma pieza', async () => {
+  const results = await Promise.all([1, 2, 3].map(() => shop('/orders', order({ milk: 2 }, 5800))));
+  a.deepEqual(results.map((r) => r.status).sort(), [201, 409, 409]);
+});

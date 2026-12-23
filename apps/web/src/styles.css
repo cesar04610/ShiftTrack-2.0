@@ -5280,3 +5280,317 @@ html.m-pos-page body {
     grid-template-columns: 1fr 1fr;
   }
 }
+/* Pedidos a domicilio */
+.import-stock,
+.order-check {
+  display: flex;
+  align-items: flex-start;
+  flex-direction: row;
+  gap: 10px;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.import-stock input,
+.order-check input {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  margin: 1px 0 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+.import-stock small {
+  display: block;
+  font-weight: 400;
+}
+.order-banner {
+  position: fixed;
+  z-index: 90;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100vw - 24px);
+  width: max-content;
+  padding: 10px 10px 10px 16px;
+  border-radius: 14px;
+  background: #92400e;
+  color: #fff;
+  font-size: 14px;
+  box-shadow: 0 10px 30px #0f172a45;
+}
+.order-banner svg {
+  flex: none;
+}
+.order-banner button {
+  background: #fff;
+  color: #92400e;
+  font-weight: 700;
+  min-height: 40px;
+  padding: 0 18px;
+}
+.orders-top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+.orders-board {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 16px;
+  margin-bottom: 24px;
+}
+.orders-board h2 {
+  font-size: 14px;
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.orders-board h2 span {
+  color: var(--accent-strong);
+}
+.orders-board section > p {
+  font-size: 13px;
+}
+.orders-board ul,
+.orders-closed ul,
+.order-editor ul,
+.order-log ul,
+.order-blocked {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.orders-board ul {
+  display: grid;
+  gap: 10px;
+}
+.order-card {
+  width: 100%;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  gap: 4px;
+  padding: 14px;
+  background: #fff;
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  color: #475569;
+}
+.order-card > span:first-child {
+  font-size: 15px;
+  color: #1e293b;
+}
+.order-card.new {
+  border: 2px solid #b45309;
+}
+.order-card em {
+  font-style: normal;
+  font-weight: 600;
+  color: #92400e;
+}
+.orders-closed summary,
+.order-log summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13px;
+}
+.orders-closed li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  font-size: 13px;
+}
+.order-dialog {
+  width: min(760px, calc(100vw - 24px));
+}
+.order-head,
+.order-who {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+.order-head h2 {
+  margin: 0;
+}
+.order-who {
+  flex-wrap: wrap;
+  margin: 16px 0;
+}
+.order-who > div:last-child {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.order-who p {
+  margin: 4px 0;
+  color: #475569;
+}
+.order-note {
+  font-weight: 600;
+}
+.order-phone {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 16px;
+  font-weight: 700;
+}
+.order-dialog td small {
+  color: #64748b;
+}
+.order-gone td {
+  text-decoration: line-through;
+  color: #94a3b8;
+}
+.order-total {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+  color: #1e293b;
+}
+.order-total strong {
+  font-size: 22px;
+}
+.order-qr {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin: 18px 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.order-qr svg {
+  width: 170px;
+  height: 170px;
+  flex: none;
+}
+.order-qr p {
+  margin: 6px 0;
+}
+.order-settle {
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  margin-top: 16px;
+}
+.order-settle h3 {
+  margin: 0;
+}
+.order-actions {
+  align-items: center;
+  margin-bottom: 18px;
+}
+.order-actions .primary {
+  min-height: 48px;
+  font-size: 15px;
+}
+.order-actions form {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+}
+.order-log li {
+  padding: 5px 0;
+  font-size: 13px;
+  color: #475569;
+}
+.order-editor li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 92px 34px 36px;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.order-editor li label {
+  font-size: 13px;
+}
+.order-editor .order-found {
+  margin: 6px 0 14px;
+}
+.order-editor .order-found li {
+  display: block;
+  padding: 0;
+}
+.order-found button {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  background: none;
+  padding: 10px 4px;
+}
+.order-editor > ul + label {
+  display: block;
+  margin: 16px 0 6px;
+}
+.order-editor > .order-check {
+  margin: 16px 0;
+}
+.order-log {
+  margin-top: 16px;
+}
+.order-qr a {
+  overflow-wrap: anywhere;
+}
+.order-settings {
+  display: grid;
+  gap: 20px;
+}
+.order-settings .card-title,
+.order-settings .fields,
+.order-settings .notice {
+  margin-bottom: 0;
+}
+.order-settings fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+}
+.order-settings legend {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.order-settings small {
+  color: #64748b;
+  overflow-wrap: anywhere;
+}
+.order-settings .order-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.order-colony {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 100px 40px;
+  gap: 8px;
+  width: 100%;
+  max-width: 520px;
+}
+.order-settings .field > .secondary {
+  justify-self: start;
+  align-self: flex-start;
+}
+.order-blocked li {
+  padding: 4px 0;
+}
+@media (max-width: 640px) {
+  .order-qr {
+    flex-direction: column;
+    text-align: center;
+  }
+}

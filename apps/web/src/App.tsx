@@ -7,6 +7,7 @@ import {
   CalendarDays,
   ClipboardCheck,
   BarChart3,
+  Bike,
   TrendingUp,
   ShoppingBag,
   Receipt,
@@ -58,6 +59,7 @@ import Metrics from './Metrics';
 import SalesScreen, { ProductsAdmin, TurnSales, turnSales, usePhone } from './Sales';
 import OfflineReadiness, { ReadyLine } from './OfflineReadiness';
 import InventoryScreen from './Inventory';
+import OrdersScreen, { NewOrderBanner, useOrders } from './Orders';
 import ProductList from './Products';
 import { shrink, TicketExtras, WithTicketExtras, type TicketInfo } from './SupplierTickets';
 import UserBoard from './UserBoard';
@@ -1112,6 +1114,7 @@ const adminNav = [
   ['Notificaciones', Bell],
   ['Productos', Package],
   ['Inventario', Boxes],
+  ['Pedidos', Bike],
   ['Cortes', Receipt],
   ['Caja general', Wallet],
   ['Configuración', Settings],
@@ -1119,6 +1122,7 @@ const adminNav = [
 const employeeNav = [
   ['Horario', CalendarDays],
   ['Ventas', ShoppingCart],
+  ['Pedidos', Bike],
   ['Productos', Package],
   ['Inventario', Boxes],
   ['Tareas', ClipboardCheck],
@@ -1466,6 +1470,7 @@ export default function App() {
       clearInterval(interval);
     };
   }, [user, branchId, registerNumber, online, unclaimed]);
+  const orders = useOrders(user ? branchId : undefined, !!data?.delivery_enabled, online);
   async function signIn(values: Record<string, string>) {
     let result;
     try {
@@ -1619,8 +1624,9 @@ export default function App() {
   const nav = employeeNav.filter(
     ([label]) =>
       (!isAdmin || registerNumber != null) &&
-      // Administrators already have these two in their own menu.
-      (!isAdmin || (label !== 'Productos' && label !== 'Inventario')) &&
+      // Administrators already have these in their own menu.
+      (!isAdmin || !['Productos', 'Inventario', 'Pedidos'].includes(label)) &&
+      (label !== 'Pedidos' || data?.delivery_enabled) &&
       (label !== 'Caja proveedores' ||
         isAdmin ||
         (prepared && suppliersPrepared() && registerNumber === data?.branch.supplier_register)),
@@ -1675,6 +1681,7 @@ export default function App() {
       ? 'Alta y cambios de productos, catálogo de SICAR y ventas registradas en Mostrador.'
       : 'Da de alta, modifica o elimina productos de la sucursal.',
     Inventario: 'Escanea o busca un producto, revisa su existencia y captura lo que contaste.',
+    Pedidos: 'Pedidos a domicilio de los clientes, desde que llegan hasta que se cobran.',
     'Mi corte': 'Registra el efectivo de ventas de este turno.',
     'Caja general': 'Efectivo y banco, con movimientos trazables.',
     Faltantes: 'Productos que hacen falta en la sucursal.',
@@ -1701,6 +1708,9 @@ export default function App() {
     <div className={`app ${isAdmin ? '' : 'employee-app'} ${fullSale ? 'full-sale' : ''}`}>
       {mobile && (
         <div className="sidebar-backdrop" aria-hidden="true" onClick={() => setMobile(false)} />
+      )}
+      {page !== 'Pedidos' && registerChosen && (
+        <NewOrderBanner waiting={orders.waiting} onOpen={() => setPage('Pedidos')} />
       )}
       <aside className={mobile ? 'sidebar show' : 'sidebar'}>
         <div className="sidebar-brand">
@@ -3112,6 +3122,21 @@ export default function App() {
                   summary={turnSales(data, user.id)}
                   onSell={sell}
                   onOpenCut={() => setPage('Mi corte')}
+                />
+              )}
+              {page === 'Pedidos' && (
+                <OrdersScreen
+                  key={branchId}
+                  branchId={branchId}
+                  board={orders.board}
+                  error={orders.error}
+                  reload={orders.reload}
+                  online={online}
+                  isAdmin={isAdmin}
+                  registerNumber={registerNumber}
+                  catalogVersion={data.catalog?.version}
+                  timezone={b.timezone}
+                  onSettled={() => refresh()}
                 />
               )}
               {page === 'Inventario' && (

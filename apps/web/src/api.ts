@@ -197,11 +197,13 @@ export async function uploadCatalog(
   mode: 'preview' | 'confirm',
   operationId?: string,
   previewHash?: string,
+  withStock = false,
 ) {
   if (!accessToken) throw new Error('Inicia sesión con conexión para importar el catálogo.');
   const query = new URLSearchParams({ branch_id: branchId, mode });
   if (operationId) query.set('operation_id', operationId);
   if (previewHash) query.set('preview_hash', previewHash);
+  if (withStock) query.set('stock', '1');
   let response: Response;
   try {
     response = await fetch(`/api/v1/products/import?${query}`, {

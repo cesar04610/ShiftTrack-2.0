@@ -30,6 +30,7 @@ import {
   shiftBusinessDate,
   type User,
 } from '../../../packages/domain/index.js';
+import { delivery, deliveryReady, publicDelivery } from './delivery.js';
 import { reports } from './reports.js';
 import { oauth } from './oauth.js';
 import { mcp } from './mcp.js';
@@ -683,6 +684,17 @@ app.get('/api/v1/snapshot', async (req, res) => {
         cuts: await select('cuts', true, 'business_date>=$1::date', [sinceDate]),
         shortages: await select('shortages', false, 'NOT resolved OR occurred_at>=$1', [sinceAt]),
         ...(await salesSnapshot(db, user.id)),
+        // Whether this branch takes home delivery orders; the orders themselves are asked for apart.
+        delivery_enabled: (await deliveryReady(db))
+          ? (
+              await db.query(
+                `SELECT coalesce((SELECT enabled FROM delivery_settings WHERE branch_id=$1),false) OR EXISTS(
+                   SELECT 1 FROM delivery_orders WHERE status IN ('new','preparing','ready','on_way','outside')
+                     OR (status='delivered' AND sale_id IS NULL)) AS enabled`,
+                [b.id],
+              )
+            ).rows[0].enabled
+          : false,
       };
       const selected =
         user.role === 'employee'
@@ -1288,6 +1300,9 @@ async function employee(db: any, branch: string, id: string) {
     404,
   );
 }
+// La página del cliente y la del repartidor: sin sesión, solo ven lo de la tienda y su pedido.
+app.use('/api/v1/public', publicDelivery);
+app.use('/api/v1', delivery);
 app.use('/api/v1/suppliers/import', supplierImport);
 app.use('/api/v1', sales);
 app.use('/api/v1', products);
@@ -1307,11 +1322,15 @@ if (process.env.WEB_DIST_DIR) {
   app.use(
     express.static(webDir, {
       setHeaders(res, path) {
-        if (path.endsWith('/sw.js') || path.endsWith('/index.html'))
+        if (path.endsWith('/sw.js') || path.endsWith('.html'))
           res.setHeader('Cache-Control', 'no-cache');
       },
     }),
   );
+  app.get(['/pedir/{*path}', '/entrega/{*path}'], (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile(resolve(webDir, 'pedir.html'));
+  });
   app.get('/{*path}', (_req, res) => res.sendFile(resolve(webDir, 'index.html')));
 }
 app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
