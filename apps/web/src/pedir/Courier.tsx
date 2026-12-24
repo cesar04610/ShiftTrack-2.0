@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { MapPin, Phone } from 'lucide-react';
-import { call, CallError, paintStore, pesos, phoneText, quantityText } from './client';
+import { mapLink } from '../../../../packages/domain/index.js';
+import {
+  call,
+  CallError,
+  paintStore,
+  pesos,
+  phoneText,
+  quantityText,
+  type Location,
+} from './client';
 
 // What opens with the order's QR code: the address, what to charge and the buttons that tell the
 // customer where their order is. The code is after the # so it never reaches the server's logs.
@@ -18,6 +27,7 @@ type Delivery = {
   street?: string;
   house_number?: string;
   reference?: string;
+  location?: Location | null;
   note?: string;
   items?: { description: string; bulk: boolean; quantity_milli: number }[];
 };
@@ -127,9 +137,9 @@ export default function Courier({ slug }: { slug: string }) {
                   className="mic"
                   target="_blank"
                   rel="noreferrer"
-                  href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`}
+                  href={mapLink(order.location ?? address)}
                 >
-                  <MapPin size={18} /> Mapa
+                  <MapPin size={18} /> {order.location ? 'Ubicación' : 'Buscar en mapa'}
                 </a>
               </div>
             </section>

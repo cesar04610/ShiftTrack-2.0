@@ -108,7 +108,10 @@ test('pedido a domicilio: configurar, pedir, sustituir, entregar con QR y cobrar
   await expect(code).toBeVisible();
 
   // Cliente en su teléfono, con el dictado del navegador simulado.
-  const client = await browser.newContext({ ...phone });
+  const client = await browser.newContext({
+    ...phone,
+    geolocation: { latitude: 28.632996, longitude: -106.0691, accuracy: 12 },
+  });
   await client.addInitScript(() => {
     (window as any).SpeechRecognition = class {
       onresult: any;
@@ -136,6 +139,17 @@ test('pedido a domicilio: configurar, pedir, sustituir, entregar con QR y cobrar
   await home.getByLabel('Colonia').selectOption('Centro');
   await home.getByLabel('Calle').fill('Calle 5a');
   await home.getByLabel('Número', { exact: true }).fill('12');
+  // Sin permiso se explica y se puede seguir con la dirección; con permiso se guarda el punto.
+  await home.getByRole('button', { name: 'Agregar mi ubicación' }).click();
+  await expect(home.getByText('Permite la ubicación en tu navegador')).toBeVisible();
+  await client.grantPermissions(['geolocation']);
+  await home.getByRole('button', { name: 'Agregar mi ubicación' }).click();
+  await expect(home.getByText('Ubicación agregada')).toBeVisible();
+  const pin = 'https://www.google.com/maps/search/?api=1&query=28.632996%2C-106.0691';
+  await expect(home.getByRole('link', { name: 'Revisar en Google Maps' })).toHaveAttribute(
+    'href',
+    pin,
+  );
   await home.getByLabel('Con cuánto pagas').fill('200');
   await expect(home.getByText('$91.00')).toBeVisible();
   await shot(home, '04-cliente-datos');
@@ -150,6 +164,10 @@ test('pedido a domicilio: configurar, pedir, sustituir, entregar con QR y cobrar
   await store.locator('.order-banner').getByRole('button', { name: 'Ver' }).click();
   await store.getByRole('button', { name: /#1 María Pérez/ }).click();
   const detail = store.getByRole('dialog', { name: /Pedido #1/ });
+  await expect(
+    detail.getByRole('link', { name: 'Abrir ubicación en Google Maps' }),
+  ).toHaveAttribute('href', pin);
+  await shot(store, '05b-detalle');
   await detail.getByRole('button', { name: 'Aceptar y preparar' }).click();
   await expect(home.getByRole('heading', { name: 'Tu pedido está en proceso' })).toBeVisible({
     timeout: 20_000,
@@ -192,6 +210,7 @@ test('pedido a domicilio: configurar, pedir, sustituir, entregar con QR y cobrar
   const courier = await (await browser.newContext({ ...phone })).newPage();
   await courier.goto(link);
   await expect(courier.getByText('Lleva de cambio $105.00')).toBeVisible();
+  await expect(courier.getByRole('link', { name: 'Ubicación' })).toHaveAttribute('href', pin);
   await shot(courier, '09-repartidor');
   await courier.getByRole('button', { name: 'Ya voy en camino' }).click();
   await courier.getByRole('button', { name: 'Ya estoy afuera' }).click();
@@ -212,6 +231,15 @@ test('pedido a domicilio: configurar, pedir, sustituir, entregar con QR y cobrar
   await page.getByRole('button', { name: 'Productos', exact: true }).first().click();
   await expect(page.getByText('Pedido #1')).toBeVisible({ timeout: 15_000 });
   await shot(page, '12-ventas-admin');
+  // En otro pedido la ubicación ya viene puesta, y se quita sola si cambia de casa.
+  await home.getByRole('button', { name: 'Volver a la tienda' }).click();
+  await home.getByLabel('¿Qué necesitas?').fill('2 leches');
+  await home.getByRole('button', { name: 'Buscar' }).click();
+  await home.getByRole('button', { name: 'Agregar LECHE LALA ENTERA 1 LT' }).click();
+  await home.getByRole('button', { name: /Ver mi pedido \(/ }).click();
+  await expect(home.getByText('Ubicación agregada')).toBeVisible();
+  await home.getByLabel('Calle').fill('Calle 9a');
+  await expect(home.getByText('Ubicación agregada')).toHaveCount(0);
   // La página pública no guarda la sesión ni la aplicación del personal.
   await expect(home.locator('link[rel=manifest]')).toHaveCount(0);
   expect((await home.goto('/pedir/no-existe'))!.status()).toBe(200);

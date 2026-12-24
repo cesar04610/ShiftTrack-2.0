@@ -1,5 +1,16 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { Check, ChevronLeft, Mic, Minus, Phone, Plus, Search, ShoppingBasket } from 'lucide-react';
+import {
+  Check,
+  ChevronLeft,
+  MapPin,
+  Mic,
+  Minus,
+  Phone,
+  Plus,
+  Search,
+  ShoppingBasket,
+} from 'lucide-react';
+import { mapLink } from '../../../../packages/domain/index.js';
 import {
   amountOf,
   call,
@@ -11,6 +22,7 @@ import {
   quantityText,
   read,
   write,
+  type Location,
   type Offer,
   type Order,
   type StoreInfo,
@@ -27,9 +39,18 @@ type Profile = {
   street: string;
   house: string;
   reference: string;
+  location: Location | null;
 };
 type Sent = { token: string; number: number; at: string };
-const blank: Profile = { name: '', phone: '', colony: '', street: '', house: '', reference: '' };
+const blank: Profile = {
+  name: '',
+  phone: '',
+  colony: '',
+  street: '',
+  house: '',
+  reference: '',
+  location: null,
+};
 const DAYS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
 const STEP = 250;
 
@@ -458,6 +479,7 @@ function Checkout({
       ...blank,
       ...read(storageKey('profile'), blank),
     })),
+    [remembered] = useState(profile.location),
     [note, setNote] = useState(''),
     [payment, setPayment] = useState<'cash' | 'card'>('cash'),
     [paysWith, setPaysWith] = useState(''),
@@ -475,12 +497,20 @@ function Checkout({
     total = products + (colony?.fee_cents ?? 0),
     missing = store.min_order_cents - products,
     weighed = cart.some((l) => l.offer.bulk);
-  const field = (name: keyof Profile) => ({
+  const field = (name: Exclude<keyof Profile, 'location'>) => ({
     id: `${form}-${name}`,
     name,
     value: profile[name],
     onChange: (e: { target: { value: string } }) =>
-      setProfile((p) => ({ ...p, [name]: e.target.value })),
+      setProfile((p) => ({
+        ...p,
+        [name]: e.target.value,
+        // The point saved with a previous order belongs to that other address.
+        location:
+          p.location === remembered && ['colony', 'street', 'house'].includes(name)
+            ? null
+            : p.location,
+      })),
   });
   async function send(event: FormEvent) {
     event.preventDefault();
@@ -508,6 +538,7 @@ function Checkout({
         street: profile.street,
         house_number: profile.house,
         reference: profile.reference,
+        location: profile.location,
         note,
         payment,
         pays_with_cents: payment === 'cash' ? cash : null,
@@ -622,6 +653,10 @@ function Checkout({
                   placeholder="Portón verde, entre 5a y 7a"
                 />
               </label>
+              <LocationField
+                location={profile.location}
+                onChange={(location) => setProfile((p) => ({ ...p, location }))}
+              />
               <label htmlFor={`${form}-note`}>
                 Nota para la tienda (opcional)
                 <input
@@ -715,6 +750,94 @@ function Checkout({
         <CallStore store={store} />
       </main>
     </>
+  );
+}
+// Beyond this a pin confuses more than it helps: usually a computer guessing by its Internet.
+const MAX_ACCURACY = 1000,
+  ROUGH_ACCURACY = 100;
+function LocationField({
+  location,
+  onChange,
+}: {
+  location: Location | null;
+  onChange: (location: Location | null) => void;
+}) {
+  const [asking, setAsking] = useState(false),
+    [error, setError] = useState('');
+  function locate() {
+    setError('');
+    if (!navigator.geolocation) {
+      setError('Este teléfono no permite compartir la ubicación. Tu dirección es suficiente.');
+      return;
+    }
+    setAsking(true);
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        setAsking(false);
+        if (coords.accuracy > MAX_ACCURACY) {
+          setError(
+            'Tu ubicación no salió precisa. Activa el GPS e intenta de nuevo, o envía solo tu dirección.',
+          );
+          return;
+        }
+        onChange({
+          latitude: coords.latitude,
+          longitude: coords.longitude,
+          accuracy_m: Math.round(coords.accuracy),
+        });
+      },
+      (e) => {
+        setAsking(false);
+        setError(
+          e.code === e.PERMISSION_DENIED
+            ? 'Permite la ubicación en tu navegador para agregarla, o envía solo tu dirección.'
+            : 'No pudimos obtener tu ubicación. Activa el GPS e intenta de nuevo, o envía solo tu dirección.',
+        );
+      },
+      { enableHighAccuracy: true, timeout: 20_000, maximumAge: 0 },
+    );
+  }
+  return (
+    <div className="location" role="group" aria-label="Ubicación de tu casa">
+      {location ? (
+        <>
+          <p role="status">
+            <Check size={18} /> Ubicación agregada
+          </p>
+          {location.accuracy_m > ROUGH_ACCURACY && (
+            <small>
+              Es aproximada (unos {location.accuracy_m} metros). Revísala o vuelve a tomarla con el
+              GPS activado.
+            </small>
+          )}
+          <div>
+            <a href={mapLink(location)} target="_blank" rel="noreferrer">
+              Revisar en Google Maps
+            </a>
+            <button type="button" className="more" disabled={asking} onClick={locate}>
+              {asking ? 'Buscando…' : 'Tomar otra vez'}
+            </button>
+            <button type="button" className="more" onClick={() => onChange(null)}>
+              Quitar
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <button type="button" className="mic" disabled={asking} onClick={locate}>
+            <MapPin size={20} /> {asking ? 'Buscando tu ubicación…' : 'Agregar mi ubicación'}
+          </button>
+          <small>
+            Opcional: ayuda a encontrar tu casa. Úsalo solo si estás ahí en este momento.
+          </small>
+        </>
+      )}
+      {error && (
+        <p className="problem" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }
 export function CallStore({ store }: { store: StoreInfo }) {

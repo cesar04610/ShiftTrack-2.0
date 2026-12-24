@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { Bike, Phone, Plus, Settings, Trash2 } from 'lucide-react';
-import { parseMoney } from '../../../packages/domain/index.js';
+import { Bike, MapPin, Phone, Plus, Settings, Trash2 } from 'lucide-react';
+import { mapLink, parseMoney } from '../../../packages/domain/index.js';
 import { ApiError, request } from './api';
 import { parseKilos, pesos, useCatalog } from './Sales';
 
@@ -37,6 +37,7 @@ export type Order = {
   street: string;
   house_number: string;
   reference: string;
+  location: { latitude: number; longitude: number; accuracy_m: number } | null;
   note: string;
   payment: 'cash' | 'card';
   pays_with_cents: number | null;
@@ -464,6 +465,16 @@ function OrderDetail({
               </>
             )}
           </p>
+          {order.location && (
+            <a
+              className="order-phone"
+              href={mapLink(order.location)}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <MapPin size={16} /> Abrir ubicación en Google Maps
+            </a>
+          )}
           {order.note && <p className="order-note">Nota: {order.note}</p>}
         </div>
         <div>

@@ -207,7 +207,8 @@ export default function Tracking({
             : order.pays_with_cents
               ? `Pagas en efectivo con ${pesos(order.pays_with_cents)}.`
               : 'Pagas en efectivo al recibirlo.'}{' '}
-          Lo llevamos a {order.street} {order.house_number}, {order.colony}.
+          Lo llevamos a {order.street} {order.house_number}, {order.colony}
+          {order.location && ', con la ubicación que compartiste'}.
         </p>
         {canCancel &&
           (asking ? (

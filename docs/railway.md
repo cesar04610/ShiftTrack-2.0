@@ -106,6 +106,7 @@ La API de Railway rechazó `volumeInstanceBackupScheduleUpdate` con «Not Author
 | 028       | Categoría del producto (`products.category`).                                                                                                                |
 | 029       | Departamento del producto (`products.department`).                                                                                                           |
 | 030       | Pedidos a domicilio (`delivery_*`), envío en ventas (`sales.delivery_fee_cents`) y origen del conteo (`inventory_counts.source`).                            |
+| 031       | Ubicación opcional del cliente en el pedido (`delivery_orders.latitude`, `longitude`, `location_accuracy_m`).                                                |
 
 **Permisos de tablas nuevas:** `provision.js` aplica `infra/runtime-role.sql` después de migrar, pero el pre-deploy automático (`migrate.js`) no lo hace. Una migración que cree tablas debe otorgar sus permisos a `shifttrack_app` con el bloque condicional de las migraciones 006, 010 y 014 (`IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='shifttrack_app')`). La 016 otorga además `DELETE` sobre `tasks`. Si la tabla necesita `DELETE`, agrégala también a `infra/runtime-role.sql` y a la lista local de `scripts/migrate.ts`.
 

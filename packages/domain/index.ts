@@ -299,3 +299,8 @@ export function shiftPresence(input: {
   }
   return { shift, day, rows };
 }
+// A pin in Google Maps, which opens its application on a phone.
+export const mapLink = (place: { latitude: number; longitude: number } | string) =>
+  `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+    typeof place === 'string' ? place : `${place.latitude},${place.longitude}`,
+  )}`;

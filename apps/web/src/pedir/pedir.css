@@ -361,6 +361,32 @@ textarea {
   font-size: 0.92rem;
   font-weight: 600;
 }
+.location {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.location small {
+  color: var(--soft);
+  line-height: 1.45;
+}
+.location > p:first-child {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.location > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+}
+.location a {
+  color: var(--accent);
+  font-weight: 600;
+}
 .two {
   display: grid;
   grid-template-columns: 2fr 1fr;

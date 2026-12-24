@@ -295,6 +295,12 @@ test('valida total, mínimo, colonia, teléfono, existencias y artículos restri
   a.equal(await code(order({ milk: 1.5 }, 4350)), 'INVALID_QUANTITY');
   a.equal(await code(order({ milk: 2 }, 5800, { payment: 'card' })), 'INVALID_PAYMENT');
   a.equal(await code(order({ milk: 2 }, 5800, { pays_with_cents: 5000 })), 'INVALID_PAYMENT');
+  for (const location of [
+    { latitude: 91, longitude: 0, accuracy_m: 5 },
+    { latitude: 28.6, accuracy_m: 5 },
+    { latitude: 28.6, longitude: -106, accuracy_m: 5000 },
+  ])
+    a.equal(await code(order({ milk: 2 }, 5800, { location })), 'VALIDATION_ERROR');
   a.equal((await board()).orders.length, 0);
   await setup({ weekdays: [], enabled: false });
   a.equal((await shop('/orders', order({ milk: 2 }, 5800))).status, 404);
@@ -309,6 +315,7 @@ test('pedido completo: aparta, se prepara, el repartidor avanza y el cobro es un
   const body = order({ milk: 2, cookies: 6 }, 16800, {
     colony: 'Centro',
     pays_with_cents: 20000,
+    location: { latitude: 28.632995812, longitude: -106.0691, accuracy_m: 11.6 },
   });
   const [sent, again] = [await shop('/orders', body), await shop('/orders', body)];
   a.equal(sent.status, 201);
@@ -319,6 +326,9 @@ test('pedido completo: aparta, se prepara, el repartidor avanza y el cobro es un
   // Seis galletas alcanzan mayoreo.
   a.equal(sent.body.items[1].unit_price_cents, 1500);
   a.equal(sent.body.courier_token, undefined);
+  const pin = { latitude: 28.632996, longitude: -106.0691, accuracy_m: 12 };
+  a.deepEqual(sent.body.location, pin);
+  a.deepEqual((await seen(sent.body.id)).location, pin);
   const id = sent.body.id;
   // Apartado: el siguiente cliente solo ve tres leches; la existencia no cambia hasta la venta.
   a.equal((await shop('/products?q=leche')).body.products[0].max_milli, 3000);
@@ -338,6 +348,7 @@ test('pedido completo: aparta, se prepara, el repartidor avanza y el cobro es un
   const qr = `Courier ${(await seen(id)).courier_token}`,
     courier = (path: string, data?: object) => call(`/public/${slug}/delivery${path}`, data, qr);
   a.equal((await courier('')).body.street, 'Calle 5a');
+  a.deepEqual((await courier('')).body.location, pin);
   a.equal((await courier('/status', { status: 'outside' })).status, 409);
   a.equal((await courier('/status', { status: 'on_way' })).body.status, 'on_way');
   a.equal((await courier('/status', { status: 'outside' })).body.status, 'outside');
@@ -347,6 +358,7 @@ test('pedido completo: aparta, se prepara, el repartidor avanza y el cobro es un
   a.equal(done.body.status, 'delivered');
   // Ya entregado, el QR deja de mostrar la dirección.
   a.equal(done.body.street, undefined);
+  a.equal(done.body.location, undefined);
   a.equal((await courier('')).body.phone, undefined);
 
   const settle = (total = 16800) =>
@@ -386,7 +398,10 @@ test('pedido completo: aparta, se prepara, el repartidor avanza y el cobro es un
 
 test('cambios al pedido: el peso no pide permiso; faltantes y sustitutos sí', async () => {
   const body = order({ milk: 2, tortilla: 1 }, 8400);
-  const id = (await shop('/orders', body)).body.id;
+  const created = (await shop('/orders', body)).body,
+    id = created.id;
+  // La ubicación es opcional.
+  a.equal(created.location, null);
   const edit = async (items: Record<string, number>, extra: object = {}) =>
     staff(`/orders/${id}/items`, {
       branch_id: branch,

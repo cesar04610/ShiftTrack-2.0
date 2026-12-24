@@ -23,6 +23,7 @@ export type StoreInfo = {
   card: boolean;
   privacy_notice: string;
 };
+export type Location = { latitude: number; longitude: number; accuracy_m: number };
 export type OrderItem = {
   line: number;
   product_id: string;
@@ -40,6 +41,7 @@ export type Order = {
   colony: string;
   street: string;
   house_number: string;
+  location: Location | null;
   payment: 'cash' | 'card';
   pays_with_cents: number | null;
   fee_cents: number;

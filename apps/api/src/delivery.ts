@@ -182,7 +182,9 @@ async function offers(db: pg.PoolClient, products: Indexed[]): Promise<Map<strin
 
 const orderColumns = `o.id,o.number,o.status,o.needs_approval,o.customer_name,o.phone,o.colony,o.street,o.house_number,
   o.reference,o.note,o.payment,o.pays_with_cents::int AS pays_with_cents,o.fee_cents::int AS fee_cents,
-  o.total_cents::int AS total_cents,o.sale_id,o.created_at,o.updated_at`;
+  o.total_cents::int AS total_cents,o.sale_id,o.created_at,o.updated_at,
+  CASE WHEN o.latitude IS NULL THEN NULL
+    ELSE json_build_object('latitude',o.latitude,'longitude',o.longitude,'accuracy_m',o.location_accuracy_m) END AS location`;
 async function itemsOf(db: pg.PoolClient, orders: string[]) {
   const by = new Map<string, any[]>(orders.map((id) => [id, []]));
   for (const { order_id, ...item } of (
@@ -373,6 +375,20 @@ publicDelivery.post('/:slug/quote', async (req, res) => {
     }),
   );
 });
+// Six decimals are about ten centimetres.
+const degrees = (limit: number) =>
+  z
+    .number()
+    .min(-limit)
+    .max(limit)
+    .transform((v) => Number(v.toFixed(6)));
+const locationSchema = z
+  .object({
+    latitude: degrees(90),
+    longitude: degrees(180),
+    accuracy_m: z.number().min(0).max(1000).transform(Math.round),
+  })
+  .strict();
 const line = (max: number) =>
   z
     .string()
@@ -398,6 +414,7 @@ publicDelivery.post('/:slug/orders', limited(60, 30), async (req, res) => {
       street: line(120).pipe(z.string().min(2)),
       house_number: line(20).pipe(z.string().min(1)),
       reference: line(200).default(''),
+      location: locationSchema.nullable().default(null),
       note: line(300).default(''),
       payment: z.enum(['cash', 'card']),
       pays_with_cents: z.number().int().positive().max(100_000_000).nullable().default(null),
@@ -497,8 +514,8 @@ publicDelivery.post('/:slug/orders', limited(60, 30), async (req, res) => {
       s.branch_id,
     ]);
     await db.query(
-      `INSERT INTO delivery_orders(branch_id,id,number,token_hash,courier_token,customer_name,phone,colony,street,house_number,reference,note,payment,pays_with_cents,fee_cents,total_cents)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+      `INSERT INTO delivery_orders(branch_id,id,number,token_hash,courier_token,customer_name,phone,colony,street,house_number,reference,note,payment,pays_with_cents,fee_cents,total_cents,latitude,longitude,location_accuracy_m)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
       [
         s.branch_id,
         id,
@@ -516,6 +533,9 @@ publicDelivery.post('/:slug/orders', limited(60, 30), async (req, res) => {
         p.payment === 'cash' ? p.pays_with_cents : null,
         colony.fee_cents,
         total,
+        p.location?.latitude ?? null,
+        p.location?.longitude ?? null,
+        p.location?.accuracy_m ?? null,
       ],
     );
     await saveLines(db, s.branch_id, id, lines);
@@ -648,6 +668,7 @@ async function courierView(db: pg.PoolClient, s: Settings, id: string) {
     street: o.street,
     house_number: o.house_number,
     reference: o.reference,
+    location: o.location,
     note: o.note,
     items: (await itemsOf(db, [id]))
       .get(id)!
@@ -988,7 +1009,7 @@ delivery.post('/orders/block', async (req, res) => {
 });
 
 const DEFAULT_PRIVACY =
-  'Usamos tu nombre, teléfono y dirección solo para preparar, entregar y cobrar tu pedido, y para comunicarnos contigo sobre él. No los compartimos con nadie más. Para consultar, corregir o eliminar tus datos, comunícate con la tienda.';
+  'Usamos tu nombre, teléfono, dirección y, si la compartes, tu ubicación solo para preparar, entregar y cobrar tu pedido, y para comunicarnos contigo sobre él. No los compartimos con nadie más. Para consultar, corregir o eliminar tus datos, comunícate con la tienda.';
 delivery.get('/orders/settings', async (req, res) => {
   const user = await identity(req.headers.authorization);
   admin(user);
