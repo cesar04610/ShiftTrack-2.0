@@ -57,6 +57,24 @@ El servicio `ShiftTrack-Worker` usa la misma imagen con `node dist/apps/api/src/
 
 Después del despliegue: comprobar HTTPS, salud SQL, login/logout, roles, evidencia privada y recarga/relevo offline. Configurar respaldos de SQL y del volumen, verificar restauración y completar aceptación operativa antes de usar dinero real. Un volumen persistente no sustituye un respaldo.
 
+### Consumo medido (4 al 27 de diciembre de 2026)
+
+Precios de Railway: memoria 10 USD por GB al mes, CPU 20 USD por vCPU al mes, volumen 0.15 USD por GB al mes y tráfico de salida 0.05 USD por GB. En producción, en esos 23 días:
+
+| Concepto                | Consumo                           | Costo aproximado |
+| ----------------------- | --------------------------------- | ---------------- |
+| Tráfico de salida (API) | 25.6 GB                           | 1.28 USD         |
+| Memoria de PostgreSQL   | 115 MB en promedio (160 al final) | 0.88 USD         |
+| Memoria de la API       | 103 MB en promedio                | 0.79 USD         |
+| CPU de los tres         | 2.2 horas de vCPU                 | 0.06 USD         |
+| Worker                  | casi nada                         | 0.00 USD         |
+
+Casi todo el tráfico era `/api/v1/snapshot`: las cajas seguían con una versión anterior de la aplicación, que lo descarga completo y también con la ventana oculta. Por eso:
+
+- La API comprime sus respuestas y los archivos de la aplicación, menos `/mcp`.
+- Una versión nueva entra sola en la pantalla de inicio de sesión tras 20 segundos sin tocar nada, si nadie tiene la sesión abierta en otra ventana de ese navegador. Cada ventana busca versiones cada hora. No hay que recargar a mano ni se interrumpe a un cajero.
+- Una versión publicada antes de este cambio no se actualiza sola: hay que cerrar una vez todas las ventanas de Mostrador en ese equipo.
+
 ## Entorno de pruebas
 
 El proyecto tiene dos entornos: `production` (`c27e9244-2c82-4eb3-ae4f-b40226b00b0f`) y `pruebas` (`6b54739b-8b34-44d1-aa26-5d928bae8780`, creado el 20 de noviembre de 2026). `pruebas` tiene los mismos tres servicios (API, worker y PostgreSQL) con su propia base, sus propios volúmenes y su propia dirección: `https://shifttrack-20-pruebas-f32470a1.up.railway.app`. No comparte datos ni contraseñas con producción: la base y el rol `shifttrack_app` de `pruebas` tienen contraseñas distintas.

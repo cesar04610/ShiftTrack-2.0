@@ -7,7 +7,7 @@ web_pid=$!
 trap 'kill "$api_pid" "$web_pid" 2>/dev/null || true' EXIT
 for attempt in {1..30}; do
   if curl --fail --silent http://127.0.0.1:8080/api/v1/health > /dev/null && curl --fail --silent http://127.0.0.1:5174/ > /dev/null; then
-    npm run test:e2e
+    npm run test:e2e -- "$@"
     exit $?
   fi
   sleep 1

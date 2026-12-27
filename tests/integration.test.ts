@@ -1771,6 +1771,36 @@ test('el snapshot solo envía 15 días de historia y el saldo de caja general in
   // A device that already holds this copy is not sent it again, until something changes.
   const again = `/snapshot?branch_id=${own}&copy=${data.copy}`;
   a.deepEqual((await call(again)).body, { unchanged: true });
+  // Registers renew their hold every 30 seconds; that is not something new for the screen.
+  for (const register of [1, 2]) {
+    const hash = createHash('sha256').update(randomUUID()).digest('hex');
+    await sql.query(
+      "INSERT INTO auth_sessions(token_hash,user_id,auth_version,expires_at) VALUES($1,$2,1,now()+interval '1 hour')",
+      [hash, worker.id],
+    );
+    await sql.query(
+      'INSERT INTO register_leases(branch_id,register_number,session_hash,user_id) VALUES($1,$2,$3,$4)',
+      [own, register, hash, worker.id],
+    );
+  }
+  const held = (await call(`/snapshot?branch_id=${own}`)).body;
+  a.deepEqual(
+    held.occupied_registers.map((r: any) => r.register_number),
+    [1, 2],
+  );
+  await sql.query(
+    'UPDATE register_leases SET expires_at=NULL WHERE branch_id=$1 AND register_number=1',
+    [own],
+  );
+  a.deepEqual((await call(`/snapshot?branch_id=${own}&copy=${held.copy}`)).body, {
+    unchanged: true,
+  });
+  // It travels compressed.
+  const packed = await fetch(`${base}/api/v1/snapshot?branch_id=${own}`, {
+    headers: { Authorization: `Bearer ${ownerToken}`, 'Accept-Encoding': 'gzip' },
+  });
+  a.equal(packed.headers.get('content-encoding'), 'gzip');
+  a.equal((await packed.json()).copy, held.copy);
   await sql.query('UPDATE shortages SET resolved=true WHERE id=$1', [oldOpenShortage]);
   const changed = (await call(again)).body;
   a.notEqual(changed.copy, data.copy);

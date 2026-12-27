@@ -73,6 +73,7 @@ import ProductList from './Products';
 import { shrink, TicketExtras, WithTicketExtras, type TicketInfo } from './SupplierTickets';
 import UserBoard from './UserBoard';
 import ErrorBoundary from './ErrorBoundary';
+import { holdUpdates, updateWhenIdle } from './update';
 import TaskBoard, { setupLabel } from './TaskBoard';
 import ScheduleBoard, { addDays, monday } from './ScheduleBoard';
 import {
@@ -1499,6 +1500,8 @@ export default function App() {
       clearInterval(interval);
     };
   }, [user, branchId, registerNumber, online, unclaimed]);
+  // A new version of the application enters only while nobody is signed in.
+  useEffect(() => (user ? holdUpdates() : updateWhenIdle()), [!user]);
   const orders = useOrders(user ? branchId : undefined, !!data?.delivery_enabled, online);
   async function signIn(values: Record<string, string>) {
     let result;
