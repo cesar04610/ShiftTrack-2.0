@@ -14,8 +14,10 @@ import {
   amountOf,
   call,
   CallError,
+  backFromPaying,
   newToken,
   paintStore,
+  payOnline,
   pesos,
   phoneText,
   quantityText,
@@ -128,6 +130,8 @@ export default function Shop({ slug }: { slug: string }) {
     [cart, setCart] = useState<CartLine[]>(() => read(key('cart'), [])),
     [sent, setSent] = useState<Sent[]>(() => read(key('orders'), [])),
     [view, setView] = useState<'shop' | 'cart' | { token: string }>(() => {
+      const paying = backFromPaying(slug);
+      if (paying) return { token: paying };
       const last = read<Sent[]>(key('orders'), []).at(-1);
       // Coming back to the page with an order on its way opens the order.
       return last && Date.now() - Date.parse(last.at) < 6 * 3600_000 && !read(key('seen'), false)
@@ -509,7 +513,7 @@ function Checkout({
     })),
     [remembered] = useState(profile.location),
     [note, setNote] = useState(''),
-    [payment, setPayment] = useState<'cash' | 'card'>('cash'),
+    [payment, setPayment] = useState<Order['payment']>('cash'),
     [paysWith, setPaysWith] = useState(''),
     [busy, setBusy] = useState(false),
     [notice, setNotice] = useState(''),
@@ -541,11 +545,18 @@ function Checkout({
             : p.location,
       })),
   });
+  // What can be chosen: at the store everything but online is the same.
+  const ways: Order['payment'][] = [
+      'cash',
+      ...(store.card && !pickup ? (['card'] as const) : []),
+      ...(store.online ? (['online'] as const) : []),
+    ],
+    way = ways.includes(payment) ? payment : 'cash';
   async function send(event: FormEvent) {
     event.preventDefault();
     if (busy) return;
     const cash = paysWith.trim() ? Math.round(Number(paysWith.replace(/[$,\s]/g, '')) * 100) : null;
-    if (!pickup && payment === 'cash' && cash !== null && !(cash >= total)) {
+    if (!pickup && way === 'cash' && cash !== null && !(cash >= total)) {
       setError(`Escribe una cantidad que cubra ${pesos(total)}, o deja la casilla vacía.`);
       return;
     }
@@ -565,19 +576,22 @@ function Checkout({
         phone: profile.phone,
         note,
         ...(pickup
-          ? { pickup, payment: 'cash' }
+          ? { pickup, payment: way }
           : {
               colony: profile.colony,
               street: profile.street,
               house_number: profile.house,
               reference: profile.reference,
               location: profile.location,
-              payment,
-              pays_with_cents: payment === 'cash' ? cash : null,
+              payment: way,
+              pays_with_cents: way === 'cash' ? cash : null,
             }),
       });
       write(storageKey('sending'), null);
       onSent(token, order);
+      // If Clip fails, the order is already there with its button to pay.
+      if (way === 'online' && order.pay === 'now')
+        await payOnline(slug, token, order).catch(() => {});
     } catch (e) {
       const code = (e as CallError).code;
       if (code !== 'NETWORK') write(storageKey('sending'), null);
@@ -646,8 +660,8 @@ function Checkout({
             {pickup && (
               <p className="note">
                 Lo preparamos en cuanto lo envíes. Pasa hoy mismo a <strong>{store.name}</strong>,
-                en el horario de la tienda ({store.opens} a {store.closes}). Si no pasas hoy, se
-                cancela solo.
+                en el horario de la tienda ({store.opens} a {store.closes}). Si no pasas hoy
+                {store.online && ' y no está pagado'}, se cancela solo.
               </p>
             )}
             <h2>{pickup ? '¿Quién lo recoge?' : '¿A dónde lo llevamos?'}</h2>
@@ -727,27 +741,43 @@ function Checkout({
                 />
               </label>
             </div>
-            <h2>{pickup ? 'Pago' : '¿Cómo pagas al recibirlo?'}</h2>
-            {pickup && <p>Pagas en la tienda al recogerlo, en efectivo o con tarjeta.</p>}
-            {!pickup && store.card && (
+            <h2>{pickup && !store.online ? 'Pago' : '¿Cómo pagas?'}</h2>
+            {pickup && !store.online && (
+              <p>Pagas en la tienda al recogerlo, en efectivo o con tarjeta.</p>
+            )}
+            {ways.length > 1 && (
               <div className="choice" role="radiogroup" aria-label="Forma de pago">
-                {(['cash', 'card'] as const).map((p) => (
-                  <label key={p} className={payment === p ? 'on' : ''}>
+                {ways.map((p) => (
+                  <label key={p} className={way === p ? 'on' : ''}>
                     <input
                       type="radio"
                       name="payment"
-                      checked={payment === p}
+                      checked={way === p}
                       onChange={() => setPayment(p)}
                     />
-                    {p === 'cash' ? 'Efectivo' : 'Tarjeta'}
+                    {p === 'online'
+                      ? 'En línea'
+                      : pickup
+                        ? 'En la tienda'
+                        : p === 'cash'
+                          ? 'Efectivo al recibir'
+                          : 'Tarjeta al recibir'}
                   </label>
                 ))}
               </div>
             )}
-            {!pickup && payment === 'cash' && (
+            {way === 'online' && (
+              <p className="note">
+                {weighed
+                  ? 'Pagas con tarjeta. Tu pedido lleva productos por kilo: podrás pagarlo aquí mismo en cuanto la tienda lo pese y esté listo.'
+                  : 'Al enviar tu pedido se abre la página segura de Clip para pagarlo con tarjeta.'}{' '}
+                No te cobramos comisión.
+              </p>
+            )}
+            {!pickup && way === 'cash' && (
               <div className="fields">
                 <label htmlFor={`${form}-cash`}>
-                  {store.card ? '' : 'En efectivo. '}¿Con cuánto pagas? (para llevarte cambio)
+                  {ways.length > 1 ? '' : 'En efectivo. '}¿Con cuánto pagas? (para llevarte cambio)
                   <input
                     id={`${form}-cash`}
                     inputMode="decimal"
@@ -801,7 +831,11 @@ function Checkout({
               </p>
             )}
             <button className="main send" disabled={busy || !store.open || missing > 0}>
-              {busy ? 'Enviando…' : 'Enviar pedido a la tienda'}
+              {busy
+                ? 'Enviando…'
+                : way === 'online' && !weighed
+                  ? 'Enviar pedido y pagar'
+                  : 'Enviar pedido a la tienda'}
             </button>
             <details className="privacy">
               <summary>Al enviar aceptas el aviso de privacidad</summary>

@@ -218,6 +218,7 @@ export const auditActions: Record<string, string> = {
   'order.status': 'Avance de pedido a domicilio',
   'order.items': 'Pedido a domicilio modificado',
   'order.settle': 'Pedido a domicilio cobrado',
+  'order.refund': 'Pago en línea devuelto',
   'order.block': 'Teléfono bloqueado o desbloqueado para pedidos',
 };
 

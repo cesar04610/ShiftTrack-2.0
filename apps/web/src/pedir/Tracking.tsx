@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, ChevronLeft } from 'lucide-react';
-import { call, CallError, hour, pesos, quantityText, type Order, type StoreInfo } from './client';
+import {
+  backFromPaying,
+  call,
+  CallError,
+  hour,
+  payOnline,
+  pesos,
+  quantityText,
+  type Order,
+  type StoreInfo,
+} from './client';
 import { CallStore } from './Shop';
 
 const CLOSED = ['delivered', 'rejected', 'cancelled', 'failed'];
@@ -52,6 +62,10 @@ export default function Tracking({
     [error, setError] = useState(''),
     [asking, setAsking] = useState(false),
     [busy, setBusy] = useState(false),
+    // Just came back from Clip, which may take a moment to confirm the payment.
+    [returned] = useState(
+      () => backFromPaying(slug) === token && /pago=listo/.test(window.location.search),
+    ),
     [, tick] = useState(0);
   const before = useRef<string | null>(null),
     gone = useRef(onGone);
@@ -69,6 +83,21 @@ export default function Tracking({
       .then(show)
       .catch((e: CallError) => (e.code === 'NOT_FOUND' ? gone.current() : setOffline(true)));
   }, [slug, token, show]);
+  useEffect(() => {
+    if (window.location.search) window.history.replaceState(null, '', window.location.pathname);
+  }, []);
+  async function pay() {
+    setBusy(true);
+    setError('');
+    try {
+      await payOnline(slug, token, order!);
+    } catch (e) {
+      setError((e as Error).message);
+      load();
+    } finally {
+      setBusy(false);
+    }
+  }
   const closed = !!order && CLOSED.includes(order.status);
   useEffect(() => {
     if (closed) return;
@@ -110,8 +139,13 @@ export default function Tracking({
     reason = order.events.filter((e) => e.kind === order.status).at(-1)?.note,
     unseen =
       order.status === 'new' && Date.now() - Date.parse(order.created_at) > UNSEEN_MINUTES * 60_000,
-    canCancel = order.status === 'new' || (order.needs_approval && order.status === 'preparing');
-  const [title, detail] = (order.pickup ? pickupTitles : titles)[order.status];
+    canCancel =
+      !order.paid &&
+      !order.refund_cents &&
+      (order.status === 'new' || (order.needs_approval && order.status === 'preparing'));
+  const [title, usual] = (order.pickup ? pickupTitles : titles)[order.status],
+    detail = order.paid && order.status === 'on_way' ? 'Ya está pagado.' : usual,
+    confirming = returned && order.paying && !order.paid;
   return (
     <>
       <header className="bar">
@@ -152,6 +186,40 @@ export default function Tracking({
               Aceptar cambios
             </button>
           </section>
+        )}
+        {order.paid && !CLOSED.slice(1).includes(order.status) && (
+          <p className="note" role="status">
+            <Check size={18} /> Pagado en línea
+            {order.status === 'delivered' ? '.' : ': no debes nada al recibirlo.'}
+          </p>
+        )}
+        {order.refund_cents > 0 && (
+          <p className="note" role="status">
+            La tienda te va a devolver {pesos(order.refund_cents)} a la tarjeta con la que pagaste.
+          </p>
+        )}
+        {!order.paid && order.pay === 'now' && (
+          <section className="approval" aria-label="Pago en línea">
+            {confirming && (
+              <p role="status">Estamos confirmando tu pago con Clip. No vuelvas a pagar todavía.</p>
+            )}
+            {!confirming && (
+              <>
+                <p>
+                  Puedes pagar <strong>{pesos(order.total_cents)}</strong> con tarjeta en la página
+                  segura de Clip, sin comisión.
+                </p>
+                <button className="main" disabled={busy} onClick={pay}>
+                  {busy ? 'Abriendo Clip…' : 'Pagar en línea'}
+                </button>
+              </>
+            )}
+          </section>
+        )}
+        {!order.paid && order.pay === 'later' && order.payment === 'online' && (
+          <p className="note">
+            Podrás pagarlo aquí en línea en cuanto la tienda lo pese y esté listo.
+          </p>
         )}
         {error && (
           <p className="problem" role="alert">
@@ -217,17 +285,23 @@ export default function Tracking({
         {order.pickup ? (
           closed ? null : (
             <p className="hint">
-              Pasas a recogerlo a {store.name} y pagas ahí, en efectivo o con tarjeta. Si no pasas
-              el día que lo pediste, se cancela solo.
+              Pasas a recogerlo a {store.name}
+              {order.paid
+                ? ', en el horario de la tienda.'
+                : ' y pagas ahí, en efectivo o con tarjeta. Si no pasas el día que lo pediste, se cancela solo.'}
             </p>
           )
         ) : (
           <p className="hint">
-            {order.payment === 'card'
-              ? 'Pagas con tarjeta al recibirlo.'
-              : order.pays_with_cents
-                ? `Pagas en efectivo con ${pesos(order.pays_with_cents)}.`
-                : 'Pagas en efectivo al recibirlo.'}{' '}
+            {order.paid || order.refund_cents
+              ? ''
+              : order.payment === 'online'
+                ? 'Si no lo pagas en línea, pagas al recibirlo.'
+                : order.payment === 'card'
+                  ? 'Pagas con tarjeta al recibirlo.'
+                  : order.pays_with_cents
+                    ? `Pagas en efectivo con ${pesos(order.pays_with_cents)}.`
+                    : 'Pagas en efectivo al recibirlo.'}{' '}
             Lo llevamos a {order.street} {order.house_number}, {order.colony}
             {order.location && ', con la ubicación que compartiste'}.
           </p>

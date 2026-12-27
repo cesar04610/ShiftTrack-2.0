@@ -587,11 +587,13 @@ export async function recordSale(
   branch: any,
   c: Pick<Command, 'payload' | 'actor_user_id' | 'occurred_at'>,
   fee = 0n,
+  // Paid to the store's Clip account: it reached no register. Only an order can be sold like this.
+  online = false,
 ) {
   assert(await salesReady(db), 'SCHEMA_NOT_READY', 'Las ventas aún no están disponibles.');
   const p = c.payload,
     id = z.uuid().parse(p.id),
-    payment = z.enum(['cash', 'card']).parse(p.payment);
+    payment = online ? 'online' : z.enum(['cash', 'card']).parse(p.payment);
   let raw: unknown;
   try {
     raw = JSON.parse(p.items);

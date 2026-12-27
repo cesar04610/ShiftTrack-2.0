@@ -16,6 +16,8 @@ import { admin, context, pool, transaction } from './db.js';
 import { photoPath } from './product-photos.js';
 import { stockOf } from './inventory.js';
 import { recordSale } from './sales.js';
+import { checkoutStatus, clipOn, createCheckout } from './clip.js';
+import { publicBase } from './oauth.js';
 import { assistantOn, converse, spend, transcribe, type Group } from './assistant.js';
 import {
   DEFAULT_EXCLUDED,
@@ -95,12 +97,13 @@ type Settings = {
   closes: string;
   weekdays: number[];
   card: boolean;
+  online: boolean;
   excluded_words: string;
   privacy_notice: string;
 };
 const settingColumns = `s.branch_id,b.name AS branch_name,b.timezone,s.enabled,s.paused,s.slug,s.phone,s.colonies,
   s.min_order_cents::int AS min_order_cents,to_char(s.opens,'HH24:MI') AS opens,to_char(s.closes,'HH24:MI') AS closes,
-  s.weekdays,s.card,s.excluded_words,s.privacy_notice`;
+  s.weekdays,s.card,s.online,s.excluded_words,s.privacy_notice`;
 
 function isOpen(s: Settings, at = new Date()) {
   const { date, minutes } = localTime(at, s.timezone);
@@ -200,9 +203,19 @@ async function offers(db: pg.PoolClient, products: Indexed[]): Promise<Map<strin
   );
 }
 
+// Paid online and not returned. When it covers the total, there is nothing to charge.
+const HELD = '(o.paid_cents-o.refunded_cents)';
+// What must be returned from Clip: everything if the order was not sold or was charged at the
+// register anyway, and otherwise what is left over after the store took something off.
+const REFUND = `CASE WHEN o.status IN ('rejected','cancelled','failed') OR (o.sale_id IS NOT NULL AND o.payment<>'online')
+  OR ${HELD}<o.total_cents THEN ${HELD} ELSE ${HELD}-o.total_cents END`;
+const covered = (o: any) =>
+  Number(o.paid_cents) - Number(o.refunded_cents) >= Number(o.total_cents);
 const orderColumns = `o.id,o.number,o.status,o.pickup,o.needs_approval,o.customer_name,o.phone,o.colony,o.street,o.house_number,
   o.reference,o.note,o.payment,o.pays_with_cents::int AS pays_with_cents,o.fee_cents::int AS fee_cents,
-  o.total_cents::int AS total_cents,o.sale_id,o.created_at,o.updated_at,
+  o.total_cents::int AS total_cents,o.paid_cents::int AS paid_cents,
+  o.refunded_cents::int AS refunded_cents,${HELD}>=o.total_cents AS paid,(${REFUND})::int AS refund_cents,
+  o.sale_id,o.created_at,o.updated_at,
   CASE WHEN o.latitude IS NULL THEN NULL
     ELSE json_build_object('latitude',o.latitude,'longitude',o.longitude,'accuracy_m',o.location_accuracy_m) END AS location`;
 async function itemsOf(db: pg.PoolClient, orders: string[]) {
@@ -330,6 +343,7 @@ publicDelivery.get('/:slug', async (req, res) => {
     colonies: s.colonies,
     min_order_cents: s.min_order_cents,
     card: s.card,
+    online: s.online && clipOn(),
     privacy_notice: s.privacy_notice,
     assistant: s.enabled && assistantOn(),
   });
@@ -516,7 +530,7 @@ publicDelivery.post('/:slug/orders', limited(60, 30), async (req, res) => {
       reference: line(200).default(''),
       location: locationSchema.nullable().default(null),
       note: line(300).default(''),
-      payment: z.enum(['cash', 'card']),
+      payment: z.enum(['cash', 'card', 'online']),
       pays_with_cents: z.number().int().positive().max(100_000_000).nullable().default(null),
     })
     .strict()
@@ -535,7 +549,7 @@ publicDelivery.post('/:slug/orders', limited(60, 30), async (req, res) => {
     const sent = (await db.query('SELECT id FROM delivery_orders WHERE token_hash=$1', [hash]))
       .rows[0];
     // The answer to a previous attempt was lost: the order is already here.
-    if (sent) return customerView(db, sent.id);
+    if (sent) return customerView(db, s, sent.id);
     assert(!s.paused, 'STORE_CLOSED', 'La tienda pausó los pedidos por un momento.', 409);
     assert(isOpen(s), 'STORE_CLOSED', `Recibimos pedidos de ${s.opens} a ${s.closes}.`, 409);
     const colony = p.pickup ? null : s.colonies.find((c) => c.name === p.colony);
@@ -547,9 +561,11 @@ publicDelivery.post('/:slug/orders', limited(60, 30), async (req, res) => {
     );
     const fee = colony?.fee_cents ?? 0;
     assert(
-      p.pickup || p.payment === 'cash' || s.card,
+      p.payment === 'online' ? s.online && clipOn() : p.pickup || p.payment === 'cash' || s.card,
       'INVALID_PAYMENT',
-      'El pago es en efectivo.',
+      p.payment === 'online'
+        ? 'El pago en línea no está disponible. Elige otra forma de pago.'
+        : 'El pago es en efectivo.',
       400,
     );
     assert(
@@ -616,7 +632,7 @@ publicDelivery.post('/:slug/orders', limited(60, 30), async (req, res) => {
       409,
     );
     assert(
-      p.pickup || p.payment === 'card' || p.pays_with_cents === null || p.pays_with_cents >= total,
+      p.pickup || p.payment !== 'cash' || p.pays_with_cents === null || p.pays_with_cents >= total,
       'INVALID_PAYMENT',
       'La cantidad con la que pagas no cubre el total.',
       400,
@@ -654,7 +670,7 @@ publicDelivery.post('/:slug/orders', limited(60, 30), async (req, res) => {
     );
     await saveLines(db, s.branch_id, id, lines);
     await event(db, s.branch_id, id, 'new', 'customer');
-    return customerView(db, id);
+    return customerView(db, s, id);
   });
   res.status(201).json(result);
 });
@@ -684,13 +700,19 @@ const saveLines = (
       lines.map((l) => l.amount),
     ],
   );
-async function customerView(db: pg.PoolClient, id: string) {
+async function customerView(db: pg.PoolClient, s: Settings, id: string) {
   const order = (await db.query(`SELECT ${orderColumns} FROM delivery_orders o WHERE id=$1`, [id]))
     .rows[0];
-  const { sale_id: _, ...visible } = order;
+  const { sale_id: _, ...visible } = order,
+    items = (await itemsOf(db, [id])).get(id)!;
   return {
     ...visible,
-    items: (await itemsOf(db, [id])).get(id)!.map(({ clave: _c, ...item }) => item),
+    pay: payable(s, order, items),
+    // Clip has not said yet how the last attempt ended.
+    paying: !!(
+      await db.query("SELECT 1 FROM delivery_payments WHERE order_id=$1 AND status='pending'", [id])
+    ).rowCount,
+    items: items.map(({ clave: _c, ...item }) => item),
     // Who did it inside the store is not published.
     events: (await eventsOf(db, [id]))
       .get(id)!
@@ -709,21 +731,166 @@ async function customerOrder(db: pg.PoolClient, req: express.Request) {
 publicDelivery.get('/:slug/order', async (req, res) => {
   const s = await store(req.params.slug, false),
     hash = digest(bearer(req, 'Order'));
-  res.json(
-    await transaction(s.branch_id, async (db) => {
+  const look = () =>
+    transaction(s.branch_id, async (db) => {
       const order = (await db.query('SELECT id FROM delivery_orders WHERE token_hash=$1', [hash]))
         .rows[0];
       assert(order, 'NOT_FOUND', 'No encontramos ese pedido.', 404);
-      return customerView(db, order.id);
-    }),
+      return customerView(db, s, order.id);
+    });
+  const view = await look();
+  // The customer is back from Clip, or its notice got lost. Clip failing does not hide the order.
+  const news =
+    view.paying &&
+    (await checkPayments(s.branch_id, { order: view.id, every: 10 }).catch(() => false));
+  res.json(news ? await look() : view);
+});
+
+// ───────────── Paying online, with Clip ─────────────
+const PAY_MINUTES = 30;
+// Weighed products have their exact price only when the order is ready.
+function payable(s: Settings, o: any, items: { bulk: boolean; quantity_milli: number }[]) {
+  if (
+    !s.online ||
+    !clipOn() ||
+    o.needs_approval ||
+    Number(o.paid_cents) > Number(o.refunded_cents) ||
+    !['new', 'preparing', 'ready'].includes(o.status)
+  )
+    return 'no';
+  return o.status !== 'ready' && items.some((i) => i.bulk && i.quantity_milli) ? 'later' : 'now';
+}
+// Asks Clip about the payments that are still open. No database connection waits for Clip.
+// Returns whether something changed; throws if Clip could not answer.
+export async function checkPayments(
+  branch: string,
+  which: { order?: string; payment?: string; every: number },
+) {
+  if (!clipOn()) return false;
+  const pending = await transaction(
+    branch,
+    async (db) =>
+      (
+        await db.query(
+          `UPDATE delivery_payments SET checked_at=clock_timestamp()
+           WHERE status='pending' AND ($1::uuid IS NULL OR order_id=$1) AND ($2::uuid IS NULL OR id=$2)
+             AND checked_at<=clock_timestamp()-make_interval(secs=>$3)
+           RETURNING id,order_id,checkout_id,amount_cents::int AS amount_cents,
+             expires_at<now()-interval '1 hour' AS over`,
+          [which.order ?? null, which.payment ?? null, which.every],
+        )
+      ).rows,
   );
+  let changed = false,
+    failed: unknown;
+  for (const p of pending)
+    try {
+      const said = await checkoutStatus(p.checkout_id, p.amount_cents);
+      if (said === 'unknown' || (said === 'open' && !p.over)) continue;
+      const paid = said === 'paid';
+      changed =
+        (await transaction(branch, async (db) => {
+          await db.query('SELECT 1 FROM delivery_orders WHERE id=$1 FOR UPDATE', [p.order_id]);
+          const done = await db.query(
+            `UPDATE delivery_payments SET status=$2,paid_at=CASE WHEN $3 THEN now() END
+             WHERE id=$1 AND status='pending'`,
+            [p.id, paid ? 'paid' : 'closed', paid],
+          );
+          if (done.rowCount && paid) {
+            await db.query(
+              'UPDATE delivery_orders SET paid_cents=paid_cents+$2,updated_at=now() WHERE id=$1',
+              [p.order_id, p.amount_cents],
+            );
+            await event(db, branch, p.order_id, 'paid', 'customer');
+          }
+          return !!done.rowCount;
+        })) || changed;
+    } catch (e) {
+      failed = e;
+    }
+  if (failed) throw failed;
+  return changed;
+}
+// Every minute, for the customers who closed the page and the notices that never arrived.
+export async function sweepPayments() {
+  if (!clipOn() || !(await deliveryReady(pool))) return;
+  const branches = (await pool.query('SELECT branch_id FROM delivery_settings')).rows;
+  for (const { branch_id } of branches)
+    await checkPayments(branch_id, { every: 50 }).catch(() => {});
+}
+publicDelivery.post('/:slug/order/pay', limited(10, 60), async (req, res) => {
+  const s = await store(req.params.slug, false),
+    hash = digest(bearer(req, 'Order')),
+    { total_cents } = z.object({ total_cents: z.number().int() }).parse(req.body);
+  const read = (db: pg.PoolClient, lock = '') =>
+    db
+      .query(`SELECT * FROM delivery_orders WHERE token_hash=$1 ${lock}`, [hash])
+      .then(async ({ rows: [order] }) => {
+        assert(order, 'NOT_FOUND', 'No encontramos ese pedido.', 404);
+        assert(
+          Number(order.total_cents) === total_cents &&
+            payable(s, order, (await itemsOf(db, [order.id])).get(order.id)!) === 'now',
+          'VERSION_CONFLICT',
+          CHANGED,
+          409,
+        );
+        return order;
+      });
+  const first = await transaction(s.branch_id, (db) => read(db));
+  // Paid a moment ago in another window: it must not be paid twice.
+  await checkPayments(s.branch_id, { order: first.id, every: 0 });
+  const open = await transaction(s.branch_id, async (db) => {
+    await read(db);
+    return (
+      await db.query(
+        `SELECT url FROM delivery_payments WHERE order_id=$1 AND status='pending' AND amount_cents=$2
+           AND expires_at>now()+interval '5 minutes' ORDER BY created_at DESC LIMIT 1`,
+        [first.id, total_cents],
+      )
+    ).rows[0];
+  });
+  if (open) return void res.json({ url: open.url });
+  const id = randomUUID(),
+    expires = new Date(Date.now() + PAY_MINUTES * 60_000),
+    root = publicBase(req),
+    page = `${root}/pedir/${s.slug}?pago=`;
+  const checkout = await createCheckout({
+    reference: id,
+    description: `Pedido ${first.number} · ${s.branch_name}`,
+    amount_cents: total_cents,
+    expires,
+    success: `${page}listo`,
+    back: `${page}pendiente`,
+    webhook: `${root}/api/v1/public/${s.slug}/payments/${id}`,
+  });
+  await transaction(s.branch_id, async (db) => {
+    await read(db, 'FOR UPDATE');
+    await db.query(
+      `INSERT INTO delivery_payments(branch_id,id,order_id,checkout_id,url,amount_cents,expires_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7)`,
+      [s.branch_id, id, first.id, checkout.id, checkout.url, total_cents, expires],
+    );
+  });
+  res.json({ url: checkout.url });
+});
+// Clip's notice. Whatever it says is not believed: it only makes us ask Clip.
+publicDelivery.post('/:slug/payments/:id', async (req, res) => {
+  const s = await store(req.params.slug, false);
+  await checkPayments(s.branch_id, { payment: z.uuid().parse(req.params.id), every: 0 });
+  res.json({ ok: true });
 });
 publicDelivery.post('/:slug/order/cancel', async (req, res) => {
   const s = await store(req.params.slug, false);
   res.json(
     await transaction(s.branch_id, async (db) => {
       const order = await customerOrder(db, req);
-      if (order.status === 'cancelled') return customerView(db, order.id);
+      if (order.status === 'cancelled') return customerView(db, s, order.id);
+      assert(
+        Number(order.paid_cents) === Number(order.refunded_cents),
+        'ALREADY_PAID',
+        'Tu pedido ya está pagado. Llama a la tienda para cancelarlo.',
+        409,
+      );
       assert(
         order.status === 'new' || (order.needs_approval && order.status === 'preparing'),
         'VERSION_CONFLICT',
@@ -735,7 +902,7 @@ publicDelivery.post('/:slug/order/cancel', async (req, res) => {
         [order.id],
       );
       await event(db, s.branch_id, order.id, 'cancelled', 'customer', 'Cancelado por el cliente');
-      return customerView(db, order.id);
+      return customerView(db, s, order.id);
     }),
   );
 });
@@ -747,14 +914,15 @@ publicDelivery.post('/:slug/order/approve', async (req, res) => {
     await transaction(s.branch_id, async (db) => {
       const order = await customerOrder(db, req);
       // The answer to a previous tap was lost.
-      if (!order.needs_approval && order.status !== 'cancelled') return customerView(db, order.id);
+      if (!order.needs_approval && order.status !== 'cancelled')
+        return customerView(db, s, order.id);
       assert(order.needs_approval && sameVersion(order, version), 'VERSION_CONFLICT', CHANGED, 409);
       await db.query(
         'UPDATE delivery_orders SET needs_approval=false,updated_at=now() WHERE id=$1',
         [order.id],
       );
       await event(db, s.branch_id, order.id, 'approved', 'customer');
-      return customerView(db, order.id);
+      return customerView(db, s, order.id);
     }),
   );
 });
@@ -769,6 +937,7 @@ async function courierView(db: pg.PoolClient, s: Settings, id: string) {
     store: s.branch_name,
     store_phone: s.phone,
     payment: o.payment,
+    paid: o.paid,
     total_cents: o.total_cents,
     pays_with_cents: o.pays_with_cents,
   };
@@ -838,12 +1007,16 @@ export async function expirePickups(at = new Date()) {
     )
   ).rows;
   let expired = 0;
+  // One paid at the last minute is not cancelled, nor one that Clip has not answered about.
+  await sweepPayments();
   for (const branch of branches)
     await transaction(branch.id, async (db) => {
       const orders = (
         await db.query(
           `UPDATE delivery_orders SET status='cancelled',needs_approval=false,updated_at=now()
-           WHERE pickup AND sale_id IS NULL AND status IN ('new','preparing','ready')
+           WHERE pickup AND sale_id IS NULL AND paid_cents=refunded_cents
+             AND status IN ('new','preparing','ready')
+             AND NOT EXISTS(SELECT 1 FROM delivery_payments p WHERE p.order_id=delivery_orders.id AND p.status='pending')
              AND $1::timestamptz>=((created_at AT TIME ZONE $2)::date+1+time '05:00') AT TIME ZONE $2
            RETURNING id`,
           [at, branch.timezone],
@@ -887,7 +1060,7 @@ delivery.get('/orders', async (req, res) => {
           `SELECT ${orderColumns},o.courier_token,
              (SELECT count(*)::int FROM delivery_orders p WHERE p.phone=o.phone AND p.status='delivered' AND p.id<>o.id) AS previous_orders,
              EXISTS(SELECT 1 FROM delivery_blocked_phones k WHERE k.phone=o.phone AND k.blocked) AS blocked
-           FROM delivery_orders o WHERE ${HOLDS_STOCK} OR o.updated_at>now()-interval '24 hours'
+           FROM delivery_orders o WHERE ${HOLDS_STOCK} OR o.updated_at>now()-interval '24 hours' OR (${REFUND})>0
            ORDER BY o.number LIMIT 300`,
         )
       ).rows;
@@ -1040,6 +1213,13 @@ delivery.post('/orders/:id/items', async (req, res) => {
       400,
     );
     if (added.length) await saveLines(db, branch.id, id, added, old.size, false);
+    const held = Number(order.paid_cents) - Number(order.refunded_cents);
+    assert(
+      !held || total <= held || total <= Number(order.total_cents),
+      'ALREADY_PAID',
+      `El cliente ya pagó $${(held / 100).toFixed(2)} en línea y el pedido no puede costar más. Cobra lo demás aparte, como otra venta.`,
+      409,
+    );
     if (total > Number(order.total_cents) * 1.1) asks = true;
     const waits = (asks || order.needs_approval) && !p.confirmed_by_phone;
     await db.query(
@@ -1070,14 +1250,25 @@ delivery.post('/orders/:id/items', async (req, res) => {
 delivery.post('/orders/:id/settle', async (req, res) => {
   const user = await identity(req.headers.authorization),
     p = branchBody
-      .extend({ payment: z.enum(['cash', 'card']), total_cents: z.number().int() })
+      .extend({ payment: z.enum(['cash', 'card', 'online']), total_cents: z.number().int() })
       .parse(req.body);
   const branch = await context(user, p.branch_id),
     id = z.uuid().parse(req.params.id),
     session = digest(req.headers.authorization!.slice(7));
+  // So nobody is charged at the register for what they have just paid on their phone. Without an
+  // answer from Clip the register goes on; a payment that shows up later is marked to be returned.
+  await checkPayments(branch.id, { order: id, every: 0 }).catch(() => {});
   await transaction(branch.id, async (db) => {
     const order = await storeOrder(db, id);
     if (order.sale_id) return;
+    assert(
+      covered(order) === (p.payment === 'online'),
+      'VERSION_CONFLICT',
+      covered(order)
+        ? 'El cliente ya pagó este pedido en línea. No le cobres.'
+        : 'Este pedido no está pagado en línea. Cóbralo en la caja.',
+      409,
+    );
     assert(
       order.status === (order.pickup ? 'ready' : 'delivered') &&
         Number(order.total_cents) === p.total_cents,
@@ -1112,6 +1303,7 @@ delivery.post('/orders/:id/settle', async (req, res) => {
         },
       },
       BigInt(order.fee_cents),
+      p.payment === 'online',
     );
     await db.query(
       "UPDATE delivery_orders SET status='delivered',sale_id=$2,payment=$3,updated_at=now() WHERE id=$1",
@@ -1124,6 +1316,31 @@ delivery.post('/orders/:id/settle', async (req, res) => {
       total_cents: Number(order.total_cents),
       payment: p.payment,
       register_number: register,
+    });
+  });
+  res.json({ ok: true });
+});
+// Money is returned by hand in Clip; this only records that it was done.
+delivery.post('/orders/:id/refunded', async (req, res) => {
+  const user = await identity(req.headers.authorization);
+  admin(user);
+  const p = branchBody.extend({ refund_cents: z.number().int().positive() }).parse(req.body),
+    branch = await context(user, p.branch_id),
+    id = z.uuid().parse(req.params.id);
+  await transaction(branch.id, async (db) => {
+    const order = await storeOrder(db, id);
+    const due = (
+      await db.query(`SELECT (${REFUND})::int AS due FROM delivery_orders o WHERE id=$1`, [id])
+    ).rows[0].due;
+    assert(due === p.refund_cents, 'VERSION_CONFLICT', CHANGED, 409);
+    await db.query(
+      'UPDATE delivery_orders SET refunded_cents=refunded_cents+$2,updated_at=now() WHERE id=$1',
+      [id, due],
+    );
+    await event(db, branch.id, id, 'refunded', 'store', '', user.id);
+    await writeAudit(db, branch.id, user.id, 'order.refund', {
+      number: order.number,
+      refund_cents: due,
     });
   });
   res.json({ ok: true });
@@ -1161,7 +1378,7 @@ delivery.post('/orders/block', async (req, res) => {
 });
 
 const DEFAULT_PRIVACY =
-  'Usamos tu nombre, teléfono, dirección y, si la compartes, tu ubicación solo para preparar, entregar y cobrar tu pedido, y para comunicarnos contigo sobre él. No los compartimos con nadie más. Si usas el asistente de voz, lo que dices sobre tu compra se procesa con un servicio de inteligencia artificial, sin tu nombre, teléfono ni dirección. Para consultar, corregir o eliminar tus datos, comunícate con la tienda.';
+  'Usamos tu nombre, teléfono, dirección y, si la compartes, tu ubicación solo para preparar, entregar y cobrar tu pedido, y para comunicarnos contigo sobre él. No los compartimos con nadie más. Si usas el asistente de voz, lo que dices sobre tu compra se procesa con un servicio de inteligencia artificial, sin tu nombre, teléfono ni dirección. Si pagas en línea, escribes tu tarjeta en la página de Clip: la tienda no la ve ni la guarda. Para consultar, corregir o eliminar tus datos, comunícate con la tienda.';
 delivery.get('/orders/settings', async (req, res) => {
   const user = await identity(req.headers.authorization);
   admin(user);
@@ -1172,6 +1389,7 @@ delivery.get('/orders/settings', async (req, res) => {
       const saved = await settingsOf(db, branch.id);
       return {
         saved: !!saved,
+        clip: clipOn(),
         settings: saved ?? {
           enabled: false,
           paused: false,
@@ -1186,6 +1404,7 @@ delivery.get('/orders/settings', async (req, res) => {
           closes: '21:00',
           weekdays: [0, 1, 2, 3, 4, 5, 6],
           card: false,
+          online: false,
           excluded_words: DEFAULT_EXCLUDED,
           privacy_notice: DEFAULT_PRIVACY,
         },
@@ -1247,6 +1466,7 @@ delivery.post('/orders/settings', async (req, res) => {
       closes: time,
       weekdays: z.array(z.number().int().min(0).max(6)).max(7),
       card: z.boolean(),
+      online: z.boolean().default(false),
       excluded_words: z.string().max(3000),
       privacy_notice: z.string().trim().max(5000),
     })
@@ -1279,6 +1499,12 @@ delivery.post('/orders/settings', async (req, res) => {
     'Para activar los pedidos falta el teléfono de la tienda, al menos una colonia, un día y el aviso de privacidad.',
     400,
   );
+  assert(
+    !p.online || clipOn(),
+    'INCOMPLETE',
+    'Para cobrar en línea falta conectar la cuenta de Clip en el servidor.',
+    400,
+  );
   await transaction(branch.id, async (db) => {
     assert(await deliveryReady(db), 'SCHEMA_NOT_READY', 'Los pedidos aún no están disponibles.');
     const taken = (
@@ -1289,11 +1515,11 @@ delivery.post('/orders/settings', async (req, res) => {
     ).rowCount;
     assert(!taken, 'SLUG_TAKEN', 'Otra sucursal ya usa esa dirección.', 409);
     await db.query(
-      `INSERT INTO delivery_settings(branch_id,enabled,slug,phone,colonies,min_order_cents,opens,closes,weekdays,card,excluded_words,privacy_notice,updated_by)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+      `INSERT INTO delivery_settings(branch_id,enabled,slug,phone,colonies,min_order_cents,opens,closes,weekdays,card,excluded_words,privacy_notice,updated_by,online)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
        ON CONFLICT(branch_id) DO UPDATE SET enabled=EXCLUDED.enabled,slug=EXCLUDED.slug,phone=EXCLUDED.phone,
          colonies=EXCLUDED.colonies,min_order_cents=EXCLUDED.min_order_cents,opens=EXCLUDED.opens,closes=EXCLUDED.closes,
-         weekdays=EXCLUDED.weekdays,card=EXCLUDED.card,excluded_words=EXCLUDED.excluded_words,
+         weekdays=EXCLUDED.weekdays,card=EXCLUDED.card,online=EXCLUDED.online,excluded_words=EXCLUDED.excluded_words,
          privacy_notice=EXCLUDED.privacy_notice,updated_by=EXCLUDED.updated_by,updated_at=now()`,
       [
         branch.id,
@@ -1309,6 +1535,7 @@ delivery.post('/orders/settings', async (req, res) => {
         p.excluded_words,
         p.privacy_notice,
         user.id,
+        p.online,
       ],
     );
     await writeAudit(db, branch.id, user.id, 'order.settings', {

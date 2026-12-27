@@ -18,7 +18,8 @@ type Delivery = {
   status: string;
   store: string;
   store_phone: string;
-  payment: 'cash' | 'card';
+  payment: 'cash' | 'card' | 'online';
+  paid: boolean;
   total_cents: number;
   pays_with_cents: number | null;
   customer_name?: string;
@@ -88,14 +89,22 @@ export default function Courier({ slug }: { slug: string }) {
     );
   const charge = (
     <div className="charge">
-      <small>{order.payment === 'card' ? 'Cobra con tarjeta' : 'Cobra en efectivo'}</small>
+      <small>
+        {order.paid
+          ? 'Ya está pagado: no cobres nada'
+          : order.payment === 'card'
+            ? 'Cobra con tarjeta'
+            : 'Cobra en efectivo'}
+      </small>
       <strong>{pesos(order.total_cents)}</strong>
-      {order.pays_with_cents !== null && order.pays_with_cents > order.total_cents && (
-        <p>
-          Paga con {pesos(order.pays_with_cents)}. Lleva de cambio{' '}
-          <b>{pesos(order.pays_with_cents - order.total_cents)}</b>.
-        </p>
-      )}
+      {!order.paid &&
+        order.pays_with_cents !== null &&
+        order.pays_with_cents > order.total_cents && (
+          <p>
+            Paga con {pesos(order.pays_with_cents)}. Lleva de cambio{' '}
+            <b>{pesos(order.pays_with_cents - order.total_cents)}</b>.
+          </p>
+        )}
     </div>
   );
   const address = `${order.street} ${order.house_number}, ${order.colony}`;
@@ -115,7 +124,9 @@ export default function Courier({ slug }: { slug: string }) {
         {!order.street ? (
           order.status === 'delivered' ? (
             <>
-              <p className="note">Entregado. Lleva el pago a la caja de la tienda.</p>
+              <p className="note">
+                Entregado.{!order.paid && ' Lleva el pago a la caja de la tienda.'}
+              </p>
               {charge}
             </>
           ) : (
@@ -156,7 +167,7 @@ export default function Courier({ slug }: { slug: string }) {
               )}
               {order.status === 'outside' && (
                 <button className="main" disabled={busy} onClick={() => mark('delivered')}>
-                  Entregado y pagado
+                  {order.paid ? 'Entregado' : 'Entregado y pagado'}
                 </button>
               )}
               {order.status !== 'ready' &&

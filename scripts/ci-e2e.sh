@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Un Clip de mentira, que levanta tests/e2e/online-payment.spec.ts; nunca la cuenta real.
+export CLIP_API_KEY=prueba CLIP_API_SECRET=prueba CLIP_API_URL=http://127.0.0.1:8099
 npm run dev:api > /tmp/shifttrack-api.log 2>&1 &
 api_pid=$!
 npx vite preview --config apps/web/vite.config.ts --port 5174 > /tmp/shifttrack-web.log 2>&1 &

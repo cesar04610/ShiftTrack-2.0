@@ -1,6 +1,8 @@
 import { test, before, after } from 'node:test';
 import { strict as a } from 'node:assert';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import pg from 'pg';
 import { sicarFile, sicarRow } from './xls-fixture.js';
 if (
@@ -12,9 +14,43 @@ if (
 )
   throw Error('Las pruebas requieren PostgreSQL local.');
 process.env.NODE_ENV = 'test';
+// Clip de mentira: guarda los cobros que se le piden y dice de cada uno lo que indique la prueba.
+const clip = {
+  down: false,
+  checkouts: new Map<string, { status: string; body: any }>(),
+  auth: '',
+};
+const fakeClip = createServer(async (req, res) => {
+  let raw = '';
+  for await (const part of req) raw += part;
+  clip.auth = String(req.headers.authorization);
+  const answer = (status: number, body: object) =>
+    res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+  if (clip.down) return answer(500, {});
+  if (req.method === 'POST') {
+    const id = randomUUID();
+    clip.checkouts.set(id, { status: 'CHECKOUT_CREATED', body: JSON.parse(raw) });
+    return answer(200, {
+      payment_request_id: id,
+      payment_request_url: `http://127.0.0.1/pagar/${id}`,
+      status: 'CHECKOUT_CREATED',
+    });
+  }
+  const id = req.url!.split('/').at(-1)!,
+    found = clip.checkouts.get(id);
+  if (!found) return answer(404, {});
+  answer(200, {
+    payment_request_id: id,
+    status: found.status,
+    amount: found.body.amount,
+    currency: 'MXN',
+  });
+}).listen(0, '127.0.0.1');
+await once(fakeClip, 'listening');
+process.env.CLIP_API_URL = `http://127.0.0.1:${(fakeClip.address() as any).port}`;
 const { app } = await import('../apps/api/src/server.js');
 const { pool } = await import('../apps/api/src/db.js');
-const { expirePickups } = await import('../apps/api/src/delivery.js');
+const { expirePickups, sweepPayments } = await import('../apps/api/src/delivery.js');
 const { issueSession, digest } = await import('../apps/api/src/security.js');
 const db = new pg.Client({ connectionString: process.env.MIGRATION_DATABASE_URL });
 const branch = randomUUID(),
@@ -149,6 +185,7 @@ before(async () => {
   base = `http://127.0.0.1:${(server.address() as any).port}`;
 });
 after(async () => {
+  fakeClip.close();
   server.close();
   server.closeAllConnections();
   await db.end();
@@ -564,6 +601,165 @@ test('lo que nadie recogió ni pagó se cancela solo al terminar el día; lo de 
   const view = (await shop('/order', undefined, pick.token)).body;
   a.match(view.events.at(-1).note, /nadie pasó a recogerlo/);
   a.equal((await seen(ids[0])).events.at(-1).actor, 'system');
+});
+
+test('pago en línea: solo lo que Clip confirma cuenta como pagado, y no se cobra otra vez', async () => {
+  // Sin cuenta de Clip no se puede activar ni pedir así.
+  a.equal((await setup({ online: true })).body.code, 'INCOMPLETE');
+  a.equal(
+    (await shop('/orders', order({ paste: 1 }, 4200, { payment: 'online' }))).body.code,
+    'INVALID_PAYMENT',
+  );
+  process.env.CLIP_API_KEY = 'llave';
+  process.env.CLIP_API_SECRET = 'secreto';
+  a.equal((await shop('')).body.online, false);
+  a.equal((await setup({ online: true })).status, 200);
+  a.equal((await shop('')).body.online, true);
+
+  const body = order({ paste: 1 }, 4200, { pickup: true, payment: 'online' });
+  const sent = (await shop('/orders', body)).body;
+  a.deepEqual([sent.payment, sent.pay, sent.paid, sent.paying], ['online', 'now', false, false]);
+  const pay = (total_cents = 4200, token = body.token) =>
+    shop('/order/pay', { total_cents }, token);
+  a.equal((await pay(100)).status, 409);
+  a.equal((await shop('/order/pay', { total_cents: 4200 }, newToken())).status, 404);
+  const link = await pay();
+  a.equal(link.status, 200);
+  a.equal(clip.auth, `Basic ${Buffer.from('llave:secreto').toString('base64')}`);
+  // Tocar otra vez no abre otro cobro.
+  a.equal((await pay()).body.url, link.body.url);
+  a.equal(clip.checkouts.size, 1);
+  const [[checkout, asked]] = [...clip.checkouts];
+  a.deepEqual([asked.body.amount, asked.body.currency], [42, 'MXN']);
+  a.doesNotMatch(JSON.stringify(asked.body), /María|614/);
+
+  // Un aviso falso no paga nada: se le pregunta a Clip.
+  const notice = () =>
+    call(new URL(asked.body.webhook_url).pathname.replace('/api/v1', ''), {
+      payment_request_id: checkout,
+      status: 'CHECKOUT_COMPLETED',
+    });
+  a.equal((await notice()).status, 200);
+  a.equal((await shop('/order', undefined, body.token)).body.paid, false);
+  asked.status = 'CHECKOUT_COMPLETED';
+  clip.down = true;
+  a.equal((await notice()).status, 503);
+  a.equal((await shop('/order', undefined, body.token)).status, 200);
+  clip.down = false;
+  a.equal((await notice()).status, 200);
+  a.equal((await notice()).status, 200);
+  const view = (await shop('/order', undefined, body.token)).body;
+  a.deepEqual([view.paid, view.pay, view.paying, view.refund_cents], [true, 'no', false, 0]);
+  a.equal(view.events.filter((e: any) => e.kind === 'paid').length, 1);
+  a.equal((await pay()).status, 409);
+  a.equal((await shop('/order/cancel', {}, body.token)).body.code, 'ALREADY_PAID');
+
+  // Pagado no se cancela solo, y se entrega sin cobrarlo.
+  await expirePickups(new Date(Date.now() + 3 * 86_400_000));
+  a.equal((await seen(sent.id)).status, 'new');
+  await move(sent.id, 'new', 'preparing');
+  await move(sent.id, 'preparing', 'ready');
+  const settle = (payment: string) =>
+    staff(`/orders/${sent.id}/settle`, { branch_id: branch, payment, total_cents: 4200 });
+  a.equal((await settle('cash')).status, 409);
+  a.equal((await settle('online')).status, 200);
+  const sale = await db.query(
+    'SELECT s.payment FROM sales s JOIN delivery_orders o ON o.sale_id=s.id WHERE o.id=$1',
+    [sent.id],
+  );
+  a.deepEqual(sale.rows, [{ payment: 'online' }]);
+  a.equal((await seen(sent.id)).refund_cents, 0);
+});
+
+test('pago en línea: lo que ya no corresponde queda por devolver hasta que el administrador lo anota', async () => {
+  const start = async (items: Record<string, number>, total: number, patch: object = {}) => {
+    const body = order(items, total, { payment: 'online', ...patch }),
+      { id } = (await shop('/orders', body)).body;
+    return { id, token: body.token };
+  };
+  const open = async (token: string, total_cents: number) => {
+    const { url } = (await shop('/order/pay', { total_cents }, token)).body;
+    return clip.checkouts.get(url.split('/').at(-1))!;
+  };
+  const refund = (id: string, refund_cents: number, who = 'admin') =>
+    staff(`/orders/${id}/refunded`, { branch_id: branch, refund_cents }, who);
+
+  // Falta un producto después de pagar: se devuelve la diferencia. Más caro no puede quedar.
+  const x = await start({ paste: 1, cookies: 2 }, 7800);
+  (await open(x.token, 7800)).status = 'CHECKOUT_COMPLETED';
+  await db.query("UPDATE delivery_payments SET checked_at=now()-interval '1 hour'");
+  await sweepPayments();
+  a.equal((await seen(x.id)).paid, true);
+  const edit = async (key: string, quantity: number) =>
+    staff(`/orders/${x.id}/items`, {
+      branch_id: branch,
+      version: (await seen(x.id)).updated_at,
+      confirmed_by_phone: true,
+      items: [{ product_id: products[key], quantity_milli: quantity * 1000 }],
+    });
+  a.equal((await edit('cookies', 3)).body.code, 'ALREADY_PAID');
+  a.equal((await edit('cookies', 1)).status, 200);
+  a.deepEqual([(await seen(x.id)).paid, (await seen(x.id)).refund_cents], [true, 1800]);
+  a.equal((await refund(x.id, 1800, 'employee')).status, 403);
+  a.equal((await refund(x.id, 1700)).status, 409);
+  a.equal((await refund(x.id, 1800)).status, 200);
+  a.equal((await seen(x.id)).refund_cents, 0);
+  a.equal((await move(x.id, 'preparing', 'cancelled', 'Prueba')).status, 200);
+  a.equal((await seen(x.id)).refund_cents, 6000);
+  // Sigue a la vista aunque pasen los días.
+  await db.query("UPDATE delivery_orders SET updated_at=now()-interval '9 days' WHERE id=$1", [
+    x.id,
+  ]);
+  a.equal((await seen(x.id)).refund_cents, 6000);
+  a.equal((await refund(x.id, 6000)).status, 200);
+
+  // Se cobró en la caja y el pago en línea llegó después.
+  const y = await start({ cookies: 1 }, 1800, { pickup: true }),
+    late = await open(y.token, 1800);
+  await move(y.id, 'new', 'preparing');
+  await move(y.id, 'preparing', 'ready');
+  const settle = (payment: string) =>
+    staff(`/orders/${y.id}/settle`, { branch_id: branch, payment, total_cents: 1800 });
+  a.equal((await settle('online')).status, 409);
+  a.equal((await settle('cash')).status, 200);
+  late.status = 'CHECKOUT_COMPLETED';
+  await db.query("UPDATE delivery_payments SET checked_at=now()-interval '1 hour'");
+  await sweepPayments();
+  a.equal((await seen(y.id)).refund_cents, 1800);
+  a.equal((await refund(y.id, 1800)).status, 200);
+
+  // Pagó un momento antes de que la caja intentara cobrarle.
+  const z = await start({ cookies: 1 }, 1800, { pickup: true }),
+    just = await open(z.token, 1800);
+  await move(z.id, 'new', 'preparing');
+  await move(z.id, 'preparing', 'ready');
+  just.status = 'CHECKOUT_COMPLETED';
+  a.equal(
+    (
+      await staff(`/orders/${z.id}/settle`, {
+        branch_id: branch,
+        payment: 'cash',
+        total_cents: 1800,
+      })
+    ).status,
+    409,
+  );
+  a.equal((await seen(z.id)).paid, true);
+  a.equal((await move(z.id, 'ready', 'cancelled', 'Prueba')).status, 200);
+
+  // Lo que se pesa se paga cuando ya tiene su precio exacto.
+  const w = await start({ tortilla: 2 }, 5200),
+    wView = async () => (await shop('/order', undefined, w.token)).body;
+  a.equal((await wView()).pay, 'later');
+  a.equal((await shop('/order/pay', { total_cents: 5200 }, w.token)).status, 409);
+  await move(w.id, 'new', 'preparing');
+  await move(w.id, 'preparing', 'ready');
+  a.equal((await wView()).pay, 'now');
+  const expired = await open(w.token, 5200);
+  expired.status = 'CHECKOUT_EXPIRED';
+  a.equal((await shop('/order/pay', { total_cents: 5200 }, w.token)).status, 200);
+  a.equal((await wView()).paid, false);
+  a.equal((await move(w.id, 'ready', 'cancelled', 'Prueba')).status, 200);
 });
 
 test('dos clientes a la vez no se llevan la misma pieza', async () => {

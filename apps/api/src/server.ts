@@ -31,7 +31,13 @@ import {
   shiftBusinessDate,
   type User,
 } from '../../../packages/domain/index.js';
-import { delivery, deliveryReady, expirePickups, publicDelivery } from './delivery.js';
+import {
+  delivery,
+  deliveryReady,
+  expirePickups,
+  publicDelivery,
+  sweepPayments,
+} from './delivery.js';
 import { reports } from './reports.js';
 import { oauth } from './oauth.js';
 import { mcp } from './mcp.js';
@@ -1444,6 +1450,10 @@ if (process.env.NODE_ENV !== 'test') {
       .catch((e) => console.error({ status: 'PICKUP_SWEEP_FAILED', code: e.code }));
   void closePickups();
   setInterval(closePickups, 5 * 60_000).unref();
+  // Solo hace algo si hay pagos en línea abiertos.
+  const payments = () =>
+    sweepPayments().catch((e) => console.error({ status: 'PAYMENT_SWEEP_FAILED', code: e.code }));
+  setInterval(payments, 60_000).unref();
   // Solo hace algo cuando el dueño conectó Google Drive y ya toca un respaldo.
   const backup = () =>
     backupTick().catch((e) => console.error({ status: 'BACKUP_TICK_FAILED', code: e.code }));

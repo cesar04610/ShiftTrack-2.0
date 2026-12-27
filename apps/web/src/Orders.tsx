@@ -40,7 +40,10 @@ export type Order = {
   reference: string;
   location: { latitude: number; longitude: number; accuracy_m: number } | null;
   note: string;
-  payment: 'cash' | 'card';
+  payment: 'cash' | 'card' | 'online';
+  // Covered by what the customer paid online, and what has to be returned to them from Clip.
+  paid: boolean;
+  refund_cents: number;
   pays_with_cents: number | null;
   fee_cents: number;
   total_cents: number;
@@ -73,14 +76,18 @@ const eventNames: Record<string, string> = {
   weighed: 'Se ajustó el peso',
   approved: 'El cliente aceptó los cambios',
   approved_by_phone: 'Cambios aceptados por teléfono',
-  settled: 'Dinero recibido en caja',
+  settled: 'Registrado como venta',
+  paid: 'Pagado en línea',
+  refunded: 'Pago devuelto',
 };
 const quantity = (milli: number, bulk: boolean) =>
   bulk ? `${Number((milli / 1000).toFixed(3))} kg` : String(milli / 1000);
 const phoneText = (phone: string) => phone.replace(/^(\d{3})(\d{3})(\d{4})$/, '$1 $2 $3');
 const owed = (o: Order) => o.status === 'delivered' && !o.sale_id;
 const open = (o: Order) =>
-  ['new', 'preparing', 'ready', 'on_way', 'outside'].includes(o.status) || owed(o);
+  ['new', 'preparing', 'ready', 'on_way', 'outside'].includes(o.status) ||
+  owed(o) ||
+  o.refund_cents > 0;
 
 // Two short notes, repeated while an order waits.
 let audio: AudioContext | undefined;
@@ -174,6 +181,11 @@ const columns: { title: string; of: (o: Order) => boolean }[] = [
   { title: 'Listos', of: (o) => o.status === 'ready' },
   { title: 'En camino', of: (o) => o.status === 'on_way' || o.status === 'outside' },
   { title: 'Falta recibir el dinero', of: owed },
+  {
+    title: 'Falta devolver',
+    of: (o) =>
+      o.refund_cents > 0 && (!!o.sale_id || ['rejected', 'cancelled', 'failed'].includes(o.status)),
+  },
 ];
 export default function OrdersScreen({
   branchId,
@@ -251,6 +263,8 @@ export default function OrdersScreen({
           {o.items.filter((i) => i.quantity_milli).length} productos ·{' '}
           <strong>{pesos(o.total_cents)}</strong>
         </span>
+        {o.paid && <em>Pagado en línea</em>}
+        {o.refund_cents > 0 && <em>Falta devolver {pesos(o.refund_cents)}</em>}
         {o.needs_approval && <em>Falta que el cliente acepte los cambios</em>}
         {o.status === 'outside' && <em>Afuera de la casa</em>}
         {o.status === 'new' && !o.previous_orders && <em>Primer pedido: confirma por teléfono</em>}
@@ -306,6 +320,7 @@ export default function OrdersScreen({
           <div className="orders-board">
             {columns.map(({ title, of }) => {
               const list = board.orders.filter(of);
+              if (!list.length && title === 'Falta devolver') return null;
               return (
                 <section key={title} aria-label={title}>
                   <h2>
@@ -341,6 +356,7 @@ export default function OrdersScreen({
           order={order}
           slug={board.slug!}
           card={!!board.card}
+          isAdmin={isAdmin}
           branchId={branchId}
           catalogVersion={catalogVersion}
           registerNumber={registerNumber}
@@ -393,6 +409,7 @@ function OrderDetail({
   order,
   slug,
   card,
+  isAdmin,
   branchId,
   catalogVersion,
   registerNumber,
@@ -404,6 +421,7 @@ function OrderDetail({
   order: Order;
   slug: string;
   card: boolean;
+  isAdmin: boolean;
   branchId: string;
   catalogVersion?: number;
   registerNumber: number | null;
@@ -573,13 +591,17 @@ function OrderDetail({
           <p className="order-total">
             Total <strong>{pesos(order.total_cents)}</strong>
             <span>
-              {order.pickup
-                ? 'Paga en la caja al recogerlo.'
-                : order.payment === 'card'
-                  ? 'Paga con tarjeta: lleva la terminal.'
-                  : order.pays_with_cents && order.pays_with_cents > order.total_cents
-                    ? `Paga con ${pesos(order.pays_with_cents)}: lleva ${pesos(order.pays_with_cents - order.total_cents)} de cambio.`
-                    : 'Paga en efectivo, exacto.'}
+              {order.paid
+                ? 'Ya está pagado en línea: no cobres nada.'
+                : order.payment === 'online' && !order.sale_id
+                  ? 'Eligió pagar en línea y todavía no paga. Si no lo hace, cóbrale al entregar.'
+                  : order.pickup
+                    ? 'Paga en la caja al recogerlo.'
+                    : order.payment === 'card'
+                      ? 'Paga con tarjeta: lleva la terminal.'
+                      : order.pays_with_cents && order.pays_with_cents > order.total_cents
+                        ? `Paga con ${pesos(order.pays_with_cents)}: lleva ${pesos(order.pays_with_cents - order.total_cents)} de cambio.`
+                        : 'Paga en efectivo, exacto.'}
             </span>
           </p>
           {editable && (
@@ -595,28 +617,65 @@ function OrderDetail({
           {error}
         </p>
       )}
+      {order.refund_cents > 0 && (
+        <section className="order-settle">
+          <h3>Devolver {pesos(order.refund_cents)}</h3>
+          <p>
+            El cliente lo pagó en línea y ya no corresponde. Se devuelve a mano desde la cuenta de
+            Clip, que solo lo permite el mismo día del pago; después hay que hablar con Clip o
+            devolverlo por transferencia.
+          </p>
+          {isAdmin ? (
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy}
+              onClick={() => act(`${order.id}/refunded`, { refund_cents: order.refund_cents })}
+            >
+              Ya lo devolví
+            </button>
+          ) : (
+            <p className="notice">Avisa al administrador para que lo devuelva hoy.</p>
+          )}
+        </section>
+      )}
       {!editing && charge && (
         <section className="order-settle">
-          <h3>{order.pickup ? 'Entregar y cobrar' : 'Recibir el dinero'}</h3>
+          <h3>
+            {order.paid
+              ? order.pickup
+                ? 'Entregar'
+                : 'Registrar la venta'
+              : order.pickup
+                ? 'Entregar y cobrar'
+                : 'Recibir el dinero'}
+          </h3>
           <p>
-            {order.pickup
-              ? 'Cuando pase por él y te pague, regístralo:'
-              : 'Cuando tengas el pago, regístralo:'}{' '}
-            queda como venta de tu turno por <strong>{pesos(order.total_cents)}</strong> y descuenta
-            el inventario.
+            {order.paid
+              ? 'Ya está pagado en línea. Cuando el cliente lo tenga, regístralo:'
+              : order.pickup
+                ? 'Cuando pase por él y te pague, regístralo:'
+                : 'Cuando tengas el pago, regístralo:'}{' '}
+            queda como venta{order.paid ? '' : ' de tu turno'} por{' '}
+            <strong>{pesos(order.total_cents)}</strong> y descuenta el inventario.
+            {order.paid && ' No entra en tu corte.'}
           </p>
           {registerNumber == null ? (
-            <p className="notice">Selecciona tu caja para recibir el dinero.</p>
+            <p className="notice">Selecciona tu caja para registrarlo.</p>
           ) : (
             <div className="import-actions">
-              {(card || order.pickup || order.payment === 'card'
-                ? (['cash', 'card'] as const)
-                : (['cash'] as const)
+              {(order.paid
+                ? (['online'] as const)
+                : card || order.pickup || order.payment === 'card'
+                  ? (['cash', 'card'] as const)
+                  : (['cash'] as const)
               ).map((payment) => (
                 <button
                   key={payment}
                   type="button"
-                  className={payment === order.payment ? 'primary' : 'secondary'}
+                  className={
+                    payment === order.payment || payment === 'online' ? 'primary' : 'secondary'
+                  }
                   disabled={busy}
                   onClick={() =>
                     act(
@@ -629,7 +688,11 @@ function OrderDetail({
                     )
                   }
                 >
-                  {payment === 'cash' ? 'Recibí el efectivo' : 'Se pagó con tarjeta'}
+                  {payment === 'online'
+                    ? 'Entregado, ya estaba pagado'
+                    : payment === 'cash'
+                      ? 'Recibí el efectivo'
+                      : 'Se pagó con tarjeta'}
                 </button>
               ))}
             </div>
@@ -929,6 +992,7 @@ type SettingsData = {
   closes: string;
   weekdays: number[];
   card: boolean;
+  online: boolean;
   excluded_words: string;
   privacy_notice: string;
 };
@@ -946,6 +1010,8 @@ function OrderSettings({
     [minimum, setMinimum] = useState('0'),
     [blocked, setBlocked] = useState<string[]>([]),
     [uncounted, setUncounted] = useState(0),
+    // The server has the keys of the store's Clip account.
+    [clip, setClip] = useState(false),
     [savedSlug, setSavedSlug] = useState(''),
     [hidden, setHidden] = useState<{ count: number; products: string[] } | null>(null),
     [busy, setBusy] = useState(false),
@@ -966,6 +1032,7 @@ function OrderSettings({
         setMinimum(plainMoney(r.settings.min_order_cents));
         setBlocked(r.blocked);
         setUncounted(r.uncounted);
+        setClip(!!r.clip);
       })
       .catch((e) => current && setError(e.message));
     return () => {
@@ -1000,6 +1067,7 @@ function OrderSettings({
         closes: data!.closes,
         weekdays: data!.weekdays,
         card: data!.card,
+        online: data!.online,
         excluded_words: data!.excluded_words,
         privacy_notice: data!.privacy_notice,
       });
@@ -1168,6 +1236,16 @@ function OrderSettings({
         />
         También se puede pagar con tarjeta al recibir (llevando la terminal)
       </label>
+      <label className="order-check">
+        <input
+          type="checkbox"
+          checked={data.online}
+          disabled={!clip && !data.online}
+          onChange={(e) => set({ online: e.target.checked })}
+        />
+        También se puede pagar en línea con tarjeta (Clip)
+      </label>
+      {!clip && <p>Para cobrar en línea falta conectar la cuenta de Clip en el servidor.</p>}
       <div className="field">
         <label htmlFor={`${id}-words`}>No ofrecer productos que digan</label>
         <textarea

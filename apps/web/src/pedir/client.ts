@@ -23,6 +23,8 @@ export type StoreInfo = {
   colonies: { name: string; fee_cents: number }[];
   min_order_cents: number;
   card: boolean;
+  // Pay with a card on Clip's page, before receiving it.
+  online: boolean;
   privacy_notice: string;
   assistant: boolean;
 };
@@ -46,7 +48,12 @@ export type Order = {
   street: string;
   house_number: string;
   location: Location | null;
-  payment: 'cash' | 'card';
+  payment: 'cash' | 'card' | 'online';
+  paid: boolean;
+  refund_cents: number;
+  // later: it is paid when the store finishes weighing it.
+  pay: 'no' | 'later' | 'now';
+  paying: boolean;
   pays_with_cents: number | null;
   fee_cents: number;
   total_cents: number;
@@ -128,4 +135,21 @@ export function paintStore(name: string) {
     : /quates|cuates/i.test(name)
       ? 'quates'
       : '';
+}
+// Clip's page replaces this one and comes back to the same order.
+export async function payOnline(slug: string, token: string, order: Order) {
+  const { url } = await call(
+    slug,
+    '/order/pay',
+    { total_cents: order.total_cents },
+    `Order ${token}`,
+  );
+  write(`mostrador-pedidos-${slug}-paying`, token);
+  window.location.assign(url);
+}
+// ?pago= is only where the customer comes from; whether it was paid, the store says.
+export function backFromPaying(slug: string) {
+  return new URLSearchParams(window.location.search).has('pago')
+    ? read<string | null>(`mostrador-pedidos-${slug}-paying`, null)
+    : null;
 }

@@ -498,8 +498,15 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
     case 'order.settle':
       add('Pedido', p.number);
       money_('Total', p.total_cents);
-      add('Pago', p.payment === 'card' ? 'Tarjeta' : 'Efectivo');
+      add(
+        'Pago',
+        { card: 'Tarjeta', online: 'En línea (Clip)' }[p.payment as string] ?? 'Efectivo',
+      );
       add('Caja', p.register_number);
+      break;
+    case 'order.refund':
+      add('Pedido', p.number);
+      money_('Devuelto desde Clip', p.refund_cents);
       break;
     case 'order.block':
       add('Teléfono', p.phone);

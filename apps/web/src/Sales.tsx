@@ -17,7 +17,13 @@ type Modal =
   | { type: 'pay' }
   | { type: 'summary' }
   | { type: 'change'; total: number; received: number; payment: 'cash' | 'card' };
-export type TurnSummary = { count: number; total: bigint; cash: bigint; card: bigint };
+export type TurnSummary = {
+  count: number;
+  total: bigint;
+  cash: bigint;
+  card: bigint;
+  online: bigint;
+};
 
 export const pesos = (cents: number | bigint) => money(String(cents));
 const fold = (value: string) => value.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
@@ -51,10 +57,15 @@ export function turnSales(data: any, userId: string): TurnSummary {
       .filter((c: any) => c.user_id === userId)
       .map((c: any) => Date.parse(c.occurred_at) || 0),
   );
-  const summary = { count: 0, total: 0n, cash: 0n, card: 0n };
+  const summary = { count: 0, total: 0n, cash: 0n, card: 0n, online: 0n };
   for (const sale of data?.sales || []) {
     if (!(Date.parse(sale.occurred_at) > lastCut)) continue;
     const amount = BigInt(sale.total_cents);
+    // It went to the store's Clip account: the cashier neither has it nor reports it in the cut.
+    if (sale.payment === 'online') {
+      summary.online += amount;
+      continue;
+    }
     summary.count++;
     summary.total += amount;
     summary[sale.payment === 'card' ? 'card' : 'cash'] += amount;
@@ -164,6 +175,13 @@ export function TurnSales({ summary }: { summary: TurnSummary }) {
         <strong>{pesos(summary.card)}</strong>
         <small>Vouchers de la terminal</small>
       </div>
+      {summary.online > 0n && (
+        <div>
+          <span>Pagado en línea</span>
+          <strong>{pesos(summary.online)}</strong>
+          <small>No entra en tu corte</small>
+        </div>
+      )}
     </div>
   );
 }
@@ -1161,6 +1179,11 @@ function CatalogImport({
   );
 }
 
+const paymentNames: Record<string, string> = {
+  cash: 'Efectivo',
+  card: 'Tarjeta',
+  online: 'En línea',
+};
 // Administration: the catalog and the sales captured in Mostrador.
 export function ProductsAdmin({
   branchId,
@@ -1196,16 +1219,20 @@ export function ProductsAdmin({
     };
   }, [branchId, date, online]);
   const cashiers = useMemo(() => {
-    const totals = new Map<string, { name: string; count: number; cash: bigint; card: bigint }>();
+    const totals = new Map<
+      string,
+      { name: string; count: number; cash: bigint; card: bigint; online: bigint }
+    >();
     for (const sale of sales || []) {
       const row = totals.get(sale.user_id) || {
         name: sale.user_name,
         count: 0,
         cash: 0n,
         card: 0n,
+        online: 0n,
       };
       row.count++;
-      row[sale.payment === 'card' ? 'card' : 'cash'] += BigInt(sale.total_cents);
+      row[sale.payment as 'cash' | 'card' | 'online'] += BigInt(sale.total_cents);
       totals.set(sale.user_id, row);
     }
     return [...totals.values()].sort((x, y) => x.name.localeCompare(y.name, 'es'));
@@ -1275,6 +1302,7 @@ export function ProductsAdmin({
                     <th>Ventas</th>
                     <th>Efectivo</th>
                     <th>Tarjeta</th>
+                    <th>En línea</th>
                     <th>Total</th>
                   </tr>
                 </thead>
@@ -1285,7 +1313,8 @@ export function ProductsAdmin({
                       <td>{c.count}</td>
                       <td>{pesos(c.cash)}</td>
                       <td>{pesos(c.card)}</td>
-                      <td>{pesos(c.cash + c.card)}</td>
+                      <td>{pesos(c.online)}</td>
+                      <td>{pesos(c.cash + c.card + c.online)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1300,7 +1329,7 @@ export function ProductsAdmin({
                       {sale.order_number && ` · Pedido #${sale.order_number}`}
                     </span>
                     <span>
-                      {sale.payment === 'card' ? 'Tarjeta' : 'Efectivo'} ·{' '}
+                      {paymentNames[sale.payment] ?? sale.payment} ·{' '}
                       <strong>{money(sale.total_cents)}</strong>
                     </span>
                   </summary>

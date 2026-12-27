@@ -28,6 +28,8 @@ Las fotos de productos (migración 034) se probaron en Chromium con teléfono em
 
 Recoger en la tienda (migración 037) está construido y probado en el servidor y en Chromium, sin publicar. El asistente de voz todavía no lo ofrece.
 
+El pago en línea con Clip (migración 038, `apps/api/src/clip.ts`) está construido y sin publicar. Se probó en el servidor y en Chromium contra un Clip simulado; **falta probarlo con claves de prueba de una cuenta real de Clip antes de activarlo**. La documentación de Clip no se pudo abrir desde el entorno de desarrollo: los campos de `/v2/checkout`, los estados y el vencimiento (`expires_at`) se tomaron de integraciones públicas y hay que confirmarlos. Las devoluciones se hacen a mano en Clip.
+
 El asistente de voz de los pedidos está construido y apagado hasta configurar `OPENAI_API_KEY`. Se probó con respuestas simuladas de la IA y con un micrófono simulado en Chromium; falta probarlo con el servicio real, voces de clientes, ruido y teléfonos reales (Android y iPhone).
 
 Los respaldos en Google Drive (migración 033) están construidos y apagados hasta configurar el permiso de Google (ver [Railway](railway.md#respaldos)). Se probaron contra un Google simulado y con una restauración completa en una base local vacía, comparada tabla por tabla; falta probarlos con una cuenta real de Google y ensayar la recuperación de un respaldo de producción. Incluyen las fotos de productos (migración 035); no las de tareas ni tickets.
