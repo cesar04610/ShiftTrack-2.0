@@ -23,7 +23,8 @@ export type AlertKind =
   | 'missing_cut'
   | 'task_incomplete'
   | 'supplier_difference'
-  | 'cut_edited';
+  | 'cut_edited'
+  | 'backup_failed';
 type Alert = {
   kind: AlertKind;
   key: string;

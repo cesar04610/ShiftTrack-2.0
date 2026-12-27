@@ -4279,6 +4279,16 @@ button.mt-stat span {
   flex: none;
   font-size: 12px;
 }
+.backup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 14px;
+}
+.backup-actions a {
+  font-size: 12px;
+  padding-bottom: 12px;
+}
 .ai-confirm {
   display: flex;
   gap: 12px;

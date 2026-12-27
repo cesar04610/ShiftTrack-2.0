@@ -509,6 +509,24 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
       add('Aplicación', p.client);
       add('Resultado', 'La IA ya no puede consultar esta sucursal');
       break;
+    case 'backup.connect':
+      add('Cuenta de Google', p.account);
+      add('Resultado', 'Los respaldos se guardan en ese Google Drive');
+      break;
+    case 'backup.disconnect':
+      add('Resultado', 'Mostrador dejó de guardar respaldos en Google Drive');
+      break;
+    case 'backup.settings':
+      add(
+        'Frecuencia',
+        { weekly: 'Cada semana', biweekly: 'Cada 15 días', monthly: 'Cada mes', off: 'Apagados' }[
+          p.frequency as string
+        ],
+      );
+      break;
+    case 'backup.run':
+      add('Resultado', 'Se pidió un respaldo de todas las sucursales');
+      break;
     case 'branch.deactivate':
       add('Sucursal', p.name);
       break;

@@ -34,6 +34,7 @@ import { delivery, deliveryReady, publicDelivery } from './delivery.js';
 import { reports } from './reports.js';
 import { oauth } from './oauth.js';
 import { mcp } from './mcp.js';
+import { backups, backupTick } from './backups.js';
 import { metrics } from './metrics.js';
 import { modules } from './modules.js';
 import { supplierImport } from './supplier-import.js';
@@ -1324,6 +1325,7 @@ app.use('/api/v1', ticketCapture);
 app.use('/api/v1', reports);
 app.use('/api/v1', metrics);
 app.use('/api/v1', modules);
+app.use('/api/v1', backups);
 // Conexiones de IA: descubrimiento OAuth, inicio de sesión y autorización, y el servidor MCP.
 app.use(oauth);
 app.use(mcp);
@@ -1414,4 +1416,9 @@ if (process.env.NODE_ENV !== 'test') {
       .catch(() => console.error({ status: 'CLOCK_SWEEP_FAILED' }));
   void closeClocks();
   setInterval(closeClocks, 5 * 60_000).unref();
+  // Solo hace algo cuando el dueño conectó Google Drive y ya toca un respaldo.
+  const backup = () =>
+    backupTick().catch((e) => console.error({ status: 'BACKUP_TICK_FAILED', code: e.code }));
+  void backup();
+  setInterval(backup, 5 * 60_000).unref();
 }

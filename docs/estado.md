@@ -28,6 +28,8 @@ Las fotos de productos (migración 034) se probaron en Chromium con teléfono em
 
 El asistente de voz de los pedidos está construido y apagado hasta configurar `OPENAI_API_KEY`. Se probó con respuestas simuladas de la IA y con un micrófono simulado en Chromium; falta probarlo con el servicio real, voces de clientes, ruido y teléfonos reales (Android y iPhone).
 
+Los respaldos en Google Drive (migración 033) están construidos y apagados hasta configurar el permiso de Google (ver [Railway](railway.md#respaldos)). Se probaron contra un Google simulado y con una restauración completa en una base local vacía, comparada tabla por tabla; falta probarlos con una cuenta real de Google y ensayar la recuperación de un respaldo de producción. No incluyen fotografías.
+
 Las fotografías confirmadas se eliminan automáticamente después de 30 días. Deben verificarse los respaldos de PostgreSQL y del volumen y ensayarse su restauración antes de depender de ellos. La pérdida del dispositivo o del perfil del navegador puede hacer perder datos offline pendientes.
 
 El worker completa las tareas por caja y turno de quien está trabajando y evalúa alertas; no envía correos. La aceptación operativa, la recuperación de dispositivos y las pruebas de restauración deben verificarse antes de dar por completo el piloto. No asumir el estado actual de producción a partir de resultados históricos de pruebas o despliegues.
