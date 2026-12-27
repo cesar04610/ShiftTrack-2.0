@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { assert } from '../../../packages/domain/index.js';
 import { identity } from './security.js';
+import { priceChangedAlert, productDeletedAlert } from './alerts.js';
 import { writeAudit } from './audit-detail.js';
 import { context, transaction } from './db.js';
 import { wholesaleProblem, type Wholesale } from './sales.js';
@@ -290,6 +291,17 @@ products.post('/products/:id', async (req, res) => {
         before: pick(old),
         after: p,
       });
+      const wholesale = plain(old.wholesale) !== plain(p.wholesale);
+      if (old.price_cents !== p.price_cents || wholesale)
+        await priceChangedAlert(db, branch.id, { user, timezone: branch.timezone }, [
+          {
+            description: p.description,
+            clave: p.clave,
+            before: old.price_cents,
+            after: p.price_cents,
+            wholesale,
+          },
+        ]);
       return saved;
     }),
   );
@@ -315,6 +327,7 @@ products.post('/products/:id/delete', async (req, res) => {
       );
       await bumpCatalog(db, branch.id);
       await writeAudit(db, branch.id, user.id, 'product.delete', { product_id: id, ...pick(old) });
+      await productDeletedAlert(db, branch.id, { user, timezone: branch.timezone }, old);
       return { id, deleted: true };
     }),
   );

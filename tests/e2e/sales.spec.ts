@@ -195,11 +195,27 @@ test('ventas de respaldo: catálogo de SICAR, venta con teclado, cobro, venta si
   const done = page.getByRole('dialog', { name: 'Venta registrada' });
   await expect(done).toContainText('Cambio entregado');
   await expect(done.locator('strong')).toHaveText('$27.50');
-  // The change screen only closes with Esc; a scan meanwhile must not start a sale.
+  // The change screen only closes with Esc. What is scanned meanwhile is not lost: it waits in
+  // the next sale, and a loose Enter adds nothing to it.
+  await page.keyboard.press('Enter');
+  await scan('no-existe');
+  await expect(done.getByRole('alert')).toHaveText('Producto no encontrado: no-existe');
   await scan('7501055302925');
-  await expect(done).toBeVisible();
+  await expect(done.getByRole('alert')).toHaveCount(0);
+  await expect(done.getByRole('status')).toHaveText('Siguiente venta: 1 × Coca cola pet 2L');
+  await page.waitForTimeout(150);
+  await page.keyboard.press('Enter');
+  await scan('1000');
+  await expect(done.getByRole('status')).toHaveText(
+    'Siguiente venta: 1 × Coca cola pet 2L, 1.000 kg × Aguacate kg',
+  );
+  await expect(done.locator('.pos-amount strong')).toHaveText('$27.50');
   await page.keyboard.press('Escape');
   await expect(done).toBeHidden();
+  await expect(lines).toHaveCount(2);
+  await expect(total).toHaveText('$101.00');
+  await page.keyboard.press('F6');
+  await page.keyboard.press('Enter');
   await expect(lines).toHaveCount(0);
   await expect(total).toHaveText('$0.00');
 

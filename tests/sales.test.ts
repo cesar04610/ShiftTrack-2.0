@@ -524,3 +524,80 @@ test('consulta: el cajero recibe sus ventas del turno y el administrador el deta
   a.deepEqual((await get(`/sales?branch_id=${branch}&date=2020-01-01`)).body.sales, []);
   a.deepEqual((await get(`/sales?branch_id=${other}&date=${today}`, otherToken)).body.sales, []);
 });
+
+test('venta sin Internet y cuenta cambiada: se acepta la anterior al cambio y la posterior va a revisión', async () => {
+  const person = (
+    await db.query(
+      "INSERT INTO users(id,username,name,role,branch_id) VALUES($1,$2,'Cajera que cambia','employee',$3) RETURNING *",
+      [randomUUID(), `cambia-${randomUUID().slice(0, 8)}`, branch],
+    )
+  ).rows[0];
+  const issue = async () => {
+    const current = (await db.query('SELECT * FROM users WHERE id=$1', [person.id])).rows[0];
+    return issueGrant(current, device, pair.publicKey.export({ format: 'jwk' }), 1);
+  };
+  const product = (
+    await db.query("SELECT id FROM products WHERE branch_id=$1 AND lower(clave)='dt'", [branch])
+  ).rows[0].id;
+  const capture = (issued: any, type = 'sale.create') => {
+    const c = sale(
+      type === 'sale.create'
+        ? {
+            id: randomUUID(),
+            register_number: '1',
+            payment: 'cash',
+            total_cents: '400',
+            received_cents: '400',
+            items: JSON.stringify([[product, 1000, 400]]),
+          }
+        : { id: randomUUID(), product: 'Agua' },
+      issued,
+    );
+    c.type = type as Command['type'];
+    c.actor_user_id = person.id;
+    delete (c as any).signature;
+    c.signature = sign('sha256', Buffer.from(canonical(c)), {
+      key: pair.privateKey,
+      dsaEncoding: 'ieee-p1363',
+    }).toString('base64');
+    return c;
+  };
+  const saved = async (c: Command) =>
+    (await db.query('SELECT user_id FROM sales WHERE id=$1', [c.payload.id])).rows;
+  const review = { code: 'REQUIRES_ADMIN_REVIEW' };
+  const wait = () => new Promise((done) => setTimeout(done, 20));
+
+  // Charged without Internet; then the password changes; then the sale arrives.
+  const first = await issue(),
+    before = capture(first),
+    shortage = capture(first, 'shortage.create');
+  await wait();
+  await db.query('UPDATE users SET auth_version=auth_version+1 WHERE id=$1', [person.id]);
+  await wait();
+  const between = capture(first);
+  a.equal((await processCommand(before, device)).status, 'confirmed');
+  a.deepEqual(await saved(before), [{ user_id: person.id }]);
+  // Sent again after a lost reply: the same sale, not a second one.
+  await processCommand(before, device);
+  a.equal((await saved(before)).length, 1);
+  await a.rejects(() => processCommand(between, device), review);
+  await a.rejects(() => processCommand(shortage, device), review);
+
+  // Each access counts until its own version ended, not until the latest change.
+  const second = await issue(),
+    beforeDeactivation = capture(second);
+  await wait();
+  await db.query(
+    'UPDATE users SET active=false,deleted_at=now(),auth_version=auth_version+1 WHERE id=$1',
+    [person.id],
+  );
+  await wait();
+  await a.rejects(() => processCommand(between, device), review);
+  await a.rejects(() => processCommand(capture(second), device), review);
+  a.equal((await processCommand(beforeDeactivation, device)).status, 'confirmed');
+  // Altering the time breaks the signature.
+  await a.rejects(() => processCommand({ ...between, occurred_at: before.occurred_at }, device), {
+    code: 'FORBIDDEN',
+  });
+  a.equal((await saved(between)).length, 0);
+});

@@ -295,7 +295,8 @@ function DesktopSales({
     event.preventDefault();
     const text = code.trim();
     setCode('');
-    if (!text) return addPiece();
+    // With the change on screen only a scan counts: a loose Enter must not add pieces unseen.
+    if (!text) return modal ? undefined : addPiece();
     scannedAt.current = performance.now();
     const product = index.find(text);
     if (product) addProduct(product);
@@ -398,6 +399,10 @@ function DesktopSales({
         setHighlight((h) =>
           Math.max(0, Math.min(results.length - 1, h + (event.key === 'ArrowDown' ? 1 : -1))),
         );
+      } else if (modal.type === 'change' && event.key.length === 1 && event.key !== ' ') {
+        // The next customer's product: it goes to the next sale instead of being lost. The change
+        // stays on screen until Esc, so an accidental scan never hides it.
+        codeInput.current?.focus();
       }
       return;
     }
@@ -793,8 +798,20 @@ function DesktopSales({
             Total {pesos(modal.total)}
             {modal.payment === 'cash' && <> · Pagó con {pesos(modal.received)}</>}
           </p>
+          {error && (
+            <div className="error" role="alert">
+              {error}
+            </div>
+          )}
+          {lines.length > 0 && (
+            <div className="notice" role="status">
+              Siguiente venta:{' '}
+              {lines.map((l) => `${quantityLabel(l)} × ${l.product.description}`).join(', ')}
+            </div>
+          )}
           <p className="pos-hint">
-            Presiona <kbd>Esc</kbd> para continuar con la siguiente venta.
+            Presiona <kbd>Esc</kbd> para continuar con la siguiente venta. Lo que escanees ahora
+            entra en ella.
           </p>
           <button type="button" className="secondary" onClick={() => setModal(null)}>
             Continuar (Esc)

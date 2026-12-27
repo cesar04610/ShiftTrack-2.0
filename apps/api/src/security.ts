@@ -8,6 +8,7 @@ import {
   randomBytes,
 } from 'node:crypto';
 import argon2 from 'argon2';
+import type pg from 'pg';
 import { pool, transaction } from './db.js';
 import { writeAudit } from './audit-detail.js';
 import { SESSION_HOURS, clockInAtLogin, clockOutAtLogout } from './attendance.js';
@@ -229,6 +230,24 @@ export async function deviceIdentity(header?: string) {
   assert(row, 'UNAUTHENTICATED', 'Transporte vencido.', 401);
   return row;
 }
+// Sales already charged are real money: one signed before the account changed (new password,
+// deactivated or deleted) is accepted when it arrives later. Everything else, and any sale made
+// after the change, still goes to review.
+export async function accountCovers(
+  db: Pick<pg.PoolClient, 'query'>,
+  account: { active: boolean; auth_version: number },
+  grantedVersion: number,
+  command: Command,
+) {
+  if (account.active && account.auth_version === grantedVersion) return true;
+  if (command.type !== 'sale.create') return false;
+  return !!(
+    await db.query(
+      'SELECT 1 FROM user_auth_versions WHERE user_id=$1 AND auth_version=$2 AND ended_at>$3',
+      [command.actor_user_id, grantedVersion, command.occurred_at],
+    )
+  ).rowCount;
+}
 export async function validateCommand(command: Command, deviceId: string) {
   const { signature, ...body } = command;
   const grant = (
@@ -291,7 +310,12 @@ export async function validateCommand(command: Command, deviceId: string) {
     'La hora de captura requiere revisión.',
   );
   assert(
-    grant.active && grant.auth_version === grant.current_auth_version,
+    await accountCovers(
+      pool,
+      { active: grant.active, auth_version: grant.current_auth_version },
+      grant.auth_version,
+      command,
+    ),
     'REQUIRES_ADMIN_REVIEW',
     'La cuenta cambió; conserva el pendiente para revisión.',
   );

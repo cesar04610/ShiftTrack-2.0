@@ -21,7 +21,9 @@ import {
   ShoppingBag,
   Receipt,
   Wallet,
+  Tag,
   Timer,
+  Trash2,
   PackageX,
   Settings,
   LogOut,
@@ -324,6 +326,11 @@ const alertGroups = [
   },
   { key: 'pending', label: 'Sin corte o tarea', kinds: ['missing_cut', 'task_incomplete'] },
   { key: 'edits', label: 'Cortes corregidos', kinds: ['cut_edited'] },
+  {
+    key: 'products',
+    label: 'Precios y productos',
+    kinds: ['price_changed', 'product_deleted'],
+  },
 ];
 const alertKinds: Record<string, string> = {
   late: 'Llegó tarde',
@@ -335,6 +342,8 @@ const alertKinds: Record<string, string> = {
   supplier_difference: 'Diferencia proveedores',
   cut_edited: 'Corte corregido',
   backup_failed: 'Respaldo fallido',
+  price_changed: 'Precio cambiado',
+  product_deleted: 'Producto eliminado',
 };
 // Money and absences come first within each day; the rest is informative.
 const importantAlerts = [
@@ -344,6 +353,8 @@ const importantAlerts = [
   'missing_cut',
   'cut_edited',
   'backup_failed',
+  'price_changed',
+  'product_deleted',
 ];
 const alertIcons: Record<string, typeof Bell> = {
   late: Timer,
@@ -355,6 +366,8 @@ const alertIcons: Record<string, typeof Bell> = {
   supplier_difference: Wallet,
   cut_edited: Receipt,
   backup_failed: CloudAlert,
+  price_changed: Tag,
+  product_deleted: Trash2,
 };
 // Where each notification comes from: the page that shows it and the link's text.
 const alertSources: Record<string, [string, string]> = {
@@ -365,6 +378,8 @@ const alertSources: Record<string, [string, string]> = {
   missing_cut: ['Cortes', 'Ver cortes del día'],
   cut_edited: ['Cortes', 'Ver corte'],
   backup_failed: ['Configuración', 'Ver respaldos'],
+  price_changed: ['Productos', 'Ver productos'],
+  product_deleted: ['Productos', 'Ver productos'],
   task_incomplete: ['Gestionar tareas', 'Ver tareas del día'],
   supplier_difference: ['Actividad caja proveedores', 'Ver caja de proveedores'],
 };
