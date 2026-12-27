@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert';
 import {
   parseMoney,
   cutAmounts,
+  cutWarnings,
   shiftLabel,
   shiftBusinessDate,
   canonical,
@@ -31,4 +32,26 @@ test('serialización canónica estable entre navegador y servidor', () => {
     canonical({ z: [{ b: 2, a: 1 }], a: 'á' }),
     canonical({ a: 'á', z: [{ a: 1, b: 2 }] }),
   );
+});
+test('un corte normal se guarda sin preguntar y uno raro explica por qué', () => {
+  const cut = (sales: string, card: string, declared: string) => ({
+    sales_cents: sales,
+    card_cents: card,
+    declared_cents: declared,
+  });
+  assert.deepEqual(cutWarnings(cut('1660000', '500000', '1159000')), []);
+  assert.deepEqual(cutWarnings(cut('2500000', '0', '2500000')), []);
+  assert.deepEqual(cutWarnings(cut('500000', '100000', '370001')), []);
+  assert.match(cutWarnings(cut('2500001', '0', '2500001'))[0], /más de lo normal/);
+  // A missing decimal point is both too much money and a large shortage.
+  assert.equal(cutWarnings(cut('45879200', '86000', '367000')).length, 2);
+  assert.match(
+    cutWarnings(cut('500000', '100000', '370000'))[0],
+    /^Faltan \$300\.00 .*\$4,000\.00/,
+  );
+  assert.match(cutWarnings(cut('500000', '100000', '500000'))[0], /^Sobran \$1,000\.00/);
+  const previous = cut('480000', '100000', '380000');
+  assert.match(cutWarnings(cut('481000', '100000', '380000'), previous)[0], /corte anterior/);
+  assert.deepEqual(cutWarnings(cut('380000', '0', '380000'), cut('380000', '0', '380000')), []);
+  assert.throws(() => cutWarnings(cut('100', '200', '0')));
 });

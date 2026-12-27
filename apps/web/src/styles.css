@@ -3520,6 +3520,19 @@ button.cut-fix {
   margin: 12px 0;
   line-height: 1.5;
 }
+.review-doubts {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 1.5;
+}
+.review-doubts li + li {
+  margin-top: 8px;
+}
+.review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
 .pos-dialog input {
   width: 100%;
   font-size: 22px;

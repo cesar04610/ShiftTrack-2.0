@@ -87,6 +87,34 @@ export function cutAmounts(sales: string, card: string, declared: string) {
   );
   return { expected: (s - c).toString(), difference: (d - (s - c)).toString() };
 }
+type CutValues = { sales_cents: string; card_cents: string; declared_cents: string };
+// Between October and December 2026 no real cut reached $17,000, and about one in twenty was off
+// by $300 or more: enough to catch a slip without asking every day.
+const UNUSUAL_SALES = 25_000_00n,
+  UNUSUAL_DIFFERENCE = 300_00n;
+// What looks like a typing mistake in a cut copied by hand. It only asks: an odd day can be real.
+export function cutWarnings(cut: CutValues, previous?: CutValues): string[] {
+  const { expected, difference } = cutAmounts(cut.sales_cents, cut.card_cents, cut.declared_cents),
+    off = BigInt(difference),
+    warnings: string[] = [];
+  if (BigInt(cut.sales_cents) > UNUSUAL_SALES)
+    warnings.push(
+      `Las ventas son ${money(cut.sales_cents)}, más de lo normal en un turno. Revisa que no falte el punto o sobre un número.`,
+    );
+  if (off >= UNUSUAL_DIFFERENCE || off <= -UNUSUAL_DIFFERENCE)
+    warnings.push(
+      `${off < 0n ? 'Faltan' : 'Sobran'} ${money(off < 0n ? -off : off)} de efectivo: según las ventas y la tarjeta debería haber ${money(expected)} y contaste ${money(cut.declared_cents)}.`,
+    );
+  if (
+    previous &&
+    BigInt(cut.card_cents) > 0n &&
+    BigInt(cut.declared_cents) > 0n &&
+    BigInt(cut.card_cents) === BigInt(previous.card_cents) &&
+    BigInt(cut.declared_cents) === BigInt(previous.declared_cents)
+  )
+    warnings.push('La tarjeta y el efectivo son iguales a los del corte anterior.');
+  return warnings;
+}
 export function canonical(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;

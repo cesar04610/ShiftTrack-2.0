@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import {
   lazy,
   Suspense,
@@ -44,6 +45,7 @@ import {
   CloudAlert,
 } from 'lucide-react';
 import {
+  cutWarnings,
   money,
   parseMoney,
   localTime,
@@ -117,26 +119,37 @@ function Form({
   onSubmit,
   label = 'Guardar',
   children,
+  review,
 }: {
   fields: Field[];
   onSubmit: (data: Record<string, string>) => Promise<void>;
+  // Reasons to ask before saving; an empty list saves right away.
+  review?: (data: Record<string, string>) => string[];
   label?: string;
   children?: ReactNode;
 }) {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
+    [doubts, setDoubts] = useState<string[]>([]),
     formId = useId();
-  const operation = useRef(crypto.randomUUID());
-  async function submit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const form = e.currentTarget;
+  const operation = useRef(crypto.randomUUID()),
+    formRef = useRef<HTMLFormElement>(null);
+  async function save(confirmed: boolean) {
+    const form = formRef.current!;
     setBusy(true);
     setError('');
+    setDoubts([]);
     try {
-      await onSubmit({
+      const values = {
         ...Object.fromEntries(new FormData(form)),
         operation_id: operation.current,
-      } as Record<string, string>);
+      } as Record<string, string>;
+      const found = confirmed ? [] : review?.(values) || [];
+      if (found.length) {
+        setDoubts(found);
+        return;
+      }
+      await onSubmit(values);
       operation.current = crypto.randomUUID();
       form.reset();
     } catch (e) {
@@ -146,7 +159,14 @@ function Form({
     }
   }
   return (
-    <form onSubmit={submit} className="form">
+    <form
+      ref={formRef}
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save(false);
+      }}
+      className="form"
+    >
       <div className="fields">
         {fields.map((f) => (
           <div className="field" key={f.name}>
@@ -210,9 +230,50 @@ function Form({
       <button className="primary" disabled={busy}>
         {busy ? 'Guardando…' : label}
       </button>
+      {/* Outside the card, whose own layer would cut the dialog. */}
+      {doubts.length > 0 &&
+        createPortal(
+          <div className="modal-backdrop">
+            <section
+              className="pos-dialog"
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby={`${formId}-review`}
+              aria-describedby={`${formId}-doubts`}
+              onKeyDown={(e) => e.key === 'Escape' && setDoubts([])}
+            >
+              <h2 id={`${formId}-review`}>¿Las cantidades están bien?</h2>
+              <ul id={`${formId}-doubts`} className="review-doubts">
+                {doubts.map((x) => (
+                  <li key={x}>{x}</li>
+                ))}
+              </ul>
+              <p>Todavía no se guarda. Si así fue el turno, guárdalo igual.</p>
+              <div className="review-actions">
+                <button type="button" className="primary" autoFocus onClick={() => setDoubts([])}>
+                  Corregir
+                </button>
+                <button type="button" className="secondary" onClick={() => void save(true)}>
+                  Sí, guardar así
+                </button>
+              </div>
+            </section>
+          </div>,
+          document.body,
+        )}
     </form>
   );
 }
+// The amounts of a cut as they are typed in its three forms.
+const cutCents = (v: Record<string, string>) => ({
+  sales_cents: parseMoney(v.sales),
+  card_cents: parseMoney(v.card),
+  declared_cents: parseMoney(v.declared),
+});
+const lastCut = (cuts: any[], userId: string) =>
+  cuts
+    .filter((c) => c.user_id === userId)
+    .sort((x, y) => Date.parse(y.occurred_at) - Date.parse(x.occurred_at))[0];
 function Card({
   title,
   children,
@@ -876,6 +937,7 @@ function CutsPanel({
               { name: 'declared', label: 'Efectivo contado de ventas · MXN', type: 'number' },
               { name: 'note', label: 'Nota (opcional)', optional: true, multiline: true },
             ]}
+            review={(v) => cutWarnings(cutCents(v), lastCut(cuts, v.user_id))}
             onSubmit={async (v) => {
               await onManual(v);
               setAdding(false);
@@ -942,6 +1004,15 @@ function CutsPanel({
                 placeholder: 'Ej. el cajero capturó mal la tarjeta',
               },
             ]}
+            review={(v) => {
+              const now = cutCents(v);
+              // Correcting only the register or the note does not question the amounts again.
+              return (Object.keys(now) as (keyof typeof now)[]).every(
+                (k) => now[k] === String(editedCut[k]),
+              )
+                ? []
+                : cutWarnings(now);
+            }}
             onSubmit={async (v) => {
               await onEdit({ ...v, cut_id: editedCut.id });
               setEditing(null);
@@ -3235,9 +3306,7 @@ export default function App() {
                       operation_id: v.operation_id,
                       cut_id: v.cut_id,
                       register_number: v.register_number,
-                      sales_cents: parseMoney(v.sales),
-                      card_cents: parseMoney(v.card),
-                      declared_cents: parseMoney(v.declared),
+                      ...cutCents(v),
                       note: (v.note || '').trim(),
                       reason: (v.reason || '').trim(),
                     })
@@ -3249,9 +3318,7 @@ export default function App() {
                       business_date: v.business_date,
                       label: v.label,
                       register_number: v.register_number,
-                      sales_cents: parseMoney(v.sales),
-                      card_cents: parseMoney(v.card),
-                      declared_cents: parseMoney(v.declared),
+                      ...cutCents(v),
                       note: (v.note || '').trim(),
                     })
                   }
@@ -3291,13 +3358,12 @@ export default function App() {
                           },
                         ]}
                         label="Guardar corte"
+                        review={(v) => cutWarnings(cutCents(v), lastCut(data.cuts, user.id))}
                         onSubmit={(v) =>
                           command('cut.create', {
                             id: crypto.randomUUID(),
                             register_number: String(registerNumber),
-                            sales_cents: parseMoney(v.sales),
-                            card_cents: parseMoney(v.card),
-                            declared_cents: parseMoney(v.declared),
+                            ...cutCents(v),
                             note: (v.note || '').trim(),
                           })
                         }
