@@ -24,6 +24,7 @@
     "format": "prettier --write apps packages scripts tests docs README.md *.json playwright.config.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "1.25.0",
     "@fontsource/dm-sans": "5.3.0",
     "@fontsource/manrope": "5.3.0",
     "@modelcontextprotocol/sdk": "1.32.2",
