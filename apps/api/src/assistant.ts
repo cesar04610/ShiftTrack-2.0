@@ -100,7 +100,9 @@ export function spend(branch: string, what: 'reply' | 'voice', now = new Date())
 const report = (what: string, e: unknown) =>
   console.error(
     `${what}:`,
-    e instanceof OpenAI.APIError ? `${e.name} ${e.status ?? ''}` : (e as Error).name,
+    e instanceof OpenAI.APIError
+      ? `${e.name} ${e.status ?? ''} ${e.code ?? e.type ?? ''}`
+      : (e as Error).name,
   );
 
 // What the customer said, in writing. The recording is not kept.
