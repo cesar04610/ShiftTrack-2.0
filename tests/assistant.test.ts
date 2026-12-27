@@ -234,6 +234,8 @@ test('conoce los datos de la tienda que ya están en su configuración', async (
   a.match(first, /Pedido mínimo: no hay/);
   a.match(first, /Tiempo de entrega: aproximadamente 20 minutos.*llamar a la tienda al 6141234567/);
   a.match(first, /no se da factura/);
+  a.match(first, /ya enviado: tiene que llamar a la tienda/);
+  a.doesNotMatch(first, /Comisión/);
   a.match(first, /Cerveza y cigarros: no se venden a domicilio/);
   await set(
     `card=true,paused=true,min_order_cents=10000,weekdays='{1,6}',colonies='[{"name":"Norte","fee_cents":2500}]'`,
@@ -243,6 +245,7 @@ test('conoce los datos de la tienda que ya están en su configuración', async (
     `card=false,paused=false,min_order_cents=0,weekdays='{0,1,2,3,4,5,6}',colonies='[{"name":"Centro","fee_cents":0}]'`,
   );
   a.match(changed, /efectivo o tarjeta/);
+  a.match(changed, /Comisión por pagar con tarjeta: no se cobra/);
   a.match(changed, /lunes, sábado. En este momento los pedidos están en pausa/);
   a.ok(changed.includes('Norte ($25.00)'));
   a.ok(changed.includes('$100.00 en productos'));

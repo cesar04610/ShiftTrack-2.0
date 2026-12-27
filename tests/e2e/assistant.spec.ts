@@ -162,4 +162,19 @@ test('asistente: platica por voz, llena el pedido y, si falla, queda la búsqued
   await expect(page.getByText('El asistente no está disponible por ahora')).toBeVisible();
   await expect(page.getByLabel('¿Qué necesitas?')).toHaveValue('queso');
   await expect(page.getByRole('button', { name: /Ver mi pedido \(3 productos\)/ })).toBeVisible();
+
+  // Cancelar pregunta antes, quita todo y empieza otra plática, también desde los datos de entrega.
+  await page.getByRole('button', { name: 'Cancelar pedido' }).click();
+  await page.getByRole('button', { name: 'No', exact: true }).click();
+  await page.getByRole('button', { name: /Ver mi pedido/ }).click();
+  await page.getByRole('button', { name: 'Cancelar pedido' }).click();
+  if (process.env.SHOTS)
+    await page.screenshot({ path: `${process.env.SHOTS}/cancelar.png`, fullPage: true });
+  await page.getByRole('button', { name: 'Sí, cancelar' }).click();
+  await expect(page.getByRole('button', { name: 'Hablar', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Ver mi pedido/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Cancelar pedido' })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Hablar', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Ver mi pedido/ })).toHaveCount(0);
 });
