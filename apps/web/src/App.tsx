@@ -30,6 +30,7 @@ import {
   UserX,
   ChevronRight,
   ChevronDown,
+  CloudAlert,
 } from 'lucide-react';
 import {
   money,
@@ -55,6 +56,7 @@ import SupplierImport from './SupplierImport';
 import SearchSelect from './SearchSelect';
 import Reports from './Reports';
 import AiConnections from './AiConnections';
+import Backups from './Backups';
 import Metrics from './Metrics';
 import SalesScreen, { ProductsAdmin, TurnSales, turnSales, usePhone } from './Sales';
 import OfflineReadiness, { ReadyLine } from './OfflineReadiness';
@@ -324,6 +326,7 @@ const alertKinds: Record<string, string> = {
   task_incomplete: 'Tarea sin terminar',
   supplier_difference: 'Diferencia proveedores',
   cut_edited: 'Corte corregido',
+  backup_failed: 'Respaldo fallido',
 };
 // Money and absences come first within each day; the rest is informative.
 const importantAlerts = [
@@ -332,6 +335,7 @@ const importantAlerts = [
   'supplier_difference',
   'missing_cut',
   'cut_edited',
+  'backup_failed',
 ];
 const alertIcons: Record<string, typeof Bell> = {
   late: Timer,
@@ -342,6 +346,7 @@ const alertIcons: Record<string, typeof Bell> = {
   task_incomplete: ClipboardCheck,
   supplier_difference: Wallet,
   cut_edited: Receipt,
+  backup_failed: CloudAlert,
 };
 // Where each notification comes from: the page that shows it and the link's text.
 const alertSources: Record<string, [string, string]> = {
@@ -351,6 +356,7 @@ const alertSources: Record<string, [string, string]> = {
   cut_difference: ['Cortes', 'Ver corte'],
   missing_cut: ['Cortes', 'Ver cortes del día'],
   cut_edited: ['Cortes', 'Ver corte'],
+  backup_failed: ['Configuración', 'Ver respaldos'],
   task_incomplete: ['Gestionar tareas', 'Ver tareas del día'],
   supplier_difference: ['Actividad caja proveedores', 'Ver caja de proveedores'],
 };
@@ -3594,6 +3600,9 @@ export default function App() {
                   isOwner={user.role === 'superadmin'}
                   onError={notify}
                 />
+              )}
+              {page === 'Configuración' && user.role === 'superadmin' && b?.active && (
+                <Backups zone={b.timezone} online={online} onError={notify} />
               )}
               {page === 'Contraseña' && (
                 <Card title="Cambiar mi contraseña">

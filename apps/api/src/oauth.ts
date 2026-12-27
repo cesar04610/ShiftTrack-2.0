@@ -587,13 +587,13 @@ oauth.post('/api/oauth/consent', form, async (req, res) => {
 });
 
 // A grant over every branch leaves its trace in the audit log of each active branch.
-async function auditBranches(branchId: string | null) {
+export async function auditBranches(branchId: string | null) {
   if (branchId) return [branchId];
   return (await pool.query('SELECT id FROM branches WHERE active ORDER BY name')).rows.map(
     (b) => b.id as string,
   );
 }
-async function auditIn(
+export async function auditIn(
   db: import('pg').PoolClient,
   branches: string[],
   actor: string,

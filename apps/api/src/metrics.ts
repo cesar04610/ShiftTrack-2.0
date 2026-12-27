@@ -590,8 +590,8 @@ async function alertCounts(db: pg.PoolClient, zone: string, from: string, to: st
   if (!(await alertsReady(db))) return { by_kind: [], by_day: [], by_person: [] };
   const day = `coalesce(a.business_date,(a.occurred_at AT TIME ZONE $3)::date)`;
   const args = [from, to, zone];
-  // A corrected cut is an administrative action, not a problem in the store.
-  const where = `WHERE ${day} BETWEEN $1 AND $2 AND a.kind<>'cut_edited'`;
+  // A corrected cut or a failed backup is not a problem of the people in the store.
+  const where = `WHERE ${day} BETWEEN $1 AND $2 AND a.kind NOT IN ('cut_edited','backup_failed')`;
   const [byKind, byDay, byPerson] = await serial([
     () =>
       db.query(
@@ -632,7 +632,7 @@ metrics.get('/metrics/alerts', async (req, res) => {
         first_alert: (await alertsReady(db))
           ? ((
               await db.query(
-                "SELECT min(occurred_at) AS at FROM alert_log WHERE kind<>'cut_edited'",
+                "SELECT min(occurred_at) AS at FROM alert_log WHERE kind NOT IN ('cut_edited','backup_failed')",
               )
             ).rows[0].at ?? null)
           : null,
