@@ -101,11 +101,11 @@ test('venta en teléfono: cámara, búsqueda, kilos, cobro con billete y botón 
   await expect(lines).toHaveCount(1);
   await expect(total).toHaveText('$43.00');
 
-  // Search by name; a bulk product joins the sale with the kilos written.
+  // Search by name; a bulk product enters as one kilo and is weighed in kilos.
   await page.getByRole('button', { name: 'Buscar producto' }).click();
   await page.getByLabel('Buscar por nombre o clave').fill('aguacate');
   await page.getByRole('button', { name: /Aguacate kg/ }).click();
-  await expect(lines).toHaveCount(1);
+  await page.getByRole('button', { name: /Cantidad de Aguacate kg/ }).click();
   await page.getByLabel('Cantidad en kilos').fill('0.5');
   await expect(page.getByRole('dialog', { name: 'Aguacate kg' })).toContainText('0.500 kg');
   await page.getByRole('button', { name: '750 g' }).click();

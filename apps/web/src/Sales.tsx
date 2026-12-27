@@ -13,8 +13,6 @@ type Modal =
   | null
   | { type: 'search' }
   | { type: 'quantity'; key: number }
-  // A bulk product just scanned: it joins the sale only once its kilos are written.
-  | { type: 'weigh'; product: CatalogProduct }
   | { type: 'clear' }
   | { type: 'pay' }
   | { type: 'summary' }
@@ -176,15 +174,15 @@ export const carts = new Map<string, Line[]>();
 let lineKey = 0;
 export const nextLineKey = () => ++lineKey;
 // The same rule for both screens: no price, no sale; a repeated piece adds one more.
-export function addLine(lines: Line[], product: CatalogProduct, quantity = 1000): Line[] | string {
+export function addLine(lines: Line[], product: CatalogProduct): Line[] | string {
   if (product.price <= 0)
     return `«${product.description}» no tiene precio en el catálogo. No se puede vender.`;
   const same = product.bulk ? undefined : lines.find((l) => l.product.id === product.id);
   if (!same && lines.length >= MAX_LINES)
     return `Una venta admite hasta ${MAX_LINES} renglones. Cobra esta venta y abre otra.`;
   return same
-    ? lines.map((l) => (l === same ? { ...l, quantity: l.quantity + quantity } : l))
-    : [...lines, { key: nextLineKey(), product, quantity }];
+    ? lines.map((l) => (l === same ? { ...l, quantity: l.quantity + 1000 } : l))
+    : [...lines, { key: nextLineKey(), product, quantity: 1000 }];
 }
 export type SalesProps = {
   branchId: string;
@@ -238,9 +236,7 @@ function DesktopSales({
     [saving, setSaving] = useState(false),
     [query, setQuery] = useState(''),
     [highlight, setHighlight] = useState(0),
-    [amount, setAmount] = useState(''),
-    // Bulk products scanned while the change was on screen; their kilos are asked for after it.
-    [toWeigh, setToWeigh] = useState<CatalogProduct[]>([]);
+    [amount, setAmount] = useState('');
   const scannedAt = useRef(0),
     codeInput = useRef<HTMLInputElement>(null),
     receivedInput = useRef<HTMLInputElement>(null),
@@ -251,12 +247,7 @@ function DesktopSales({
     () => (modal?.type === 'search' ? index.search(query) : []),
     [modal, query, index],
   );
-  const editing =
-    modal?.type === 'quantity'
-      ? lines.find((l) => l.key === modal.key)
-      : modal?.type === 'weigh'
-        ? { key: 0, product: modal.product, quantity: 0 }
-        : undefined;
+  const editing = modal?.type === 'quantity' ? lines.find((l) => l.key === modal.key) : undefined;
   useEffect(() => {
     carts.set(cartKey, lines);
   }, [cartKey, lines]);
@@ -274,34 +265,17 @@ function DesktopSales({
       ?.scrollIntoView({ block: 'nearest' });
   }, [highlight, selected, results]);
 
-  // Closes the window, or goes on to the next product waiting for its kilos.
-  function closeModal() {
-    const [next, ...rest] = modal?.type === 'change' || modal?.type === 'weigh' ? toWeigh : [];
-    if (next) {
-      setToWeigh(rest);
-      setAmount('');
-      setModal({ type: 'weigh', product: next });
-    } else setModal(null);
-  }
-  function addProduct(product: CatalogProduct, quantity?: number) {
-    const showingChange = modal?.type === 'change';
-    const next = addLine(lines, product, quantity);
+  function addProduct(product: CatalogProduct) {
+    const next = addLine(lines, product);
     if (typeof next === 'string') {
       setError(next);
-      if (!showingChange) closeModal();
-      return;
-    }
-    if (product.bulk && quantity === undefined) {
-      setError('');
-      if (showingChange) return setToWeigh([...toWeigh, product]);
-      setAmount('');
-      return setModal({ type: 'weigh', product });
+      return false;
     }
     setLines(next);
     setLastId(product.id);
     setSelected(null);
     setError('');
-    if (!showingChange) closeModal();
+    return true;
   }
   // Enter with nothing typed: one more piece of the selected product or, with none selected, of the
   // last one scanned. Bulk products are weighed, so Enter does not add a kilo to them.
@@ -343,7 +317,6 @@ function DesktopSales({
   function saveQuantity(event: FormEvent) {
     event.preventDefault();
     if (!editing || newQuantity <= 0 || newQuantity > 9_999_000) return;
-    if (modal?.type === 'weigh') return addProduct(modal.product, newQuantity);
     setLines(lines.map((l) => (l === editing ? { ...l, quantity: newQuantity } : l)));
     setModal(null);
   }
@@ -405,7 +378,9 @@ function DesktopSales({
     }
   }
   function pick(product: CatalogProduct | undefined) {
-    if (product) addProduct(product);
+    if (!product) return;
+    addProduct(product);
+    setModal(null);
   }
 
   const keys = useRef<(event: KeyboardEvent) => void>(() => {});
@@ -416,7 +391,7 @@ function DesktopSales({
     if (modal) {
       if (event.key === 'Escape') {
         event.preventDefault();
-        if (!saving) closeModal();
+        if (!saving) setModal(null);
       } else if (modal.type === 'pay' && event.key === 'F8') setPayment('cash');
       else if (modal.type === 'pay' && event.key === 'F9') setPayment('card');
       else if (modal.type === 'search' && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
@@ -699,7 +674,7 @@ function DesktopSales({
               <button type="submit" className="primary" disabled={newQuantity <= 0}>
                 Aceptar (Enter)
               </button>
-              <button type="button" className="secondary" onClick={closeModal}>
+              <button type="button" className="secondary" onClick={() => setModal(null)}>
                 Cancelar (Esc)
               </button>
             </div>
@@ -828,20 +803,17 @@ function DesktopSales({
               {error}
             </div>
           )}
-          {(lines.length > 0 || toWeigh.length > 0) && (
+          {lines.length > 0 && (
             <div className="notice" role="status">
               Siguiente venta:{' '}
-              {[
-                ...lines.map((l) => `${quantityLabel(l)} × ${l.product.description}`),
-                ...toWeigh.map((p) => `${p.description} (falta el peso)`),
-              ].join(', ')}
+              {lines.map((l) => `${quantityLabel(l)} × ${l.product.description}`).join(', ')}
             </div>
           )}
           <p className="pos-hint">
             Presiona <kbd>Esc</kbd> para continuar con la siguiente venta. Lo que escanees ahora
             entra en ella.
           </p>
-          <button type="button" className="secondary" onClick={closeModal}>
+          <button type="button" className="secondary" onClick={() => setModal(null)}>
             Continuar (Esc)
           </button>
         </Dialog>

@@ -78,17 +78,7 @@ test('ventas de respaldo: catálogo de SICAR, venta con teclado, cobro, venta si
   await scan('7501055302925');
   await scan('7501055302925');
   await scan('608890030475');
-  // A bulk product asks for its kilos before it joins the sale.
   await scan('1000');
-  const weigh = page.getByRole('dialog', { name: 'Aguacate kg' });
-  await expect(weigh.getByLabel('Cantidad en kilos')).toBeFocused();
-  await expect(weigh.getByLabel('Cantidad en kilos')).toHaveValue('');
-  await page.keyboard.press('Enter');
-  await expect(weigh).toBeVisible();
-  await expect(lines).toHaveCount(2);
-  await page.keyboard.type('1');
-  await page.keyboard.press('Enter');
-  await expect(weigh).toHaveCount(0);
   await expect(lines).toHaveCount(3);
   await expect(lines.nth(0)).toContainText('2');
   // Each Enter adds one piece to the product just scanned, wherever it is in the list...
@@ -141,14 +131,7 @@ test('ventas de respaldo: catálogo de SICAR, venta con teclado, cobro, venta si
   await page.keyboard.type('2');
   await page.keyboard.press('Enter');
   await expect(cola).toHaveText('2');
-  // Leaving the kilos without writing them adds nothing.
   await scan('1000');
-  await page.keyboard.press('Escape');
-  await expect(weigh).toHaveCount(0);
-  await expect(lines).toHaveCount(3);
-  await scan('1000');
-  await page.keyboard.type('0.3');
-  await page.keyboard.press('Enter');
   await expect(lines).toHaveCount(4);
   await lines.nth(3).getByText('Aguacate kg').click();
   await page.keyboard.press('F6');
@@ -168,6 +151,7 @@ test('ventas de respaldo: catálogo de SICAR, venta con teclado, cobro, venta si
   // F5 weighs the last product, in kilos as in SICAR: 0.75 is 750 grams.
   await page.keyboard.press('F5');
   await expect(page.getByRole('dialog', { name: 'Aguacate kg' })).toBeVisible();
+  const weigh = page.getByRole('dialog', { name: 'Aguacate kg' });
   await page.keyboard.type('300');
   await expect(weigh.getByRole('alert')).toHaveText('Son 300 kilos. Si son gramos, escribe 0.3.');
   await weigh.getByLabel('Cantidad en kilos').fill('0.3');
@@ -223,17 +207,13 @@ test('ventas de respaldo: catálogo de SICAR, venta con teclado, cobro, venta si
   await page.keyboard.press('Enter');
   await scan('1000');
   await expect(done.getByRole('status')).toHaveText(
-    'Siguiente venta: 1 × Coca cola pet 2L, Aguacate kg (falta el peso)',
+    'Siguiente venta: 1 × Coca cola pet 2L, 1.000 kg × Aguacate kg',
   );
   await expect(done.locator('.pos-amount strong')).toHaveText('$27.50');
   await page.keyboard.press('Escape');
   await expect(done).toBeHidden();
-  await expect(weigh).toBeVisible();
-  await page.keyboard.type('0.5');
-  await page.keyboard.press('Enter');
-  await expect(weigh).toBeHidden();
   await expect(lines).toHaveCount(2);
-  await expect(total).toHaveText('$72.00');
+  await expect(total).toHaveText('$101.00');
   await page.keyboard.press('F6');
   await page.keyboard.press('Enter');
   await expect(lines).toHaveCount(0);
