@@ -36,10 +36,14 @@ test('inventario: conteo en teléfono con cámara y búsqueda; bitácora solo pa
     data: { username: 'cesar', password },
   });
   const headers = { Authorization: `Bearer ${(await login.json()).access_token}` };
+  // It is always past 2 in the morning at this store: the log goes by calendar days, so it must
+  // show these counts although the work day (05:00 to 05:00) is still yesterday's.
+  const offset = ((2 - new Date().getUTCHours() + 35) % 24) - 11,
+    timezone = `Etc/GMT${offset > 0 ? '-' : '+'}${Math.abs(offset)}`;
   const branch = await (
     await page.request.post(`${api}/api/v1/branches`, {
       headers,
-      data: { name: `Inventario ${suffix}`, register_count: 2, supplier_register: 2 },
+      data: { name: `Inventario ${suffix}`, timezone, register_count: 2, supplier_register: 2 },
     })
   ).json();
   expect(

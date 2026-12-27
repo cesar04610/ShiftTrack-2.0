@@ -3194,7 +3194,7 @@ export default function App() {
                   online={online}
                   isAdmin={isAdmin}
                   timezone={b.timezone}
-                  today={workDay}
+                  today={date}
                 />
               )}
               {page === 'Productos' && !isAdmin && (
