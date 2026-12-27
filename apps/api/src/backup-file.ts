@@ -173,7 +173,13 @@ async function readLines(path: string, passphrase: string, onLine: (l: Line) => 
   let ended = false;
   const seen: Record<string, number> = {};
   let table = '';
+  // When the pipeline fails, its reader may still be busy with a block: it is told to stop and
+  // waited for, so nothing is written after the caller rolls back. Its own error is the real one.
+  let stopped = false,
+    cause: unknown,
+    reading: Promise<void> | undefined;
   const take = async (text: string) => {
+    if (stopped) return;
     const line = JSON.parse(text) as Line;
     if ('table' in line) seen[(table = line.table)] = 0;
     if ('rows' in line) seen[table] += line.rows.length;
@@ -188,19 +194,26 @@ async function readLines(path: string, passphrase: string, onLine: (l: Line) => 
       createReadStream(path, { start: HEADER, end: size - TAG - 1 }),
       decipher,
       createGunzip(),
-      async (source: AsyncIterable<Buffer>) => {
-        let pending: Buffer[] = [];
-        for await (const chunk of source) {
-          let from = 0;
-          for (let at; (at = chunk.indexOf(10, from)) >= 0; from = at + 1) {
-            await take(Buffer.concat([...pending, chunk.subarray(from, at)]).toString());
-            pending = [];
+      (source: AsyncIterable<Buffer>) =>
+        (reading = (async () => {
+          let pending: Buffer[] = [];
+          for await (const chunk of source) {
+            let from = 0;
+            for (let at; (at = chunk.indexOf(10, from)) >= 0; from = at + 1) {
+              await take(Buffer.concat([...pending, chunk.subarray(from, at)]).toString());
+              pending = [];
+            }
+            pending.push(chunk.subarray(from));
           }
-          pending.push(chunk.subarray(from));
-        }
-      },
+        })().catch((e) => {
+          if (!stopped) cause = e;
+          throw e;
+        })),
     );
-  } catch (e: any) {
+  } catch (failure) {
+    stopped = true;
+    await reading?.catch(() => {});
+    const e: any = (cause as any)?.code === 'ABORT_ERR' ? failure : (cause ?? failure);
     if (/^Z_/.test(e?.code ?? '') || /unable to authenticate/i.test(e?.message ?? ''))
       throw new AppError(
         'BACKUP_KEY',

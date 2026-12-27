@@ -3,7 +3,6 @@ import {
   Check,
   ChevronLeft,
   MapPin,
-  Mic,
   Minus,
   Phone,
   Plus,
@@ -27,6 +26,7 @@ import {
   type Order,
   type StoreInfo,
 } from './client';
+import Assistant, { newTalk, type Talk } from './Assistant';
 import Tracking from './Tracking';
 
 type CartLine = { offer: Offer; milli: number };
@@ -85,53 +85,6 @@ export function Stepper({
   );
 }
 
-// The browser's own dictation. Where it does not exist, the microphone of the keyboard works.
-function useDictation(onText: (text: string, done: boolean) => void) {
-  const Recognition =
-    (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition || null;
-  const [listening, setListening] = useState(false),
-    [error, setError] = useState('');
-  const session = useRef<any>(null),
-    heard = useRef(onText);
-  heard.current = onText;
-  useEffect(() => () => session.current?.abort(), []);
-  function toggle() {
-    if (listening) return session.current?.stop();
-    setError('');
-    const r = new Recognition();
-    session.current = r;
-    r.lang = 'es-MX';
-    r.interimResults = true;
-    r.continuous = false;
-    let text = '';
-    r.onresult = (event: any) => {
-      text = Array.from(event.results as any[], (x: any) => x[0].transcript).join(' ');
-      heard.current(text, false);
-    };
-    r.onerror = (event: any) => {
-      if (event.error === 'aborted') return;
-      setError(
-        event.error === 'not-allowed'
-          ? 'Permite el micrófono para dictar tu pedido, o escríbelo.'
-          : event.error === 'no-speech'
-            ? 'No se escuchó nada. Toca el micrófono y vuelve a decirlo.'
-            : 'No se pudo usar el dictado. Escribe tu pedido.',
-      );
-    };
-    r.onend = () => {
-      setListening(false);
-      if (text) heard.current(text, true);
-    };
-    setListening(true);
-    try {
-      r.start();
-    } catch {
-      setListening(false);
-    }
-  }
-  return { available: !!Recognition, listening, error, toggle };
-}
-
 export default function Shop({ slug }: { slug: string }) {
   const key = (name: string) => `mostrador-pedidos-${slug}-${name}`;
   const [store, setStore] = useState<StoreInfo | null>(null),
@@ -147,6 +100,8 @@ export default function Shop({ slug }: { slug: string }) {
     }),
     [text, setText] = useState(''),
     [asks, setAsks] = useState<Ask[] | null>(null),
+    [talk, setTalk] = useState<Talk>(newTalk),
+    [byHand, setByHand] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
   const box = useId(),
@@ -219,11 +174,6 @@ export default function Shop({ slug }: { slug: string }) {
       setBusy(false);
     }
   }
-  const dictation = useDictation((heard, done) => {
-    setText(heard);
-    if (done) search(heard);
-  });
-
   if (failed && !store)
     return (
       <main className="message">
@@ -282,6 +232,8 @@ export default function Shop({ slug }: { slug: string }) {
           write(key('seen'), false);
           setCart([]);
           setAsks(null);
+          setTalk(newTalk);
+          setByHand(false);
           setText('');
           setView({ token });
         }}
@@ -321,45 +273,74 @@ export default function Shop({ slug }: { slug: string }) {
                   }. Puedes ir armando tu pedido.`}
           </p>
         )}
-        <form
-          className="ask"
-          onSubmit={(e) => {
-            e.preventDefault();
-            search(text);
-          }}
-        >
-          <label htmlFor={box}>¿Qué necesitas?</label>
-          <textarea
-            id={box}
-            rows={3}
-            maxLength={1000}
-            value={text}
-            placeholder="Una leche, medio kilo de tortillas y una pasta de dientes"
-            onChange={(e) => setText(e.target.value)}
-          />
-          <div className="ask-actions">
-            {dictation.available && (
-              <button
-                type="button"
-                className={dictation.listening ? 'mic on' : 'mic'}
-                aria-pressed={dictation.listening}
-                onClick={dictation.toggle}
-              >
-                <Mic size={20} /> {dictation.listening ? 'Escuchando…' : 'Decirlo'}
-              </button>
+        {store.assistant && !byHand ? (
+          <>
+            <Assistant
+              slug={slug}
+              talk={talk}
+              setTalk={setTalk}
+              cart={cart}
+              onChange={put}
+              onFail={(words) => {
+                setByHand(true);
+                setText(words);
+                search(words);
+              }}
+            />
+            {cart.length > 0 && (
+              <section className="result" aria-label="Tu pedido">
+                <h2>Tu pedido</h2>
+                <ul>
+                  {cart.map((l) => (
+                    <li key={l.offer.id}>
+                      <div>
+                        <strong>{l.offer.description}</strong>
+                        <span>
+                          {pesos(amountOf(l.offer, l.milli))}
+                          {l.offer.available === 'ask' && ' · por confirmar'}
+                        </span>
+                      </div>
+                      <Stepper offer={l.offer} milli={l.milli} onChange={(m) => put(l.offer, m)} />
+                    </li>
+                  ))}
+                </ul>
+              </section>
             )}
-            <button className="main" disabled={busy || !text.trim()}>
-              <Search size={20} /> {busy ? 'Buscando…' : 'Buscar'}
-            </button>
-          </div>
-          {!dictation.available && (
-            <small>También puedes dictarlo con el micrófono de tu teclado.</small>
-          )}
-        </form>
-        {(error || dictation.error) && (
-          <p className="problem" role="alert">
-            {error || dictation.error}
-          </p>
+          </>
+        ) : (
+          <>
+            {byHand && (
+              <p className="note" role="status">
+                El asistente no está disponible por ahora. Elige aquí tus productos.
+              </p>
+            )}
+            <form
+              className="ask"
+              onSubmit={(e) => {
+                e.preventDefault();
+                search(text);
+              }}
+            >
+              <label htmlFor={box}>¿Qué necesitas?</label>
+              <textarea
+                id={box}
+                rows={3}
+                maxLength={1000}
+                value={text}
+                placeholder="Una leche, medio kilo de tortillas y una pasta de dientes"
+                onChange={(e) => setText(e.target.value)}
+              />
+              <button className="main" disabled={busy || !text.trim()}>
+                <Search size={20} /> {busy ? 'Buscando…' : 'Buscar'}
+              </button>
+              <small>También puedes dictarlo con el micrófono de tu teclado.</small>
+            </form>
+            {error && (
+              <p className="problem" role="alert">
+                {error}
+              </p>
+            )}
+          </>
         )}
         <div ref={results} tabIndex={-1} className="asks">
           {asks?.map((ask, i) => (

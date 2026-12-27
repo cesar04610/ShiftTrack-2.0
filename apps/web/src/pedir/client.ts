@@ -22,6 +22,7 @@ export type StoreInfo = {
   min_order_cents: number;
   card: boolean;
   privacy_notice: string;
+  assistant: boolean;
 };
 export type Location = { latitude: number; longitude: number; accuracy_m: number };
 export type OrderItem = {
@@ -65,17 +66,18 @@ export async function call(slug: string, path: string, body?: unknown, authoriza
     response = await fetch(`/api/v1/public/${encodeURIComponent(slug)}${path}`, {
       method: body === undefined ? 'GET' : 'POST',
       headers: {
-        'Content-Type': 'application/json',
+        'Content-Type': body instanceof Blob ? body.type : 'application/json',
         ...(authorization ? { Authorization: authorization } : {}),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(20_000),
+      body: body === undefined ? undefined : body instanceof Blob ? body : JSON.stringify(body),
+      signal: AbortSignal.timeout(path.startsWith('/assistant') ? 40_000 : 20_000),
     });
     result = await response.json();
   } catch {
     throw new CallError('NETWORK', 'No hay conexión. Revisa tu Internet e intenta de nuevo.');
   }
   if (!response.ok) {
+    if (result.code === 'ASSISTANT_UNAVAILABLE') throw new CallError(result.code, result.message);
     if (response.status >= 500)
       throw new CallError('NETWORK', 'La tienda no pudo responder. Intenta de nuevo.');
     throw new CallError(result.code, result.message);

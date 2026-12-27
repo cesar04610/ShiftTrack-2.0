@@ -15,6 +15,7 @@ import { writeAudit } from './audit-detail.js';
 import { admin, context, pool, transaction } from './db.js';
 import { stockOf } from './inventory.js';
 import { recordSale } from './sales.js';
+import { assistantOn, converse, spend, transcribe, type Group } from './assistant.js';
 import {
   DEFAULT_EXCLUDED,
   excluder,
@@ -311,6 +312,7 @@ publicDelivery.get('/:slug', async (req, res) => {
     min_order_cents: s.min_order_cents,
     card: s.card,
     privacy_notice: s.privacy_notice,
+    assistant: s.enabled && assistantOn(),
   });
 });
 publicDelivery.get('/:slug/products', async (req, res) => {
@@ -355,6 +357,83 @@ publicDelivery.post('/:slug/interpret', async (req, res) => {
             }),
         })),
       };
+    }),
+  );
+});
+// One thing the customer said, recorded by the phone until they paused.
+publicDelivery.post(
+  '/:slug/assistant/voice',
+  limited(10, 150),
+  express.raw({ type: ['audio/webm', 'audio/mp4', 'audio/ogg'], limit: '1mb' }),
+  async (req, res) => {
+    const s = await store(req.params.slug);
+    assert(assistantOn(), 'ASSISTANT_UNAVAILABLE', 'El asistente no está disponible.', 503);
+    assert(
+      Buffer.isBuffer(req.body) && req.body.length,
+      'VALIDATION_ERROR',
+      'No llegó la grabación.',
+      400,
+    );
+    spend(s.branch_id, 'voice');
+    res.json({ text: await transcribe(req.body, String(req.headers['content-type'])) });
+  },
+);
+// A conversation with the assistant. The phone keeps the conversation and the cart and sends both
+// every time; the answer says what to change in the cart. No database connection waits for it.
+publicDelivery.post('/:slug/assistant', limited(10, 150), async (req, res) => {
+  const s = await store(req.params.slug);
+  assert(assistantOn(), 'ASSISTANT_UNAVAILABLE', 'El asistente no está disponible.', 503);
+  const p = z
+    .object({
+      turns: z
+        .array(
+          z.object({
+            role: z.enum(['user', 'assistant']),
+            text: z.string().trim().min(1).max(1000),
+          }),
+        )
+        .min(1)
+        .max(20)
+        .refine((t) => t[0].role === 'user' && t.at(-1)!.role === 'user'),
+      cart: z.union([z.tuple([]), cartSchema]),
+      seen: z.array(z.uuid()).max(40).default([]),
+    })
+    .strict()
+    .parse(req.body);
+  const look = (texts: string[], ids: string[] = []) =>
+    transaction(s.branch_id, async (db) => {
+      const catalog = await catalogOf(db, s),
+        all = [...catalog.values()],
+        found = texts.map((text) => findProducts(all, text, 8)),
+        known = ids.flatMap((id) => catalog.get(id) ?? []);
+      const offer = await offers(db, [
+        ...new Map([...found.flat(), ...known].map((x) => [x.id, x])).values(),
+      ]);
+      const full = (x: Indexed) => ({ ...offer.get(x.id)!, sold: x.sold });
+      return {
+        groups: texts.map((text, i): Group => ({ text, products: found[i].map(full) })),
+        known: new Map(known.map((x) => [x.id, full(x)])),
+      };
+    });
+  const asks = splitAsks(p.turns.at(-1)!.text)
+    .map(parseAsk)
+    .filter((a) => a !== null)
+    .slice(0, 20);
+  const { groups, known } = await look(
+    asks.map((a) => a.text),
+    [...p.cart.map((l) => l.product_id), ...p.seen],
+  );
+  const before = p.seen.flatMap((id) => known.get(id) ?? []);
+  spend(s.branch_id, 'reply');
+  res.json(
+    await converse({
+      turns: p.turns,
+      cart: p.cart.flatMap((l) => {
+        const product = known.get(l.product_id);
+        return product ? [{ product, quantity_milli: l.quantity_milli }] : [];
+      }),
+      first: before.length ? [{ text: 'mencionados antes', products: before }, ...groups] : groups,
+      search: async (texts) => (await look(texts)).groups,
     }),
   );
 });
@@ -1009,7 +1088,7 @@ delivery.post('/orders/block', async (req, res) => {
 });
 
 const DEFAULT_PRIVACY =
-  'Usamos tu nombre, teléfono, dirección y, si la compartes, tu ubicación solo para preparar, entregar y cobrar tu pedido, y para comunicarnos contigo sobre él. No los compartimos con nadie más. Para consultar, corregir o eliminar tus datos, comunícate con la tienda.';
+  'Usamos tu nombre, teléfono, dirección y, si la compartes, tu ubicación solo para preparar, entregar y cobrar tu pedido, y para comunicarnos contigo sobre él. No los compartimos con nadie más. Si usas el asistente de voz, lo que dices sobre tu compra se procesa con un servicio de inteligencia artificial, sin tu nombre, teléfono ni dirección. Para consultar, corregir o eliminar tus datos, comunícate con la tienda.';
 delivery.get('/orders/settings', async (req, res) => {
   const user = await identity(req.headers.authorization);
   admin(user);
