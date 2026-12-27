@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import express from 'express';
 import { rateLimit } from 'express-rate-limit';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +11,7 @@ import { digest, identity } from './security.js';
 import { auditBranches, auditIn, publicBase } from './oauth.js';
 import { alertsReady, raise } from './alerts.js';
 import { MIN_KEY_LENGTH, seal, unseal, verifyBackup, writeBackup } from './backup-file.js';
+import { readPhoto, recoverPhoto } from './product-photos.js';
 import { AppError, assert, localTime } from '../../../packages/domain/index.js';
 
 // Automatic backups to the owner's Google Drive. They run inside the API (a single replica) so
@@ -198,20 +199,204 @@ async function upload(
     await file.close();
   }
 }
-// Old files go to Drive's trash (Google empties it after 30 days), never deleted at once.
-async function prune(access: string, instance: string) {
+const trash = (access: string, id: string) =>
+  drive(access, `/drive/v3/files/${id}?fields=id`, { method: 'PATCH', json: { trashed: true } });
+// Old files go to Drive's trash (Google empties it after 30 days), never deleted at once. Returns
+// when the oldest backup that is kept was made, once there are as many as are kept.
+async function prune(access: string, instance: string): Promise<string | null> {
   const query = new URLSearchParams({
     q: `appProperties has { key='mostrador' and value='${instance}' } and trashed=false`,
     orderBy: 'createdTime desc',
     pageSize: '100',
-    fields: 'files(id)',
+    fields: 'files(id,createdTime)',
   });
   const { files } = await drive(access, `/drive/v3/files?${query}`);
-  for (const old of files.slice(KEEP))
-    await drive(access, `/drive/v3/files/${old.id}?fields=id`, {
-      method: 'PATCH',
-      json: { trashed: true },
+  for (const old of files.slice(KEEP)) await trash(access, old.id);
+  return files[KEEP - 1]?.createdTime ?? null;
+}
+
+// ---------- Fotos de productos ----------
+// Each photo is a file of its own, readable in Drive: customers already see them without an
+// account, so they are not encrypted. Its random id, which changes with every new photo, tells
+// whether it is already there; one that has not changed is never sent again.
+type Photo = { branch: string; id: string; name: string };
+type Kept = {
+  id: string;
+  appProperties: { foto: string; mostrador_fotos: string; sin_uso?: string };
+};
+async function photosInUse() {
+  const photos = new Map<string, Photo>();
+  for (const b of (await pool.query('SELECT id,name FROM branches ORDER BY name')).rows)
+    await transaction(b.id, async (db) => {
+      for (const p of (
+        await db.query(
+          'SELECT photo_id,clave,description FROM products WHERE photo_id IS NOT NULL ORDER BY clave',
+        )
+      ).rows)
+        photos.set(p.photo_id, {
+          branch: b.id,
+          id: p.photo_id,
+          name: `${b.name} · ${p.clave} · ${p.description}.webp`,
+        });
     });
+  return photos;
+}
+async function photosInDrive(access: string) {
+  const kept: Kept[] = [];
+  let next: string | undefined;
+  do {
+    const query = new URLSearchParams({
+      q: "appProperties has { key='tipo' and value='foto-producto' } and trashed=false",
+      pageSize: '1000',
+      fields: 'nextPageToken,files(id,appProperties)',
+      ...(next ? { pageToken: next } : {}),
+    });
+    const page = await drive(access, `/drive/v3/files?${query}`);
+    kept.push(...page.files);
+    next = page.nextPageToken;
+  } while (next);
+  return kept;
+}
+async function photoFolder(access: string, instance: string, parent: string) {
+  const mark = `appProperties has { key='mostrador_carpeta' and value='${instance}' }`;
+  const query = new URLSearchParams({ q: `${mark} and trashed=false`, fields: 'files(id)' });
+  const { files } = await drive(access, `/drive/v3/files?${query}`);
+  if (files.length) return files[0].id as string;
+  const created = await drive(access, '/drive/v3/files?fields=id', {
+    method: 'POST',
+    json: {
+      name: 'Fotos de productos',
+      mimeType: 'application/vnd.google-apps.folder',
+      parents: [parent],
+      appProperties: { mostrador_carpeta: instance },
+    },
+  });
+  return created.id as string;
+}
+async function sendPhoto(access: () => Promise<string>, metadata: object, photo: Buffer) {
+  const boundary = randomUUID();
+  const body = Buffer.concat([
+    Buffer.from(
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
+        `--${boundary}\r\nContent-Type: image/webp\r\n\r\n`,
+    ),
+    photo,
+    Buffer.from(`\r\n--${boundary}--`),
+  ]);
+  for (let attempt = 1; ; attempt++) {
+    const response = await call(
+      `${google.api}/upload/drive/v3/files?uploadType=multipart&fields=id,md5Checksum`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${await access()}`,
+          'Content-Type': `multipart/related; boundary=${boundary}`,
+        },
+        body,
+      },
+    ).catch(() => null);
+    if (response?.ok) {
+      const saved: any = await response.json();
+      if (saved.md5Checksum === createHash('md5').update(photo).digest('hex')) return;
+      await trash(await access(), saved.id).catch(() => {});
+    } else if (response && response.status < 500 && response.status !== 429) {
+      // Google also says «too fast» with a 403.
+      const reason = (
+        (await response
+          .clone()
+          .json()
+          .catch(() => ({}))) as any
+      )?.error?.errors?.[0]?.reason;
+      if (!/rateLimitExceeded/i.test(reason ?? '')) throw await driveError(response);
+    }
+    if (attempt === 5)
+      throw new AppError('GOOGLE_UNREACHABLE', 'Se interrumpió el envío a Google Drive.', 502);
+    await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+  }
+}
+// Leaves Drive with every photo in use, and the server too: after recovering a database on a new
+// server, the photos it is missing come back from Drive. Returns how many are in Drive.
+async function syncPhotos(
+  access: () => Promise<string>,
+  instance: string,
+  root: string,
+  oldest: string | null,
+) {
+  const inDrive = await photosInDrive(await access()),
+    saved = new Map(inDrive.map((f) => [f.appProperties.foto, f.id]));
+  // Read after Drive's list, so that a photo changed in between is never taken as unused.
+  const inUse = await photosInUse();
+  const waiting = [...inUse.values()];
+  let parent: Promise<string> | undefined,
+    lost = 0;
+  const work = async () => {
+    for (let photo; (photo = waiting.shift());) {
+      const file = await readPhoto(photo.branch, photo.id),
+        copy = saved.get(photo.id);
+      if (file && !copy) {
+        parent ??= access().then((token) => photoFolder(token, instance, root));
+        await sendPhoto(
+          access,
+          {
+            name: photo.name,
+            parents: [await parent],
+            appProperties: { tipo: 'foto-producto', foto: photo.id, mostrador_fotos: instance },
+          },
+          file,
+        );
+      } else if (!file && copy) {
+        const response = await call(`${google.api}/drive/v3/files/${copy}?alt=media`, {
+          headers: { Authorization: `Bearer ${await access()}` },
+        });
+        if (!response.ok) throw await driveError(response);
+        await recoverPhoto(photo.branch, photo.id, Buffer.from(await response.arrayBuffer()));
+      } else if (!file) lost++;
+    }
+  };
+  const results = await Promise.allSettled([work(), work(), work()]);
+  for (const r of results) if (r.status === 'rejected') throw r.reason;
+  if (lost) console.error({ status: 'PRODUCT_PHOTOS_MISSING', count: lost });
+  // A photo that was replaced or removed stays while some backup that is kept may still name it.
+  for (const f of inDrive) {
+    if (f.appProperties.mostrador_fotos !== instance || inUse.has(f.appProperties.foto)) continue;
+    const since = f.appProperties.sin_uso;
+    if (!since)
+      await drive(await access(), `/drive/v3/files/${f.id}?fields=id`, {
+        method: 'PATCH',
+        json: { appProperties: { sin_uso: new Date().toISOString() } },
+      });
+    else if (oldest && since < oldest) await trash(await access(), f.id);
+  }
+  return inUse.size - lost;
+}
+// The database is already safe in Drive when this runs: a problem here is told apart from it.
+async function savePhotos(
+  run: string,
+  access: () => Promise<string>,
+  instance: string,
+  root: string,
+) {
+  await pool.query(
+    "UPDATE backup_runs SET photos_status='running',photos_at=now(),photos_error=NULL WHERE id=$1",
+    [run],
+  );
+  try {
+    const oldest = await prune(await access(), instance);
+    const total = await syncPhotos(access, instance, root, oldest);
+    await pool.query(
+      "UPDATE backup_runs SET photos_status='ok',photos_at=now(),photos_total=$2 WHERE id=$1",
+      [run, total],
+    );
+  } catch (error: any) {
+    const known = error instanceof AppError,
+      message = known ? error.message : 'No se pudieron leer las fotos del servidor.';
+    console.error({ status: 'PHOTOS_FAILED', code: error?.code ?? 'INTERNAL' });
+    await pool.query(
+      "UPDATE backup_runs SET photos_status='failed',photos_at=now(),photos_error=$2 WHERE id=$1",
+      [run, message],
+    );
+    await warn('photos', `Los datos sí se respaldaron, pero faltan fotos de productos. ${message}`);
+  }
 }
 
 // ---------- Cuándo toca ----------
@@ -245,7 +430,8 @@ export async function nextBackup(): Promise<Date | null> {
 }
 
 // ---------- Hacer un respaldo ----------
-async function perform(db: pg.PoolClient, run: string) {
+// Google's access lasts an hour and the first upload of every photo may take longer.
+async function openDrive() {
   assertConfigured();
   const s = (await pool.query('SELECT * FROM backup_settings WHERE id=1')).rows[0];
   assert(s.refresh_token, 'GOOGLE_NOT_CONNECTED', 'Conecta primero Google Drive.');
@@ -257,8 +443,20 @@ async function perform(db: pg.PoolClient, run: string) {
     );
   });
   const grant = { grant_type: 'refresh_token', refresh_token: refresh };
-  const access = (await tokens(grant)).access_token;
-  const parent = await folder(access, s.folder_id);
+  let token = '',
+    renew = 0;
+  const access = async () => {
+    if (Date.now() >= renew) {
+      token = (await tokens(grant)).access_token;
+      renew = Date.now() + 45 * 60_000;
+    }
+    return token;
+  };
+  const parent = await folder(await access(), s.folder_id);
+  return { key, access, parent, instance: s.instance_id as string };
+}
+async function perform(db: pg.PoolClient, run: string) {
+  const { key, access, parent, instance } = await openDrive();
   const dir = await mkdtemp(join(tmpdir(), 'mostrador-'));
   try {
     const path = join(dir, 'respaldo');
@@ -269,17 +467,14 @@ async function perform(db: pg.PoolClient, run: string) {
     const clock = `${String(Math.floor(now.minutes / 60)).padStart(2, '0')}${String(now.minutes % 60).padStart(2, '0')}`;
     const environment = process.env.RAILWAY_ENVIRONMENT_NAME;
     const name = `Mostrador ${environment && environment !== 'production' ? `(${environment}) ` : ''}${now.date} ${clock}.respaldo`;
-    const saved = await upload(access, path, made.size, {
+    const saved = await upload(await access(), path, made.size, {
       name,
       parents: [parent],
-      appProperties: { mostrador: s.instance_id },
+      appProperties: { mostrador: instance },
     });
     if (saved.md5Checksum !== made.md5 || Number(saved.size) !== made.size) {
       // A bad copy must not take the place of a good one among those that are kept.
-      await drive(access, `/drive/v3/files/${saved.id}?fields=id`, {
-        method: 'PATCH',
-        json: { trashed: true },
-      }).catch(() => {});
+      await trash(await access(), saved.id).catch(() => {});
       throw new AppError(
         'BACKUP_MISMATCH',
         'El archivo guardado en Google Drive no coincide con el respaldo.',
@@ -289,13 +484,10 @@ async function perform(db: pg.PoolClient, run: string) {
       `UPDATE backup_runs SET status='ok',finished_at=now(),file_name=$2,file_id=$3,size_bytes=$4,row_count=$5 WHERE id=$1`,
       [run, name, saved.id, made.size, made.rows],
     );
-    // The new backup is already safe: a problem tidying up must not mark it as failed.
-    await prune(access, s.instance_id).catch((e) =>
-      console.error({ status: 'BACKUP_PRUNE_FAILED', code: e.code }),
-    );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+  await savePhotos(run, access, instance, parent);
 }
 async function failed(run: string, error: any) {
   const known = error instanceof AppError;
@@ -307,21 +499,25 @@ async function failed(run: string, error: any) {
     `UPDATE backup_runs SET status='failed',finished_at=now(),error_code=$2,error_message=$3 WHERE id=$1`,
     [run, code, message],
   );
+  await warn('backup', `No se pudo guardar el respaldo en Google Drive. ${message}`);
+}
+// Once a day at most for each kind of problem.
+async function warn(kind: 'backup' | 'photos', message: string) {
   const today = localTime(new Date(), await zone()).date;
   for (const branch of await auditBranches(null))
     await transaction(branch, async (db) => {
       if (await alertsReady(db))
         await raise(db, branch, {
           kind: 'backup_failed',
-          key: `backup:${today}`,
+          key: `${kind}:${today}`,
           date: today,
-          message: `No se pudo guardar el respaldo en Google Drive. ${message}`,
+          message,
         });
     });
 }
 // One backup at a time, even while two versions of the API overlap in a deployment. Returns once
 // it has started; `done` settles when it ends and never rejects.
-export async function startBackup(kind: 'manual' | 'scheduled', actor: string | null) {
+export async function startBackup(kind: 'manual' | 'scheduled' | 'photos', actor: string | null) {
   const db = await pool.connect();
   let locked = false;
   const release = async () => {
@@ -340,6 +536,24 @@ export async function startBackup(kind: 'manual' | 'scheduled', actor: string | 
       `UPDATE backup_runs SET status='failed',finished_at=now(),error_code='BACKUP_INTERRUPTED',
          error_message='El servidor se reinició durante el respaldo.' WHERE status='running'`,
     );
+    if (kind === 'photos') {
+      const pending = await pendingPhotos();
+      if (!pending) {
+        await release();
+        return null;
+      }
+      const done = openDrive()
+        .then((o) => savePhotos(pending, o.access, o.instance, o.parent))
+        .catch(async (e) => {
+          await pool.query(
+            "UPDATE backup_runs SET photos_status='failed',photos_at=now(),photos_error=$2 WHERE id=$1",
+            [pending, e instanceof AppError ? e.message : 'No se pudieron guardar las fotos.'],
+          );
+        })
+        .catch(() => console.error({ status: 'BACKUP_RECORD_FAILED' }))
+        .finally(release);
+      return { id: pending, done };
+    }
     if (kind === 'scheduled') {
       const due = await nextBackup();
       if (!due || +due > Date.now()) {
@@ -367,6 +581,21 @@ export async function backupTick() {
   if (!(await ready())) return;
   const due = await nextBackup();
   if (due && +due <= Date.now()) await (await startBackup('scheduled', null))?.done;
+  else if (due && (await pendingPhotos())) await (await startBackup('photos', null))?.done;
+}
+// The last backup, when its photos did not finish: they are tried again an hour later, without
+// repeating the database.
+async function pendingPhotos(): Promise<string | null> {
+  return (
+    (
+      await pool.query(
+        `SELECT id FROM (SELECT r.* FROM backup_runs r,backup_settings s
+           WHERE r.status='ok' AND r.started_at>=s.connected_at ORDER BY r.started_at DESC LIMIT 1) r
+         WHERE photos_status IS DISTINCT FROM 'ok'
+           AND (photos_at IS NULL OR photos_at<now()-interval '1 hour')`,
+      )
+    ).rows[0]?.id ?? null
+  );
 }
 
 // ---------- Configuración › Respaldos ----------
@@ -389,7 +618,8 @@ backups.get('/backups', async (req, res) => {
   const s = (await pool.query('SELECT * FROM backup_settings WHERE id=1')).rows[0];
   const runs = (
     await pool.query(
-      `SELECT id,kind,status,started_at,finished_at,file_name,size_bytes::text,error_code,error_message
+      `SELECT id,kind,status,started_at,finished_at,file_name,size_bytes::text,error_code,error_message,
+         photos_status,photos_total,photos_error
        FROM backup_runs ORDER BY started_at DESC LIMIT 10`,
     )
   ).rows;

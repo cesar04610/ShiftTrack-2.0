@@ -11,7 +11,8 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Camera, Pencil, Plus, Trash2 } from 'lucide-react';
-import { ApiError, request } from './api';
+import { ApiError, request, uploadProductPhoto } from './api';
+import ProductPhoto, { useProductPhotos } from './ProductPhoto';
 import { pesos, useCatalog, wholesaleText } from './Sales';
 import { useBackButton } from './MobileSales';
 import type { ScanResult } from './BarcodeScanner';
@@ -152,6 +153,7 @@ export default function ProductList({
   onChanged: () => Promise<void>;
 }) {
   const { products, index } = useCatalog(branchId, catalogVersion);
+  const { photos, setPhoto } = useProductPhotos(branchId, online);
   const [query, setQuery] = useState(''),
     [category, setCategory] = useState(''),
     [department, setDepartment] = useState(''),
@@ -159,7 +161,12 @@ export default function ProductList({
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null),
-    [scanning, setScanning] = useState(false);
+    [scanning, setScanning] = useState(false),
+    [withPhoto, setWithPhoto] = useState(''),
+    // The photo of the open form, saved together with it: a new one, or the current one removed.
+    [newPhoto, setNewPhoto] = useState<Blob | null>(null),
+    [noPhoto, setNoPhoto] = useState(false),
+    [preparing, setPreparing] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null),
     title = useId(),
     searchId = useId();
@@ -173,13 +180,18 @@ export default function ProductList({
     [products],
   );
   const found = useMemo(() => {
-    if (!category && !department)
+    if (!category && !department && !withPhoto)
       return query.trim() ? index.search(query, ROWS) : (products || []).slice(0, ROWS);
     const list = query.trim() ? index.search(query, products?.length) : products || [];
     return list
-      .filter((p) => fits(p.category, category) && fits(p.department, department))
+      .filter(
+        (p) =>
+          fits(p.category, category) &&
+          fits(p.department, department) &&
+          (!withPhoto || (withPhoto === 'yes') === !!photos[p.id]),
+      )
       .slice(0, ROWS);
-  }, [index, products, query, category, department]);
+  }, [index, products, query, category, department, withPhoto, photos]);
   // In SICAR the category decides the department: choosing one that is in use brings its own.
   function chooseCategory(value: string) {
     const name = value.trim().toLowerCase(),
@@ -189,7 +201,12 @@ export default function ProductList({
   useBackButton(scanning, () => setScanning(false));
   useEffect(() => {
     if (editor && !dialog.current?.open) dialog.current?.showModal();
-    else if (!editor) dialog.current?.close();
+    else if (!editor) {
+      dialog.current?.close();
+      setNewPhoto(null);
+      setNoPhoto(false);
+      setPreparing(false);
+    }
   }, [editor]);
 
   function create(clave = '') {
@@ -274,10 +291,23 @@ export default function ProductList({
       setBusy(false);
     }
   }
-  async function finish(text: string) {
+  // The product is already saved: a photo that fails is told, and the product stays.
+  async function savePhoto(id: string) {
+    try {
+      if (newPhoto) setPhoto(id, (await uploadProductPhoto(branchId, id, newPhoto)).photo);
+      else if (noPhoto) {
+        await request(`/products/${id}/photo/delete`, { branch_id: branchId });
+        setPhoto(id, null);
+      }
+      return '';
+    } catch (e) {
+      return ` Pero la foto no se guardó: ${(e as Error).message} Ábrelo con Modificar para intentar de nuevo.`;
+    }
+  }
+  async function finish(text: string, problem = '') {
     setEditor(null);
     setQuery('');
-    setNotice({ ok: true, text });
+    setNotice({ ok: !problem, text: text + problem });
     await onChanged().catch(() => {});
   }
   async function send(path: string, body: object, done: (r: any) => string) {
@@ -285,7 +315,7 @@ export default function ProductList({
     setError('');
     try {
       const result = await request(path, { branch_id: branchId, ...body });
-      await finish(done(result));
+      await finish(done(result), editor?.mode === 'delete' ? '' : await savePhoto(result.id));
     } catch (e) {
       setError(
         e instanceof ApiError && e.code === 'NETWORK'
@@ -298,7 +328,7 @@ export default function ProductList({
   }
   function save(event: FormEvent) {
     event.preventDefault();
-    if (!editor || busy) return;
+    if (!editor || busy || preparing) return;
     const d = editor.draft,
       cost = d.base,
       price = parseAmount(d.prices[0].price || '0', 2),
@@ -406,6 +436,18 @@ export default function ProductList({
           department,
           setDepartment,
         )}
+        <div className="field product-filter">
+          <label htmlFor={`${searchId}-photo`}>Foto</label>
+          <select
+            id={`${searchId}-photo`}
+            value={withPhoto}
+            onChange={(e) => setWithPhoto(e.target.value)}
+          >
+            <option value="">Todas</option>
+            <option value="no">Sin foto</option>
+            <option value="yes">Con foto</option>
+          </select>
+        </div>
         <button
           type="button"
           className="secondary"
@@ -439,6 +481,7 @@ export default function ProductList({
           <table>
             <thead>
               <tr>
+                <th>Foto</th>
                 <th>Clave</th>
                 <th>Clave alterna</th>
                 <th>Descripción</th>
@@ -452,6 +495,18 @@ export default function ProductList({
             <tbody>
               {found.map((p) => (
                 <tr key={p.id}>
+                  <td>
+                    {photos[p.id] ? (
+                      <img
+                        className="product-thumb"
+                        src={`${photos[p.id]}/small`}
+                        alt=""
+                        loading="lazy"
+                      />
+                    ) : (
+                      '—'
+                    )}
+                  </td>
                   <td>{p.clave}</td>
                   <td>{p.alt || '—'}</td>
                   <td>{p.description}</td>
@@ -521,6 +576,14 @@ export default function ProductList({
         {editor && editor.mode !== 'delete' && d && (
           <form id={`${title}-form`} className="product-form" onSubmit={save} noValidate>
             <h2 id={title}>{editor.mode === 'new' ? 'Nuevo producto' : 'Modificar producto'}</h2>
+            <ProductPhoto
+              saved={editor.mode === 'edit' && !noPhoto ? (photos[editor.saved.id] ?? null) : null}
+              value={newPhoto}
+              disabled={busy}
+              onChange={setNewPhoto}
+              onRemove={() => setNoPhoto(true)}
+              onBusy={setPreparing}
+            />
             <label>
               Clave o código de barras
               <input
@@ -745,7 +808,12 @@ export default function ProductList({
               {busy ? 'Eliminando…' : 'Sí, eliminar'}
             </button>
           ) : (
-            <button type="submit" form={`${title}-form`} className="primary" disabled={busy}>
+            <button
+              type="submit"
+              form={`${title}-form`}
+              className="primary"
+              disabled={busy || preparing}
+            >
               {busy ? 'Guardando…' : 'Guardar'}
             </button>
           )}

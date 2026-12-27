@@ -174,6 +174,8 @@ export const auditActions: Record<string, string> = {
   'product.create': 'Producto dado de alta',
   'product.update': 'Producto modificado',
   'product.delete': 'Producto eliminado',
+  'product.photo': 'Foto de producto guardada',
+  'product.photo.delete': 'Foto de producto quitada',
   'ticket.capture.products': 'Productos y precios desde captura de ticket',
   'supplier.ticket.create': 'Ticket de compra',
   'supplier.ticket.void': 'Ticket anulado',

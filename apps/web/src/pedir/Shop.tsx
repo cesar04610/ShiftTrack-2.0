@@ -85,6 +85,42 @@ export function Stepper({
   );
 }
 
+// What the customer is buying. Touching it shows it large.
+export function Photo({ offer }: { offer: Offer }) {
+  const [failed, setFailed] = useState(false),
+    dialog = useRef<HTMLDialogElement>(null),
+    [large, setLarge] = useState(false);
+  if (!offer.photo || failed) return null;
+  return (
+    <>
+      <button
+        type="button"
+        className="photo"
+        aria-label={`Ver foto de ${offer.description}`}
+        onClick={() => {
+          setLarge(true);
+          dialog.current?.showModal();
+        }}
+      >
+        <img src={`${offer.photo}/small`} alt="" loading="lazy" onError={() => setFailed(true)} />
+      </button>
+      <dialog
+        ref={dialog}
+        className="photo-large"
+        aria-label={offer.description}
+        onClick={() => dialog.current?.close()}
+        onClose={() => setLarge(false)}
+      >
+        {large && <img src={offer.photo} alt={offer.description} />}
+        <p>{offer.description}</p>
+        <button type="button" className="main">
+          Cerrar
+        </button>
+      </dialog>
+    </>
+  );
+}
+
 export default function Shop({ slug }: { slug: string }) {
   const key = (name: string) => `mostrador-pedidos-${slug}-${name}`;
   const [store, setStore] = useState<StoreInfo | null>(null),
@@ -293,6 +329,7 @@ export default function Shop({ slug }: { slug: string }) {
                 <ul>
                   {cart.map((l) => (
                     <li key={l.offer.id}>
+                      <Photo offer={l.offer} />
                       <div>
                         <strong>{l.offer.description}</strong>
                         <span>
@@ -397,6 +434,7 @@ function AskResult({
               const milli = quantity(o.id);
               return (
                 <li key={o.id} className={o.available === 'no' ? 'out' : ''}>
+                  <Photo offer={o} />
                   <div>
                     <strong>{o.description}</strong>
                     <span>
@@ -565,6 +603,7 @@ function Checkout({
             <ul className="cart" aria-label="Productos de tu pedido">
               {cart.map((l) => (
                 <li key={l.offer.id}>
+                  <Photo offer={l.offer} />
                   <div>
                     <strong>{l.offer.description}</strong>
                     <span>

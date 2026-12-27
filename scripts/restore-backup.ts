@@ -23,7 +23,9 @@ try {
       console.table(counts);
       if (Object.keys(skipped).length)
         console.warn('SIN RESTAURAR, la tabla no existe en esta versión (filas):', skipped);
-      console.log('Restauración terminada. Las fotografías no forman parte del respaldo.');
+      console.log(
+        'Restauración terminada. Las fotos de productos vuelven solas de Drive al conectarlo; las de tareas y tickets no se respaldan.',
+      );
     } finally {
       await db.end();
     }

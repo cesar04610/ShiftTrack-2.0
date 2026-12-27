@@ -1,10 +1,11 @@
 import { schedules } from './schedules.js';
 import { writeAudit } from './audit-detail.js';
 import express from 'express';
+import compression from 'compression';
 import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
 import { randomUUID, randomBytes } from 'node:crypto';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import argon2 from 'argon2';
 import { z } from 'zod';
 import { pool, context, transaction, admin, owner, verifyRuntimeRole, isTemporary } from './db.js';
@@ -40,6 +41,7 @@ import { modules } from './modules.js';
 import { supplierImport } from './supplier-import.js';
 import { sales, salesSnapshot } from './sales.js';
 import { products } from './products.js';
+import { productPhotos } from './product-photos.js';
 import { inventory } from './inventory.js';
 import { ticketCapture } from './ticket-capture.js';
 import { media, purgeExpiredMedia } from './media.js';
@@ -48,11 +50,20 @@ import { alertsReady } from './alerts.js';
 import { assignSetupTasks, setupReady, taskSetup } from './task-setup.js';
 import { prepareMediaStorage } from './storage.js';
 export const app = express();
+// Text travels compressed: the refresh of the screen, which each open window asks for every 30
+// seconds, takes about a seventh. The conversation with an AI may be a stream and is left as it is.
+app.use(
+  compression({
+    filter: (req, res) => !req.path.startsWith('/mcp') && compression.filter(req, res),
+  }),
+);
 app.use(
   helmet({
     contentSecurityPolicy: {
       directives: {
         connectSrc: ["'self'"],
+        // The model that removes the background of product photos is WebAssembly.
+        scriptSrc: ["'self'", "'wasm-unsafe-eval'"],
         frameSrc: ["'none'"],
         imgSrc: ["'self'", 'data:', 'blob:'],
       },
@@ -768,7 +779,7 @@ app.get('/api/v1/snapshot', async (req, res) => {
       // Who is working right now and at which register, for the dashboard.
       result.occupied_registers = (
         await db.query(
-          'SELECT l.register_number,l.user_id FROM register_leases l JOIN auth_sessions s ON s.token_hash=l.session_hash AND (s.expires_at IS NULL OR s.expires_at>now())',
+          'SELECT l.register_number,l.user_id FROM register_leases l JOIN auth_sessions s ON s.token_hash=l.session_hash AND (s.expires_at IS NULL OR s.expires_at>now()) ORDER BY l.register_number',
         )
       ).rows;
       // The screen asks for its pages online; the snapshot keeps the 10 newest for offline use
@@ -1315,6 +1326,7 @@ app.use('/api/v1/public', publicDelivery);
 app.use('/api/v1', delivery);
 app.use('/api/v1/suppliers/import', supplierImport);
 app.use('/api/v1', sales);
+app.use('/api/v1', productPhotos);
 app.use('/api/v1', products);
 app.use('/api/v1', inventory);
 app.use('/api/v1', ticketCapture);
@@ -1330,11 +1342,32 @@ if (process.env.WEB_DIST_DIR) {
   app.use('/api', (_req, res) =>
     res.status(404).json({ code: 'NOT_FOUND', message: 'Ruta API no encontrada.' }),
   );
+  // What removes the background of a photo: large files, sent compressed and kept by the browser.
+  app.get('/assets/:file', (req, res, next) => {
+    const { file } = req.params;
+    if (!/^[\w.-]+\.(wasm|onnx)$/.test(file)) return next();
+    const packed = !!req.acceptsEncodings('gzip');
+    res.setHeader('Vary', 'Accept-Encoding');
+    if (packed) res.setHeader('Content-Encoding', 'gzip');
+    res.type(file.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream');
+    res.sendFile(
+      resolve(webDir, 'assets', packed ? `${file}.gz` : file),
+      { maxAge: '365d', immutable: true },
+      (err) => {
+        if (!err || res.headersSent) return;
+        res.removeHeader('Content-Encoding');
+        next();
+      },
+    );
+  });
   app.use(
     express.static(webDir, {
       setHeaders(res, path) {
         if (path.endsWith('/sw.js') || path.endsWith('.html'))
           res.setHeader('Cache-Control', 'no-cache');
+        // Their name changes with their content.
+        else if (dirname(path) === resolve(webDir, 'assets'))
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
       },
     }),
   );

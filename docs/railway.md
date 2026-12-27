@@ -14,7 +14,7 @@ La aplicación utiliza Railway y PostgreSQL.
 
 ## Imagen y variables
 
-Railway tiene configurado `dockerfilePath=infra/Dockerfile` mediante su API. Los archivos `railway.json` y la selección de Config as Code están obsoletos y se retiraron del repositorio. La misma imagen contiene frontend PWA y API, sirve ambas en el puerto `PORT` que inyecta Railway y comprueba `/api/v1/health`. API y fotografías requieren autenticación para sus rutas privadas; la carpeta del volumen nunca se publica como archivos estáticos.
+Railway tiene configurado `dockerfilePath=infra/Dockerfile` mediante su API. Los archivos `railway.json` y la selección de Config as Code están obsoletos y se retiraron del repositorio. La misma imagen contiene frontend PWA y API, sirve ambas en el puerto `PORT` que inyecta Railway y comprueba `/api/v1/health`. API y fotografías requieren autenticación para sus rutas privadas; la carpeta del volumen nunca se publica como archivos estáticos. Solo las fotos de productos se leen sin sesión (`/api/v1/product-photos/...`), porque las ven los clientes; están en su propia carpeta, separada de las evidencias.
 
 Variables runtime:
 
@@ -57,6 +57,24 @@ El servicio `ShiftTrack-Worker` usa la misma imagen con `node dist/apps/api/src/
 
 Después del despliegue: comprobar HTTPS, salud SQL, login/logout, roles, evidencia privada y recarga/relevo offline. Configurar respaldos de SQL y del volumen, verificar restauración y completar aceptación operativa antes de usar dinero real. Un volumen persistente no sustituye un respaldo.
 
+### Consumo medido (4 al 27 de diciembre de 2026)
+
+Precios de Railway: memoria 10 USD por GB al mes, CPU 20 USD por vCPU al mes, volumen 0.15 USD por GB al mes y tráfico de salida 0.05 USD por GB. En producción, en esos 23 días:
+
+| Concepto                | Consumo                           | Costo aproximado |
+| ----------------------- | --------------------------------- | ---------------- |
+| Tráfico de salida (API) | 25.6 GB                           | 1.28 USD         |
+| Memoria de PostgreSQL   | 115 MB en promedio (160 al final) | 0.88 USD         |
+| Memoria de la API       | 103 MB en promedio                | 0.79 USD         |
+| CPU de los tres         | 2.2 horas de vCPU                 | 0.06 USD         |
+| Worker                  | casi nada                         | 0.00 USD         |
+
+Casi todo el tráfico era `/api/v1/snapshot`: las cajas seguían con una versión anterior de la aplicación, que lo descarga completo y también con la ventana oculta. Por eso:
+
+- La API comprime sus respuestas y los archivos de la aplicación, menos `/mcp`.
+- Una versión nueva entra sola en la pantalla de inicio de sesión tras 20 segundos sin tocar nada, si nadie tiene la sesión abierta en otra ventana de ese navegador. Cada ventana busca versiones cada hora. No hay que recargar a mano ni se interrumpe a un cajero.
+- Una versión publicada antes de este cambio no se actualiza sola: hay que cerrar una vez todas las ventanas de Mostrador en ese equipo.
+
 ## Entorno de pruebas
 
 El proyecto tiene dos entornos: `production` (`c27e9244-2c82-4eb3-ae4f-b40226b00b0f`) y `pruebas` (`6b54739b-8b34-44d1-aa26-5d928bae8780`, creado el 20 de noviembre de 2026). `pruebas` tiene los mismos tres servicios (API, worker y PostgreSQL) con su propia base, sus propios volúmenes y su propia dirección: `https://shifttrack-20-pruebas-f32470a1.up.railway.app`. No comparte datos ni contraseñas con producción: la base y el rol `shifttrack_app` de `pruebas` tienen contraseñas distintas.
@@ -86,7 +104,8 @@ La API guarda en el Google Drive del dueño una copia cifrada de la base complet
 - **Permiso de Google:** crear el cliente en modo **Personal** (`https://console.cloud.google.com/auth/overview/personal`): solo puede usarlo la cuenta que lo crea, no pide verificación y su permiso no vence a los 7 días. Si se usa el modo Externo, publicar la aplicación («En producción») por ese vencimiento. Activar **Google Drive API** en el mismo proyecto. Redireccionamiento: `https://<dominio>/api/v1/backups/google/callback`. El alcance es `drive.file`: Mostrador solo ve los archivos que crea.
 - **Frecuencia:** cada semana (inicial), 15 días, mes o apagados. El primero se hace al conectar; los siguientes, a las 04:00 de la primera sucursal activa. Si falla, reintenta tras 1, 2, 4… horas (máximo un día) y avisa en Notificaciones una vez al día.
 - **Retención:** los últimos 8 respaldos correctos; los anteriores van a la papelera de Drive. Para conservar uno, hacer una copia en Drive.
-- **Contenido:** todas las tablas, incluidos usuarios con sus contraseñas en hash y la clave de firma del servidor. No incluye fotografías, sesiones, reservas de caja ni la conexión con Google. Cada archivo se lee de vuelta antes de enviarlo y se compara la huella MD5 que devuelve Drive.
+- **Contenido:** todas las tablas, incluidos usuarios con sus contraseñas en hash y la clave de firma del servidor. No incluye las fotografías de tareas y tickets, sesiones, reservas de caja ni la conexión con Google. Cada archivo se lee de vuelta antes de enviarlo y se compara la huella MD5 que devuelve Drive.
+- **Fotos de productos:** después de cada respaldo, en la carpeta **Fotos de productos** de Drive, como imágenes normales sin cifrar (los clientes ya las ven sin cuenta) con sucursal, clave y descripción en el nombre. Una foto que ya está en Drive no se vuelve a subir. Una que se cambió o se quitó se conserva hasta que ninguno de los 8 respaldos guardados pueda usarla y luego va a la papelera. Si las fotos fallan, los datos quedan respaldados; se avisa y se reintentan solo las fotos cada hora. La tienda siempre las muestra desde su servidor, no desde Drive.
 - **Cambiar la clave de cifrado:** exige volver a conectar Google Drive. Los archivos anteriores siguen necesitando la clave anterior.
 
 **Recuperar un respaldo.** Siempre en una base nueva y vacía; nunca sobre la de producción. El programa la rechaza si ya tiene datos y, ante cualquier error, la deja como estaba. Descargar el archivo de Drive y, desde este repositorio con las dependencias instaladas y las variables definidas sin escribirlas en el historial:
@@ -94,7 +113,7 @@ La API guarda en el Google Drive del dueño una copia cifrada de la base complet
 1. Comprobar el archivo y la clave: `npm run backup:restore -- archivo.respaldo --comprobar` (usa `BACKUP_ENCRYPTION_KEY`).
 2. Aplicar las migraciones de una versión igual o más nueva: `npx tsx scripts/migrate.ts` con `MIGRATION_DATABASE_URL` de la base nueva.
 3. Restaurar: `npm run backup:restore -- archivo.respaldo` con `RESTORE_DATABASE_URL` del usuario propietario de la base nueva y `BACKUP_ENCRYPTION_KEY`.
-4. Preparar el rol restringido con `provision` antes de apuntar la aplicación a esa base, y volver a conectar Google Drive.
+4. Preparar el rol restringido con `provision` antes de apuntar la aplicación a esa base, y volver a conectar Google Drive **con el mismo cliente de Google**. Las fotos de productos que falten en el servidor nuevo se bajan solas de Drive en el siguiente respaldo.
 
 ### Railway
 
@@ -136,6 +155,8 @@ La API de Railway rechazó `volumeInstanceBackupScheduleUpdate` con «Not Author
 | 031       | Ubicación opcional del cliente en el pedido (`delivery_orders.latitude`, `longitude`, `location_accuracy_m`).                                                |
 | 032       | Índices por sucursal y fecha para Métricas, Reportes y la actualización de pantalla; no cambia datos.                                                        |
 | 033       | Respaldos en Google Drive (`backup_settings`, `backup_runs`, `backup_oauth_states`) y aviso `backup_failed`.                                                 |
+| 034       | Foto del producto (`products.photo_id`); el archivo está en el volumen, en `media/products/<sucursal>`.                                                      |
+| 035       | Fotos de productos en Google Drive: resultado en cada respaldo (`backup_runs.photos_*`).                                                                     |
 
 **Permisos de tablas nuevas:** `provision.js` aplica `infra/runtime-role.sql` después de migrar, pero el pre-deploy automático (`migrate.js`) no lo hace. Una migración que cree tablas debe otorgar sus permisos a `shifttrack_app` con el bloque condicional de las migraciones 006, 010 y 014 (`IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='shifttrack_app')`). La 016 otorga además `DELETE` sobre `tasks`. Si la tabla necesita `DELETE`, agrégala también a `infra/runtime-role.sql` y a la lista local de `scripts/migrate.ts`.
 

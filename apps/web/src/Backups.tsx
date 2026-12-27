@@ -11,6 +11,9 @@ type Run = {
   file_name: string | null;
   size_bytes: string | null;
   error_message: string | null;
+  photos_status: 'running' | 'ok' | 'failed' | null;
+  photos_total: number | null;
+  photos_error: string | null;
 };
 type State = {
   missing: string[];
@@ -58,7 +61,7 @@ export default function Backups({
   useEffect(() => {
     if (online) load().catch(onError);
   }, [online]);
-  const running = data?.runs[0]?.status === 'running';
+  const running = data?.runs[0]?.status === 'running' || data?.runs[0]?.photos_status === 'running';
   // While a backup runs, and when coming back from Google's tab, the card updates by itself.
   useEffect(() => {
     if (!running || !online) return;
@@ -111,8 +114,8 @@ export default function Backups({
       <div className="card-title">
         <h2>Respaldos en Google Drive</h2>
         <p>
-          Una copia cifrada de los datos de <strong>todas las sucursales</strong>. No incluye las
-          fotografías.
+          Una copia cifrada de los datos de <strong>todas las sucursales</strong> y las fotos de
+          productos. No incluye las fotos de tareas ni de tickets.
         </p>
       </div>
       {!online ? (
@@ -139,6 +142,12 @@ export default function Backups({
               <TriangleAlert size={16} /> El último intento falló: {last.error_message}
             </div>
           )}
+          {last?.photos_status === 'failed' && (
+            <div className="notice" role="alert">
+              <TriangleAlert size={16} /> Los datos sí se respaldaron, pero faltan fotos de
+              productos: {last.photos_error} Se intentará de nuevo en una hora.
+            </div>
+          )}
           {data.connected ? (
             <>
               <ul className="ai-list">
@@ -153,7 +162,9 @@ export default function Backups({
                     </small>
                     <small>
                       {running
-                        ? 'Haciendo un respaldo…'
+                        ? last?.photos_status === 'running'
+                          ? 'Guardando las fotos de productos…'
+                          : 'Haciendo un respaldo…'
                         : data.next_at
                           ? `Siguiente: ${+new Date(data.next_at) <= Date.now() ? 'en unos minutos' : when(data.next_at)}`
                           : 'Respaldos automáticos apagados'}
@@ -249,6 +260,8 @@ export default function Backups({
                       <small>
                         {when(r.started_at)} · {r.kind === 'manual' ? 'manual' : 'automático'}
                         {r.size_bytes && ` · ${size(r.size_bytes)}`}
+                        {!!r.photos_total &&
+                          ` · ${r.photos_total} ${r.photos_total === 1 ? 'foto' : 'fotos'} de productos`}
                       </small>
                     </div>
                   </li>

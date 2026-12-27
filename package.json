@@ -30,6 +30,7 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "@zxing/library": "0.23.0",
     "argon2": "0.45.1",
+    "compression": "1.8.2",
     "dexie": "4.4.6",
     "exceljs": "4.4.0",
     "express": "5.2.1",
@@ -45,6 +46,7 @@
   },
   "devDependencies": {
     "@playwright/test": "1.63.0",
+    "@types/compression": "1.8.1",
     "@types/express": "5.0.6",
     "@types/node": "26.6.4",
     "@types/pg": "8.23.1",
@@ -52,6 +54,7 @@
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.1.1",
     "concurrently": "10.0.5",
+    "onnxruntime-web": "1.31.1",
     "prettier": "3.9.9",
     "tsx": "4.23.15",
     "typescript": "7.0.2",

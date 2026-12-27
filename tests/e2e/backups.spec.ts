@@ -66,12 +66,16 @@ test('el dueño ve qué falta, elige la frecuencia y respalda; un administrador 
         file_name: 'Mostrador 2030-01-01 0400.respaldo',
         size_bytes: '2500000',
         error_message: null,
+        photos_status: 'ok',
+        photos_total: 12,
+        photos_error: null,
       },
     ],
   });
   // Coming back from Google's tab refreshes the card.
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(card).toContainText('dueno@example.com');
+  await expect(card).toContainText('12 fotos de productos');
   await card.getByLabel('Frecuencia').selectOption('biweekly');
   await expect(card.getByLabel('Frecuencia')).toHaveValue('biweekly');
   await card.getByRole('button', { name: 'Respaldar ahora' }).click();

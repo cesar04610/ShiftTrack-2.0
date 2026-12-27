@@ -8,6 +8,8 @@ export type Offer = {
   wholesale: [number, number][];
   available: 'yes' | 'ask' | 'no';
   max_milli: number;
+  // Missing in a cart saved before photos existed.
+  photo?: string | null;
 };
 export type StoreInfo = {
   enabled: boolean;
