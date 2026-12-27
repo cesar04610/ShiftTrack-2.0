@@ -26,7 +26,7 @@ Los pedidos a domicilio y la importación de existencias de SICAR (migraciones 0
 
 Las fotos de productos (migración 034) se probaron en Chromium con teléfono emulado y con 16 fotos reales de productos mexicanos y extranjeros de Open Food Facts: 11 se recortaron solas y 5, de productos incompletos u oscuros, quedaron con fondo como se espera. Quitar el fondo tardó unos 2 segundos por foto en una computadora; falta medirlo en teléfonos sencillos y en iPhone, donde se calcula que tardará más. Si el equipo no puede hacerlo en 90 segundos, la foto se guarda con su fondo. El modelo es U²-Netp (Apache 2.0) con ONNX Runtime Web (MIT); ambas licencias permiten uso comercial. Las fotos están en el volumen y se copian a Google Drive con cada respaldo (migración 035).
 
-Recoger en la tienda (migración 037) está construido y probado en el servidor y en Chromium, sin publicar. El asistente de voz todavía no lo ofrece.
+Recoger en la tienda (migración 037) y las respuestas del asistente están publicados desde el 27 de diciembre de 2026.
 
 El pago en línea con Clip (migración 038, `apps/api/src/clip.ts`) está construido y sin publicar. Se probó en el servidor y en Chromium contra un Clip simulado; **falta probarlo con claves de prueba de una cuenta real de Clip antes de activarlo**. La documentación de Clip no se pudo abrir desde el entorno de desarrollo: los campos de `/v2/checkout`, los estados y el vencimiento (`expires_at`) se tomaron de integraciones públicas y hay que confirmarlos. Las devoluciones se hacen a mano en Clip.
 

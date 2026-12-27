@@ -142,6 +142,10 @@ export default function Shop({ slug }: { slug: string }) {
     [asks, setAsks] = useState<Ask[] | null>(null),
     [talk, setTalk] = useState<Talk>(newTalk),
     [byHand, setByHand] = useState(false),
+    // Said to the assistant or written with the address: what to bring change for.
+    [paysWith, setPaysWith] = useState(''),
+    // Another number is another purchase: the conversation of the one before stops.
+    [purchase, setPurchase] = useState(0),
     // Comes for it, instead of having it delivered.
     [pickup, setPickup] = useState(false),
     [busy, setBusy] = useState(false),
@@ -173,6 +177,8 @@ export default function Shop({ slug }: { slug: string }) {
     const lines: CartLine[] = read(key('cart'), []);
     if (!lines.length) return '';
     const { products } = await call(slug, '/quote', { product_ids: lines.map((l) => l.offer.id) });
+    // Cancelled while the prices were on their way.
+    if (!read<CartLine[]>(key('cart'), []).length) return '';
     const now = new Map<string, Offer>(products.map((p: Offer) => [p.id, p]));
     const notes: string[] = [];
     const next = lines.flatMap((l) => {
@@ -201,6 +207,26 @@ export default function Shop({ slug }: { slug: string }) {
           : [...lines, { offer, milli }],
     );
   }
+  // Sent or cancelled, the next purchase starts from nothing.
+  function clear() {
+    setCart([]);
+    setAsks(null);
+    setTalk(newTalk);
+    setPaysWith('');
+    setPickup(false);
+    setByHand(false);
+    setText('');
+    setError('');
+    setPurchase((n) => n + 1);
+  }
+  function cancel() {
+    // The next order is not a retry of this one.
+    write(key('sending'), null);
+    clear();
+    setView('shop');
+  }
+  // It was sent, but the connection failed before the store answered.
+  const unsure = () => !!read(key('sending'), null);
   async function search(words: string) {
     if (!words.trim() || busy) return;
     setBusy(true);
@@ -265,6 +291,8 @@ export default function Shop({ slug }: { slug: string }) {
         put={put}
         refresh={refresh}
         storageKey={key}
+        paysWith={paysWith}
+        setPaysWith={setPaysWith}
         pickup={pickup}
         setPickup={setPickup}
         onBack={() => setView('shop')}
@@ -274,14 +302,10 @@ export default function Shop({ slug }: { slug: string }) {
             { token, number: order.number, at: order.created_at },
           ]);
           write(key('seen'), false);
-          setCart([]);
-          setAsks(null);
-          setTalk(newTalk);
-          setPickup(false);
-          setByHand(false);
-          setText('');
+          clear();
           setView({ token });
         }}
+        onCancel={cancel}
       />
     );
   const total = cart.reduce((sum, l) => sum + amountOf(l.offer, l.milli), 0);
@@ -321,11 +345,14 @@ export default function Shop({ slug }: { slug: string }) {
         {store.assistant && !byHand ? (
           <>
             <Assistant
+              key={purchase}
               slug={slug}
               talk={talk}
               setTalk={setTalk}
               cart={cart}
               onChange={put}
+              onPickup={setPickup}
+              onPaysWith={(pesos) => setPaysWith(pesos ? String(pesos) : '')}
               onFail={(words) => {
                 setByHand(true);
                 setText(words);
@@ -393,6 +420,7 @@ export default function Shop({ slug }: { slug: string }) {
             <AskResult key={`${i}-${ask.text}`} ask={ask} quantity={quantity} put={put} />
           ))}
         </div>
+        {cart.length > 0 && <CancelCart unsure={unsure} onCancel={cancel} />}
       </main>
       {cart.length > 0 && (
         <div className="cart-bar">
@@ -484,6 +512,30 @@ function AskResult({
   );
 }
 
+// Leaves the purchase before sending it. It asks first: the whole order is lost.
+function CancelCart({ unsure, onCancel }: { unsure: () => boolean; onCancel: () => void }) {
+  const [asking, setAsking] = useState(false);
+  return asking ? (
+    <div className="confirm">
+      <span>
+        {unsure()
+          ? 'Tu pedido pudo haber llegado a la tienda. Si cancelas aquí, llama también para avisar. ¿Cancelar?'
+          : '¿Cancelar y quitar todos los productos?'}
+      </span>
+      <button type="button" className="danger" onClick={onCancel}>
+        Sí, cancelar
+      </button>
+      <button type="button" onClick={() => setAsking(false)}>
+        No
+      </button>
+    </div>
+  ) : (
+    <button type="button" className="more" onClick={() => setAsking(true)}>
+      Cancelar pedido
+    </button>
+  );
+}
+
 function Checkout({
   slug,
   store,
@@ -491,10 +543,13 @@ function Checkout({
   put,
   refresh,
   storageKey,
+  paysWith,
+  setPaysWith,
   pickup,
   setPickup,
   onBack,
   onSent,
+  onCancel,
 }: {
   slug: string;
   store: StoreInfo;
@@ -502,10 +557,13 @@ function Checkout({
   put: (offer: Offer, milli: number) => void;
   refresh: () => Promise<string>;
   storageKey: (name: string) => string;
+  paysWith: string;
+  setPaysWith: (pesos: string) => void;
   pickup: boolean;
   setPickup: (pickup: boolean) => void;
   onBack: () => void;
   onSent: (token: string, order: Order) => void;
+  onCancel: () => void;
 }) {
   const [profile, setProfile] = useState<Profile>(() => ({
       ...blank,
@@ -514,7 +572,6 @@ function Checkout({
     [remembered] = useState(profile.location),
     [note, setNote] = useState(''),
     [payment, setPayment] = useState<Order['payment']>('cash'),
-    [paysWith, setPaysWith] = useState(''),
     [busy, setBusy] = useState(false),
     [notice, setNotice] = useState(''),
     [error, setError] = useState('');
@@ -837,6 +894,9 @@ function Checkout({
                   ? 'Enviar pedido y pagar'
                   : 'Enviar pedido a la tienda'}
             </button>
+            {!busy && (
+              <CancelCart unsure={() => !!read(storageKey('sending'), null)} onCancel={onCancel} />
+            )}
             <details className="privacy">
               <summary>Al enviar aceptas el aviso de privacidad</summary>
               <p>{store.privacy_notice}</p>

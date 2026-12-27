@@ -115,6 +115,51 @@ function isOpen(s: Settings, at = new Date()) {
   );
 }
 
+const DAY_NAMES = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+// What the assistant may answer about the store. It comes from the same settings that the order
+// is checked against, so that it never promises what the page would then refuse.
+function storeFacts(s: Settings) {
+  const online = s.online && clipOn();
+  const call = s.phone ? `llamar a la tienda al ${s.phone}` : 'llamar a la tienda';
+  const pesos = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+  const days =
+    s.weekdays.length === 7 ? 'todos los días' : s.weekdays.map((d) => DAY_NAMES[d]).join(', ');
+  const now = s.paused
+    ? 'los pedidos están en pausa'
+    : isOpen(s)
+      ? 'está abierto'
+      : 'está cerrado y no se puede enviar el pedido';
+  const areas = s.colonies.map((c) => `${c.name} (${c.fee_cents ? pesos(c.fee_cents) : 'gratis'})`);
+  return [
+    `Formas de pago a domicilio: ${s.card ? 'efectivo o tarjeta' : 'efectivo'}, al recibir el pedido. También por transferencia: el cliente le pide el número de cuenta a la persona que le entrega.`,
+    ...(online
+      ? [
+          'Pago en línea: sí, con tarjeta y sin comisión. Se elige «En línea» en «Ver mi pedido» y se paga en la página de Clip. Si lleva productos por kilo, se paga cuando el pedido está listo.',
+        ]
+      : []),
+    `Horario de pedidos: de ${s.opens} a ${s.closes}, ${days}. En este momento ${now}.`,
+    `Colonias a las que se entrega y costo de envío: ${areas.join(', ') || 'sin definir'}.`,
+    s.min_order_cents
+      ? `Pedido mínimo: ${pesos(s.min_order_cents)} en productos, sin contar el envío.`
+      : 'Pedido mínimo: no hay.',
+    ...(s.phone ? [`Teléfono de la tienda: ${s.phone}.`] : []),
+    // What the owner answered; it is the same in every store.
+    `Tiempo de entrega: aproximadamente 20 minutos. Si tarda más, el cliente puede ${call} para preguntar por su pedido.`,
+    'Cambio: si paga en efectivo con un billete grande, se anota en el pedido y le llevan cambio.',
+    ...(s.card ? ['Comisión por pagar con tarjeta: no se cobra.'] : []),
+    'Precios: son los mismos que en la tienda.',
+    `Promociones: sí hay; para conocerlas puede ${call}.`,
+    'Factura: por el momento no se da factura.',
+    `Cambiar o cancelar un pedido ya enviado: tiene que ${call} para que lo haga un empleado. Antes de enviarlo, lo cambia aquí mismo o toca «Cancelar pedido».${online ? ' Uno que ya pagó en línea se cancela solo llamando a la tienda.' : ''}`,
+    'Pedir para más tarde u otro día: no se programan pedidos; en cuanto se envía, se prepara para llevarlo o para que pase por él ese mismo día.',
+    `Recoger en la tienda: sí se puede; se elige «Paso a recogerlo» en «Ver mi pedido». Se prepara en cuanto lo envía y puede pasar ese mismo día, en el horario de la tienda. No tiene costo de envío ni pedido mínimo. Paga en la tienda, en efectivo o con tarjeta${online ? ', o en línea desde que lo pide' : ''}. Si no pasa ese día${online ? ' y no lo ha pagado' : ''}, el pedido se cancela solo.`,
+    'Colonia que no está en la lista: lo sentimos, no podemos enviar a esa colonia.',
+    'Si falta un producto del pedido: la tienda le llama al teléfono que dejó en sus datos para avisarle y preguntarle si quiere otro.',
+    `Si el pedido llega mal o equivocado: puede ${call} y una persona irá a corregirlo.`,
+    'Cerveza y cigarros: no se venden en línea, ni a domicilio ni para recoger. Solo se compran en la tienda, y ahí se pide identificación.',
+  ];
+}
+
 // The products offered online, ready to search. Kept in memory while the catalog, the restricted
 // words and the recent sales behind the order of the results are the same.
 const cache = new Map<string, { key: string; at: number; products: Map<string, Indexed> }>();
@@ -465,6 +510,7 @@ publicDelivery.post('/:slug/assistant', limited(10, 150), async (req, res) => {
         const product = known.get(l.product_id);
         return product ? [{ product, quantity_milli: l.quantity_milli }] : [];
       }),
+      facts: storeFacts(s),
       first: before.length ? [{ text: 'mencionados antes', products: before }, ...groups] : groups,
       search: async (texts) => (await look(texts)).groups,
     }),

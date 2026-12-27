@@ -121,6 +121,8 @@ test('asistente: platica por voz, llena el pedido y, si falla, queda la búsqued
               reply:
                 'Listo: dos leches Zaragoza, un kilo de frijol y unas tortillas. Toca Ver mi pedido.',
               complete: true,
+              pays_with: 1000,
+              pickup: true,
               seen: [],
               changes: [],
             },
@@ -145,10 +147,37 @@ test('asistente: platica por voz, llena el pedido y, si falla, queda la búsqued
   expect(await page.evaluate(() => (window as any).said.filter(Boolean).length)).toBe(2);
   await expect(page.getByRole('button', { name: /Ver mi pedido \(3 productos\)/ })).toBeVisible();
 
+  // El billete que dijo ya está en la casilla del cambio, y se puede corregir.
+  await page.getByRole('button', { name: /Ver mi pedido/ }).click();
+  await expect(page.getByRole('radio', { name: 'Paso a recogerlo' })).toBeChecked();
+  await page.getByRole('radio', { name: 'A domicilio' }).check();
+  const cash = page.getByLabel(/Con cuánto pagas/);
+  await expect(cash).toHaveValue('1000');
+  await cash.fill('500');
+  await page.getByRole('button', { name: 'Seguir comprando' }).click();
+  await page.getByRole('button', { name: /Ver mi pedido/ }).click();
+  await expect(cash).toHaveValue('500');
+  await page.getByRole('button', { name: 'Seguir comprando' }).click();
+
   down = true;
   await page.getByLabel('Escribe tu pedido').fill('queso');
   await page.getByRole('button', { name: 'Enviar mensaje' }).click();
   await expect(page.getByText('El asistente no está disponible por ahora')).toBeVisible();
   await expect(page.getByLabel('¿Qué necesitas?')).toHaveValue('queso');
   await expect(page.getByRole('button', { name: /Ver mi pedido \(3 productos\)/ })).toBeVisible();
+
+  // Cancelar pregunta antes, quita todo y empieza otra plática, también desde los datos de entrega.
+  await page.getByRole('button', { name: 'Cancelar pedido' }).click();
+  await page.getByRole('button', { name: 'No', exact: true }).click();
+  await page.getByRole('button', { name: /Ver mi pedido/ }).click();
+  await page.getByRole('button', { name: 'Cancelar pedido' }).click();
+  if (process.env.SHOTS)
+    await page.screenshot({ path: `${process.env.SHOTS}/cancelar.png`, fullPage: true });
+  await page.getByRole('button', { name: 'Sí, cancelar' }).click();
+  await expect(page.getByRole('button', { name: 'Hablar', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Ver mi pedido/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Cancelar pedido' })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Hablar', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Ver mi pedido/ })).toHaveCount(0);
 });

@@ -47,18 +47,21 @@ const fake = createServer(async (req, res) => {
 await new Promise<void>((r) => fake.listen(0, '127.0.0.1', r));
 process.env.OPENAI_API_KEY = 'clave-de-prueba';
 process.env.OPENAI_BASE_URL = `http://127.0.0.1:${(fake.address() as any).port}/v1`;
-process.env.ASSISTANT_DAILY_LIMIT = '12';
+process.env.ASSISTANT_DAILY_LIMIT = '20';
 const { app } = await import('../apps/api/src/server.js');
 const { pool } = await import('../apps/api/src/db.js');
 const { spend, quantityOf } = await import('../apps/api/src/assistant.js');
 
-const say = (answer: object): object => ({
-  type: 'message',
-  id: 'msg_1',
-  role: 'assistant',
-  status: 'completed',
-  content: [{ type: 'output_text', text: JSON.stringify(answer), annotations: [] }],
-});
+const say = (words: object): object => {
+  const answer = { pays_with: null, pickup: null, ...words };
+  return {
+    type: 'message',
+    id: 'msg_1',
+    role: 'assistant',
+    status: 'completed',
+    content: [{ type: 'output_text', text: JSON.stringify(answer), annotations: [] }],
+  };
+};
 // La clave que el servidor le puso a un producto en lo último que le mandó al modelo.
 const ref = (body: any, name: string) =>
   JSON.stringify(body.input).match(new RegExp(`(p\\d+) \\| ${name}`))![1];
@@ -215,6 +218,72 @@ test('busca con otra palabra y corrige lo que no se puede antes de contestar', a
   );
 });
 
+test('conoce los datos de la tienda que ya están en su configuración', async () => {
+  const facts = async () => {
+    steps = [() => say({ changes: [], reply: 'Sí, al recibir tu pedido.', complete: false })];
+    const r = await talk('¿puedo pagar en efectivo?');
+    a.deepEqual([r.status, r.body.changes], [200, []]);
+    return asked.at(-1).input.at(-1).content.split('</tienda>')[0];
+  };
+  const set = (values: string) =>
+    db.query(`UPDATE delivery_settings SET ${values} WHERE branch_id=$1`, [branch]);
+  const first = await facts();
+  a.match(first, /Formas de pago a domicilio: efectivo, al recibir.*transferencia/);
+  a.match(first, /de 00:00 a 23:59, todos los días/);
+  a.match(first, /Centro .gratis./);
+  a.match(first, /Pedido mínimo: no hay/);
+  a.match(first, /Tiempo de entrega: aproximadamente 20 minutos.*llamar a la tienda al 6141234567/);
+  a.match(first, /no se da factura/);
+  a.match(first, /ya enviado: tiene que llamar a la tienda/);
+  a.doesNotMatch(first, /Comisión/);
+  a.doesNotMatch(first, /Pago en línea|Clip|no lo ha pagado/);
+  a.match(first, /Cerveza y cigarros: no se venden en línea/);
+  await set(
+    `card=true,paused=true,min_order_cents=10000,weekdays='{1,6}',colonies='[{"name":"Norte","fee_cents":2500}]'`,
+  );
+  const changed = await facts();
+  await set(
+    `card=false,paused=false,min_order_cents=0,weekdays='{0,1,2,3,4,5,6}',colonies='[{"name":"Centro","fee_cents":0}]'`,
+  );
+  a.match(changed, /efectivo o tarjeta/);
+  a.match(changed, /Comisión por pagar con tarjeta: no se cobra/);
+  a.match(changed, /lunes, sábado. En este momento los pedidos están en pausa/);
+  a.ok(changed.includes('Norte ($25.00)'));
+  a.ok(changed.includes('$100.00 en productos'));
+  // El pago en línea se ofrece solo si está activado y el servidor tiene la cuenta de Clip.
+  await set('online=true');
+  a.doesNotMatch(await facts(), /Clip/);
+  process.env.CLIP_API_KEY = process.env.CLIP_API_SECRET = 'prueba';
+  const online = await facts();
+  delete process.env.CLIP_API_KEY;
+  delete process.env.CLIP_API_SECRET;
+  await set('online=false');
+  a.match(online, /Pago en línea: sí, con tarjeta y sin comisión/);
+  a.match(online, /ya pagó en línea se cancela solo llamando a la tienda/);
+  a.match(online, /Si no pasa ese día y no lo ha pagado/);
+  a.match(asked.at(-1).instructions, /Nunca pidas ni aceptes .* tarjeta/);
+});
+
+test('anota el billete con que van a pagar y descarta lo que no puede ser', async () => {
+  for (const [said, kept] of [
+    [1000, 1000],
+    [0, 0],
+    [null, null],
+    [-5, null],
+    [99_999, null],
+  ]) {
+    steps = [() => say({ changes: [], reply: 'Anotado.', complete: false, pays_with: said })];
+    a.equal((await talk('voy a pagar con un billete')).body.pays_with, kept);
+  }
+});
+
+test('marca si el cliente pasa por su pedido', async () => {
+  for (const pickup of [true, false, null]) {
+    steps = [() => say({ changes: [], reply: 'Listo.', complete: false, pickup })];
+    a.equal((await talk('yo paso por él')).body.pickup, pickup);
+  }
+});
+
 test('cantidades: por pieza, por kilo, por dinero y sin pasar de lo que hay', () => {
   const offer = {
     id: 'x',
@@ -248,7 +317,7 @@ test('si la IA falla o se llega al límite del día, la búsqueda de siempre sig
   a.deepEqual([failed.status, failed.body.code], [503, 'ASSISTANT_UNAVAILABLE']);
   const day = new Date('2026-12-26T12:00:00Z'),
     other = randomUUID();
-  for (let i = 0; i < 12; i++) spend(other, 'reply', day);
+  for (let i = 0; i < 20; i++) spend(other, 'reply', day);
   a.throws(() => spend(other, 'reply', day), /asistente/);
   spend(other, 'voice', day);
   spend(other, 'reply', new Date('2026-12-27T12:00:00Z'));
