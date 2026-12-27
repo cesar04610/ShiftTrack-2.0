@@ -31,6 +31,8 @@ type Layer =
   | { type: 'scan' }
   | { type: 'search' }
   | { type: 'quantity'; key: number }
+  // A bulk product just added: it joins the sale only once its kilos are written.
+  | { type: 'weigh'; product: CatalogProduct; back: Layer }
   | { type: 'clear' }
   | { type: 'pay' }
   | { type: 'summary' }
@@ -108,7 +110,14 @@ export default function MobileSales({
     () => (layer?.type === 'search' ? index.search(query, 40) : []),
     [layer, query, index],
   );
-  const editing = layer?.type === 'quantity' ? lines.find((l) => l.key === layer.key) : undefined;
+  const editing =
+    layer?.type === 'quantity'
+      ? lines.find((l) => l.key === layer.key)
+      : layer?.type === 'weigh'
+        ? { key: 0, product: layer.product, quantity: 0 }
+        : undefined;
+  // Weighing a product read by the camera returns to the camera, to go on scanning.
+  const closeQuantity = () => setLayer(layer?.type === 'weigh' ? layer.back : null);
 
   useBackButton(!!layer, () => {
     if (!saving) setLayer(null);
@@ -124,18 +133,26 @@ export default function MobileSales({
     return () => clearTimeout(timer);
   }, [toast]);
 
-  function add(product: CatalogProduct): ScanResult {
+  function add(product: CatalogProduct, back: Layer): ScanResult {
     const next = addLine(current.current, product);
     if (typeof next === 'string') return { ok: false, text: next };
+    if (product.bulk) {
+      setAmount('');
+      setLayer({ type: 'weigh', product, back });
+      return { ok: true, text: `${product.description} · escribe los kilos` };
+    }
     setLines(next);
     return { ok: true, text: `${product.description} · ${pesos(product.price)}` };
   }
   function scan(code: string): ScanResult {
     const product = index.find(code);
-    return product ? add(product) : { ok: false, text: `Producto no encontrado: ${code}` };
+    return product
+      ? add(product, { type: 'scan' })
+      : { ok: false, text: `Producto no encontrado: ${code}` };
   }
   function pick(product: CatalogProduct) {
-    const result = add(product);
+    const result = add(product, null);
+    if (result.ok && product.bulk) return;
     setToast({ ...result, at: Date.now() });
     if (result.ok) setLayer(null);
   }
@@ -168,8 +185,11 @@ export default function MobileSales({
   function saveQuantity(event?: FormEvent) {
     event?.preventDefault();
     if (!editing || newQuantity <= 0 || newQuantity > 9_999_000) return;
-    setLines(lines.map((l) => (l === editing ? { ...l, quantity: newQuantity } : l)));
-    setLayer(null);
+    if (layer?.type === 'weigh') {
+      const next = addLine(lines, layer.product, newQuantity);
+      if (typeof next !== 'string') setLines(next);
+    } else setLines(lines.map((l) => (l === editing ? { ...l, quantity: newQuantity } : l)));
+    closeQuantity();
   }
   function openPay() {
     if (!lines.length) return;
@@ -428,7 +448,7 @@ export default function MobileSales({
           )}
 
           {editing && (
-            <div className="m-sheet-backdrop" onClick={() => setLayer(null)}>
+            <div className="m-sheet-backdrop" onClick={closeQuantity}>
               <form
                 className="m-sheet"
                 role="dialog"
@@ -488,7 +508,7 @@ export default function MobileSales({
                   </div>
                 )}
                 <div className="m-sheet-actions">
-                  <button type="button" className="secondary" onClick={() => setLayer(null)}>
+                  <button type="button" className="secondary" onClick={closeQuantity}>
                     Cancelar
                   </button>
                   <button type="submit" className="primary" disabled={newQuantity <= 0}>

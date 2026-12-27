@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { assert } from '../../../packages/domain/index.js';
 import { identity } from './security.js';
 import { context, transaction } from './db.js';
+import { priceChangedAlert } from './alerts.js';
 import { writeAudit } from './audit-detail.js';
 import { mediaDir as localDir } from './storage.js';
 
@@ -245,7 +246,8 @@ ticketCapture.post('/supplier-tickets/:id/capture', async (req, res) => {
         };
       }
       const created: Record<string, unknown>[] = [],
-        changed: Record<string, unknown>[] = [];
+        changed: Record<string, unknown>[] = [],
+        repriced: Parameters<typeof priceChangedAlert>[3] = [];
       let total = 0n;
       const lines = [];
       for (const [index, item] of input.items.entries()) {
@@ -341,6 +343,13 @@ ticketCapture.post('/supplier-tickets/:id/capture', async (req, res) => {
               ],
             );
             changed.push({ clave: product.clave, description: product.description, before, after });
+            if (before.price_cents !== after.price_cents)
+              repriced.push({
+                clave: product.clave,
+                description: product.description,
+                before: before.price_cents,
+                after: after.price_cents,
+              });
           }
         }
         assert(
@@ -423,6 +432,13 @@ ticketCapture.post('/supplier-tickets/:id/capture', async (req, res) => {
           created,
           changed,
         });
+        await priceChangedAlert(
+          db,
+          branch.id,
+          { user, timezone: branch.timezone },
+          repriced,
+          ` al capturar un ticket de ${ticket.company}`,
+        );
       }
       return {
         ticket_id: id,

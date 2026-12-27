@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { hasColumn, transaction } from './db.js';
-import { digest, validateCommand } from './security.js';
+import { digest, accountCovers, validateCommand } from './security.js';
 import {
   assert,
   cents,
@@ -122,9 +122,9 @@ export async function processCommand(c: Command, deviceId: string) {
       )
     ).rows[0];
     assert(
-      actor?.active &&
+      actor &&
         (actor.role === 'superadmin' || actor.branch_id === c.branch_id) &&
-        actor.auth_version === actor.granted_auth_version,
+        (await accountCovers(db, actor, actor.granted_auth_version, c)),
       'REQUIRES_ADMIN_REVIEW',
       'La identidad cambió durante el envío. Conserva la captura.',
     );

@@ -1020,12 +1020,13 @@ const alertGroupKinds: Record<string, string[]> = {
   money: ['cut_difference', 'supplier_difference'],
   pending: ['missing_cut', 'task_incomplete'],
   edits: ['cut_edited'],
+  products: ['price_changed', 'product_deleted'],
 };
 const alertFilter = z.object({
   user_id: z.uuid().optional(),
   from: z.iso.date().optional(),
   to: z.iso.date().optional(),
-  group: z.enum(['absent', 'time', 'money', 'pending', 'edits']).optional(),
+  group: z.enum(['absent', 'time', 'money', 'pending', 'edits', 'products']).optional(),
 });
 // WHERE clause for a filter; $1 is always the branch's time zone.
 function alertWhere(f: z.infer<typeof alertFilter>, withGroup = true) {
@@ -1064,7 +1065,15 @@ app.get('/api/v1/alerts', async (req, res) => {
           unread: 0,
           unread_filtered: 0,
           people: [],
-          summary: { absent: 0, time: 0, money: 0, money_cents: '0', pending: 0, edits: 0 },
+          summary: {
+            absent: 0,
+            time: 0,
+            money: 0,
+            money_cents: '0',
+            pending: 0,
+            edits: 0,
+            products: 0,
+          },
         };
       const full = alertWhere(q),
         scope = alertWhere(q, false);
@@ -1101,7 +1110,8 @@ app.get('/api/v1/alerts', async (req, res) => {
                   count(*) FILTER (WHERE kind IN ('cut_difference','supplier_difference'))::int AS money,
                   coalesce(sum(abs(amount_cents)) FILTER (WHERE kind IN ('cut_difference','supplier_difference')),0)::text AS money_cents,
                   count(*) FILTER (WHERE kind IN ('missing_cut','task_incomplete'))::int AS pending,
-                  count(*) FILTER (WHERE kind='cut_edited')::int AS edits
+                  count(*) FILTER (WHERE kind='cut_edited')::int AS edits,
+                  count(*) FILTER (WHERE kind IN ('price_changed','product_deleted'))::int AS products
            FROM alert_log WHERE ${scope.where}`,
           [b.timezone, ...full.params],
         )
@@ -1127,6 +1137,7 @@ app.get('/api/v1/alerts', async (req, res) => {
           money_cents: counts.money_cents,
           pending: counts.pending,
           edits: counts.edits,
+          products: counts.products,
         },
       };
     }),

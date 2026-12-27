@@ -1,6 +1,12 @@
 import type pg from 'pg';
 import { randomUUID } from 'node:crypto';
-import { localTime, money, shiftBusinessDate, shiftLabel } from '../../../packages/domain/index.js';
+import {
+  localTime,
+  money,
+  shiftBusinessDate,
+  shiftLabel,
+  type User,
+} from '../../../packages/domain/index.js';
 
 // Store alerts shown to the owner. Thresholds live here so they are easy to change.
 export const LATE_MINUTES = 20;
@@ -24,7 +30,9 @@ export type AlertKind =
   | 'task_incomplete'
   | 'supplier_difference'
   | 'cut_edited'
-  | 'backup_failed';
+  | 'backup_failed'
+  | 'price_changed'
+  | 'product_deleted';
 type Alert = {
   kind: AlertKind;
   key: string;
@@ -275,6 +283,56 @@ export async function cutEditedAlert(
     userId: edit.actorId,
     date: edit.date,
     message: `${edit.actor} modificó el corte de ${edit.employee} (${edit.label.toLowerCase()}, ${short(edit.date)}): ${edit.changes.join('; ')}. Motivo: ${edit.reason}`,
+  });
+}
+type PriceChange = {
+  description: string;
+  clave: string;
+  before: string | number;
+  after: string | number;
+  // Set when a wholesale price changed too, or was the only change.
+  wholesale?: boolean;
+};
+type ProductAlert = { user: Pick<User, 'id' | 'name' | 'role'>; timezone: string };
+const LISTED_PRICES = 5;
+// Anyone in the store can change prices, so the owner is told of each change made by someone else.
+export async function priceChangedAlert(
+  db: Db,
+  branch: string,
+  by: ProductAlert,
+  changes: PriceChange[],
+  source = '',
+) {
+  if (!changes.length || by.user.role === 'superadmin') return;
+  const text = changes.slice(0, LISTED_PRICES).map((c) => {
+    const parts = [];
+    if (Number(c.before) !== Number(c.after))
+      parts.push(`${money(String(c.before))} → ${money(String(c.after))}`);
+    if (c.wholesale) parts.push('precios de mayoreo');
+    return `«${c.description}» (${c.clave}) ${parts.join(' y ')}`;
+  });
+  const more = changes.length - text.length;
+  await raise(db, branch, {
+    kind: 'price_changed',
+    key: `price:${randomUUID()}`,
+    userId: by.user.id,
+    date: localTime(new Date(), by.timezone).date,
+    message: `${by.user.name} cambió el precio de ${text.join('; ')}${more ? ` y ${more} más` : ''}${source}.`,
+  });
+}
+export async function productDeletedAlert(
+  db: Db,
+  branch: string,
+  by: ProductAlert,
+  product: { description: string; clave: string; price_cents: number },
+) {
+  if (by.user.role === 'superadmin') return;
+  await raise(db, branch, {
+    kind: 'product_deleted',
+    key: `productdel:${randomUUID()}`,
+    userId: by.user.id,
+    date: localTime(new Date(), by.timezone).date,
+    message: `${by.user.name} eliminó «${product.description}» (${product.clave}) del catálogo. Se vendía a ${money(String(product.price_cents))}.`,
   });
 }
 export async function supplierDifferenceAlert(

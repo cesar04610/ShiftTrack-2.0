@@ -415,3 +415,59 @@ test('auditoría: alta, cambio y baja con su detalle', async () => {
   a.ok(changed.some((l: any) => l.value === '— → desde 6 a $14.00 · desde 24 a $12.50'));
   a.ok(changed.some((l: any) => /venta \$12\.00.*→.*venta \$14\.00/.test(l.value)));
 });
+
+test('avisos: el dueño se entera de precios cambiados y productos eliminados, no de lo demás', async () => {
+  const alerts = async () =>
+    (
+      await db.query(
+        `SELECT kind,user_id,message FROM alert_log
+         WHERE branch_id=$1 AND kind IN ('price_changed','product_deleted') ORDER BY created_at`,
+        [branch],
+      )
+    ).rows;
+  const start = (await alerts()).length;
+  const fresh = async () => (await alerts()).slice(start);
+  const made = await create({ clave: 'av1', description: 'Refresco aviso' }, employeeToken);
+  a.equal(made.status, 200);
+  a.equal((await edit(await read(made.body.id), { category: 'Refrescos' })).status, 200);
+  a.deepEqual(await fresh(), []);
+  const old = await read(made.body.id);
+  a.equal((await edit(old, { price_cents: 1200 }, employeeToken)).status, 200);
+  // A retry of the same change does not tell it twice.
+  a.equal((await edit(old, { price_cents: 1200 }, employeeToken)).status, 200);
+  a.equal((await edit(await read(old.id), { wholesale: [[6000, 1000]] })).status, 200);
+  a.equal((await remove(await read(old.id), employeeToken)).status, 200);
+  const raised = await fresh();
+  a.deepEqual(
+    raised.map((r) => r.kind),
+    ['price_changed', 'price_changed', 'product_deleted'],
+  );
+  a.equal(raised[0].user_id, employee.id);
+  a.equal(
+    raised[0].message,
+    `${employee.name} cambió el precio de «Refresco aviso» (av1) $15.00 → $12.00.`,
+  );
+  a.match(raised[1].message, /\(av1\) precios de mayoreo\.$/);
+  a.match(
+    raised[2].message,
+    /eliminó «Refresco aviso» \(av1\) del catálogo\. Se vendía a \$12\.00\./,
+  );
+
+  // What the owner changes is not told to the owner; the filter shows only these notices.
+  const owner = (
+    await db.query(
+      "INSERT INTO users(id,username,name,role) VALUES($1,$2,'Dueño avisos','superadmin') RETURNING *",
+      [randomUUID(), `dueno-${randomUUID().slice(0, 8)}`],
+    )
+  ).rows[0];
+  const ownerToken = (await issueSession(owner)).access_token;
+  const mine = await create({ clave: 'av2', description: 'Del dueño' });
+  a.equal((await edit(await read(mine.body.id), { price_cents: 900 }, ownerToken)).status, 200);
+  a.equal((await remove(await read(mine.body.id), ownerToken)).status, 200);
+  a.equal((await fresh()).length, 3);
+  const list = await call(`/alerts?branch_id=${branch}&group=products`, ownerToken);
+  a.equal(list.status, 200);
+  a.equal(list.body.total, list.body.summary.products);
+  a.equal(list.body.items[0].kind, 'product_deleted');
+  a.equal((await call(`/alerts?branch_id=${branch}`, employeeToken)).status, 403);
+});
