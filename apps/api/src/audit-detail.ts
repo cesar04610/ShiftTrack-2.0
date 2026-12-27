@@ -226,6 +226,11 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
       add('Mayoreo', wholesaleTerms(p.wholesale));
       add('A granel', p.bulk ? 'Sí' : 'No');
       break;
+    case 'product.photo':
+    case 'product.photo.delete':
+      add('Producto', `${p.clave} · ${p.description}`);
+      add('Reemplazó a otra foto', p.replaced ? 'Sí' : undefined);
+      break;
     case 'product.update': {
       const old = p.before as any,
         now = p.after as any;

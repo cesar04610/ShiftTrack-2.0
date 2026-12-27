@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Camera, History, Minus, PackageSearch, Plus, Search } from 'lucide-react';
-import { ApiError, request } from './api';
+import { ApiError, request, uploadProductPhoto } from './api';
+import ProductPhoto, { useProductPhotos } from './ProductPhoto';
 import type { CatalogProduct } from './offline';
 import { useCatalog } from './Sales';
 import { useBackButton } from './MobileSales';
@@ -128,6 +129,7 @@ function Count({
   timezone: string;
 }) {
   const { products, index } = useCatalog(branchId, catalogVersion);
+  const { photos, setPhoto } = useProductPhotos(branchId, online);
   const [query, setQuery] = useState(''),
     [product, setProduct] = useState<CatalogProduct | null>(null),
     [stock, setStock] = useState<Stock | null>(null),
@@ -335,6 +337,14 @@ function Count({
             <Search size={18} /> Buscar otro
           </button>
         </div>
+        <InventoryPhoto
+          key={product.id}
+          branchId={branchId}
+          product={product}
+          online={online}
+          saved={photos[product.id] ?? null}
+          onSaved={(photo) => setPhoto(product.id, photo)}
+        />
         {scanning && scanner()}
       </section>
     );
@@ -411,6 +421,72 @@ function Count({
       )}
       {scanning && scanner()}
     </section>
+  );
+}
+
+// Adding the photo while the product is in the hand. It is saved apart from the count.
+function InventoryPhoto({
+  branchId,
+  product,
+  online,
+  saved,
+  onSaved,
+}: {
+  branchId: string;
+  product: CatalogProduct;
+  online: boolean;
+  saved: string | null;
+  onSaved: (photo: string) => void;
+}) {
+  const [photo, setPhoto] = useState<Blob | null>(null),
+    [preparing, setPreparing] = useState(false),
+    [saving, setSaving] = useState(false),
+    [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  async function save() {
+    if (!photo) return;
+    setSaving(true);
+    setMessage(null);
+    try {
+      onSaved((await uploadProductPhoto(branchId, product.id, photo)).photo);
+      setPhoto(null);
+      setMessage({ ok: true, text: 'Foto guardada.' });
+    } catch (e) {
+      setMessage({ ok: false, text: (e as Error).message });
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <div className="inv-photo">
+      <ProductPhoto
+        saved={saved}
+        value={photo}
+        disabled={!online || saving}
+        onChange={(next) => {
+          setPhoto(next);
+          setMessage(null);
+        }}
+        onBusy={setPreparing}
+      />
+      {photo && !preparing && (
+        <button
+          type="button"
+          className="primary inv-save"
+          disabled={!online || saving}
+          onClick={() => void save()}
+        >
+          {saving ? 'Guardando foto…' : 'Guardar foto'}
+        </button>
+      )}
+      {message && (
+        <p
+          className={message.ok ? 'm-toast ok' : 'm-toast error'}
+          role={message.ok ? 'status' : 'alert'}
+        >
+          {message.text}
+        </p>
+      )}
+    </div>
   );
 }
 

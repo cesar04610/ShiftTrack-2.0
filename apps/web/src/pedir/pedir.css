@@ -271,8 +271,9 @@ textarea {
 .cart li:first-child {
   border-top: 0;
 }
-.result li > div:first-child,
-.cart li > div:first-child {
+.result li > div:not(.stepper),
+.cart li > div:not(.stepper) {
+  flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -288,6 +289,43 @@ textarea {
 .cart li span {
   color: var(--soft);
   font-size: 0.9rem;
+}
+.photo {
+  flex: none;
+  width: 64px;
+  height: 64px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: #fff;
+}
+.photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.photo-large {
+  width: min(92vw, 460px);
+  padding: 16px;
+  border: 0;
+  border-radius: 18px;
+  text-align: center;
+}
+.photo-large::backdrop {
+  background: #000a;
+}
+.photo-large img {
+  display: block;
+  width: 100%;
+  max-height: 65vh;
+  object-fit: contain;
+}
+.photo-large p {
+  margin: 12px 0;
+  font-weight: 600;
+}
+.photo-large .main {
+  width: 100%;
 }
 .out {
   opacity: 0.6;

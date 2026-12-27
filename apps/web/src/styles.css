@@ -5785,3 +5785,73 @@ html.m-pos-page body {
     text-align: center;
   }
 }
+.product-thumb {
+  display: block;
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  border-radius: 6px;
+  background: #fff;
+}
+.product-photo {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.product-photo-view {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 128px;
+  height: 128px;
+  overflow: hidden;
+  border: 1px solid #d5dbe3;
+  border-radius: 12px;
+  background: #fff;
+  color: #5b6472;
+  font-size: 0.85rem;
+  text-align: center;
+}
+.product-photo-view img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.product-photo-side,
+.inv-photo {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.inv-photo {
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid #e3e7ec;
+}
+.product-photo-buttons,
+.product-photo-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.product-photo-buttons button {
+  min-height: 44px;
+}
+.product-photo .product-photo-choice label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+}
+.product-photo .product-photo-choice input {
+  width: auto;
+  min-height: 0;
+}
+.product-photo small {
+  color: #5b6472;
+}
+.product-photo .product-photo-error {
+  color: #b42318;
+}

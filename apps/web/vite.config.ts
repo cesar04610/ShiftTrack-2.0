@@ -1,4 +1,6 @@
+import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
@@ -19,6 +21,18 @@ const pedir: Plugin = {
     order: 'post',
     handler: (html, context) =>
       context.path.endsWith('pedir.html') ? html.replace(/<link rel="manifest"[^>]*>/, '') : html,
+  },
+};
+// The runtime and the model that remove the background of a photo weigh 19 MB, and 8 compressed. The
+// API sends the compressed copy (see server.ts).
+const compressed: Plugin = {
+  name: 'compressed',
+  apply: 'build',
+  async writeBundle({ dir }) {
+    const assets = resolve(dir!, 'assets');
+    for (const name of await readdir(assets))
+      if (/\.(wasm|onnx)$/.test(name))
+        await writeFile(`${assets}/${name}.gz`, gzipSync(await readFile(`${assets}/${name}`)));
   },
 };
 export default defineConfig({
@@ -52,7 +66,9 @@ export default defineConfig({
       },
     }),
     pedir,
+    compressed,
   ],
+  worker: { format: 'es' },
   build: {
     rollupOptions: {
       input: [

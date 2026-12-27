@@ -223,6 +223,7 @@ test('cantidades: por pieza, por kilo, por dinero y sin pasar de lo que hay', ()
     wholesale: [],
     available: 'yes' as const,
     max_milli: 3000,
+    photo: null,
   };
   a.equal(quantityOf(offer, 2, 'pieza'), 2000);
   a.equal(quantityOf(offer, 0, 'pieza'), 0);

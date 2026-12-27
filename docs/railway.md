@@ -14,7 +14,7 @@ La aplicación utiliza Railway y PostgreSQL.
 
 ## Imagen y variables
 
-Railway tiene configurado `dockerfilePath=infra/Dockerfile` mediante su API. Los archivos `railway.json` y la selección de Config as Code están obsoletos y se retiraron del repositorio. La misma imagen contiene frontend PWA y API, sirve ambas en el puerto `PORT` que inyecta Railway y comprueba `/api/v1/health`. API y fotografías requieren autenticación para sus rutas privadas; la carpeta del volumen nunca se publica como archivos estáticos.
+Railway tiene configurado `dockerfilePath=infra/Dockerfile` mediante su API. Los archivos `railway.json` y la selección de Config as Code están obsoletos y se retiraron del repositorio. La misma imagen contiene frontend PWA y API, sirve ambas en el puerto `PORT` que inyecta Railway y comprueba `/api/v1/health`. API y fotografías requieren autenticación para sus rutas privadas; la carpeta del volumen nunca se publica como archivos estáticos. Solo las fotos de productos se leen sin sesión (`/api/v1/product-photos/...`), porque las ven los clientes; están en su propia carpeta, separada de las evidencias.
 
 Variables runtime:
 
@@ -110,6 +110,7 @@ La API de Railway rechazó `volumeInstanceBackupScheduleUpdate` con «Not Author
 | 030       | Pedidos a domicilio (`delivery_*`), envío en ventas (`sales.delivery_fee_cents`) y origen del conteo (`inventory_counts.source`).                            |
 | 031       | Ubicación opcional del cliente en el pedido (`delivery_orders.latitude`, `longitude`, `location_accuracy_m`).                                                |
 | 032       | Índices por sucursal y fecha para Métricas, Reportes y la actualización de pantalla; no cambia datos.                                                        |
+| 034       | Foto del producto (`products.photo_id`); el archivo está en el volumen, en `media/products/<sucursal>`.                                                      |
 
 **Permisos de tablas nuevas:** `provision.js` aplica `infra/runtime-role.sql` después de migrar, pero el pre-deploy automático (`migrate.js`) no lo hace. Una migración que cree tablas debe otorgar sus permisos a `shifttrack_app` con el bloque condicional de las migraciones 006, 010 y 014 (`IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='shifttrack_app')`). La 016 otorga además `DELETE` sobre `tasks`. Si la tabla necesita `DELETE`, agrégala también a `infra/runtime-role.sql` y a la lista local de `scripts/migrate.ts`.
 

@@ -39,6 +39,7 @@ import { modules } from './modules.js';
 import { supplierImport } from './supplier-import.js';
 import { sales, salesSnapshot } from './sales.js';
 import { products } from './products.js';
+import { productPhotos } from './product-photos.js';
 import { inventory } from './inventory.js';
 import { ticketCapture } from './ticket-capture.js';
 import { media, purgeExpiredMedia } from './media.js';
@@ -52,6 +53,8 @@ app.use(
     contentSecurityPolicy: {
       directives: {
         connectSrc: ["'self'"],
+        // The model that removes the background of product photos is WebAssembly.
+        scriptSrc: ["'self'", "'wasm-unsafe-eval'"],
         frameSrc: ["'none'"],
         imgSrc: ["'self'", 'data:', 'blob:'],
       },
@@ -1314,6 +1317,7 @@ app.use('/api/v1/public', publicDelivery);
 app.use('/api/v1', delivery);
 app.use('/api/v1/suppliers/import', supplierImport);
 app.use('/api/v1', sales);
+app.use('/api/v1', productPhotos);
 app.use('/api/v1', products);
 app.use('/api/v1', inventory);
 app.use('/api/v1', ticketCapture);
@@ -1328,6 +1332,24 @@ if (process.env.WEB_DIST_DIR) {
   app.use('/api', (_req, res) =>
     res.status(404).json({ code: 'NOT_FOUND', message: 'Ruta API no encontrada.' }),
   );
+  // What removes the background of a photo: large files, sent compressed and kept by the browser.
+  app.get('/assets/:file', (req, res, next) => {
+    const { file } = req.params;
+    if (!/^[\w.-]+\.(wasm|onnx)$/.test(file)) return next();
+    const packed = !!req.acceptsEncodings('gzip');
+    res.setHeader('Vary', 'Accept-Encoding');
+    if (packed) res.setHeader('Content-Encoding', 'gzip');
+    res.type(file.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream');
+    res.sendFile(
+      resolve(webDir, 'assets', packed ? `${file}.gz` : file),
+      { maxAge: '365d', immutable: true },
+      (err) => {
+        if (!err || res.headersSent) return;
+        res.removeHeader('Content-Encoding');
+        next();
+      },
+    );
+  });
   app.use(
     express.static(webDir, {
       setHeaders(res, path) {

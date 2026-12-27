@@ -13,6 +13,7 @@ import {
 import { digest, identity } from './security.js';
 import { writeAudit } from './audit-detail.js';
 import { admin, context, pool, transaction } from './db.js';
+import { photoPath } from './product-photos.js';
 import { stockOf } from './inventory.js';
 import { recordSale } from './sales.js';
 import { assistantOn, converse, spend, transcribe, type Group } from './assistant.js';
@@ -141,6 +142,7 @@ export type Offer = {
   // ask: nobody has counted it, so the store confirms it when preparing the order.
   available: 'yes' | 'ask' | 'no';
   max_milli: number;
+  photo: string | null;
 };
 // What can still be promised: the stock minus what other orders are waiting for.
 async function offers(db: pg.PoolClient, products: Indexed[]): Promise<Map<string, Offer>> {
@@ -156,6 +158,14 @@ async function offers(db: pg.PoolClient, products: Indexed[]): Promise<Map<strin
         [ids],
       )
     ).rows.map((r) => [r.product_id, Number(r.milli)]),
+  );
+  const photos = new Map(
+    (
+      await db.query(
+        'SELECT id,branch_id,photo_id FROM products WHERE id=ANY($1::uuid[]) AND photo_id IS NOT NULL',
+        [ids],
+      )
+    ).rows.map((r) => [r.id, photoPath(r.branch_id, r.photo_id)]),
   );
   return new Map(
     products.map((p) => {
@@ -175,6 +185,7 @@ async function offers(db: pg.PoolClient, products: Indexed[]): Promise<Map<strin
           available,
           // The exact stock is not published beyond what one order may take.
           max_milli: available === 'ask' ? cap : Math.max(0, Math.min(cap, whole)),
+          photo: photos.get(p.id) ?? null,
         },
       ];
     }),

@@ -233,23 +233,25 @@ export async function imageUrl(id: string, branchId: string) {
   if (!r.ok) throw new Error('No se pudo cargar la evidencia.');
   return URL.createObjectURL(await r.blob());
 }
-// The photo of a supplier's paper ticket, sent as the image itself.
-export async function uploadTicketPhoto(branchId: string, ticketId: string, photo: Blob) {
+// The photo of a supplier's paper ticket.
+export const uploadTicketPhoto = (branchId: string, ticketId: string, photo: Blob) =>
+  uploadPhoto(`/supplier-tickets/${ticketId}/photo`, branchId, photo);
+export const uploadProductPhoto = (branchId: string, productId: string, photo: Blob) =>
+  uploadPhoto(`/products/${productId}/photo`, branchId, photo);
+// Sent as the image itself.
+async function uploadPhoto(path: string, branchId: string, photo: Blob) {
   if (!accessToken) throw new Error('Inicia sesión con conexión para guardar la foto.');
   let response: Response;
   try {
-    response = await fetch(
-      `/api/v1/supplier-tickets/${ticketId}/photo?branch_id=${encodeURIComponent(branchId)}`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': photo.type || 'image/jpeg',
-        },
-        body: photo,
-        signal: AbortSignal.timeout(60_000),
+    response = await fetch(`/api/v1${path}?branch_id=${encodeURIComponent(branchId)}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': photo.type || 'image/jpeg',
       },
-    );
+      body: photo,
+      signal: AbortSignal.timeout(60_000),
+    });
   } catch {
     throw new ApiError(
       'NETWORK',
