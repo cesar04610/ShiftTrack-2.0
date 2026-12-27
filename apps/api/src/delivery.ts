@@ -104,6 +104,30 @@ function isOpen(s: Settings, at = new Date()) {
   );
 }
 
+const DAY_NAMES = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+// What the assistant may answer about the store. It comes from the same settings that the order
+// is checked against, so that it never promises what the page would then refuse.
+function storeFacts(s: Settings) {
+  const pesos = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+  const days =
+    s.weekdays.length === 7 ? 'todos los días' : s.weekdays.map((d) => DAY_NAMES[d]).join(', ');
+  const now = s.paused
+    ? 'los pedidos están en pausa'
+    : isOpen(s)
+      ? 'está abierto'
+      : 'está cerrado y no se puede enviar el pedido';
+  const areas = s.colonies.map((c) => `${c.name} (${c.fee_cents ? pesos(c.fee_cents) : 'gratis'})`);
+  return [
+    `Formas de pago: ${s.card ? 'efectivo o tarjeta' : 'efectivo'}, al recibir el pedido. También por transferencia: el cliente le pide el número de cuenta a la persona que le entrega.`,
+    `Horario de pedidos: de ${s.opens} a ${s.closes}, ${days}. En este momento ${now}.`,
+    `Colonias a las que se entrega y costo de envío: ${areas.join(', ') || 'sin definir'}.`,
+    s.min_order_cents
+      ? `Pedido mínimo: ${pesos(s.min_order_cents)} en productos, sin contar el envío.`
+      : 'Pedido mínimo: no hay.',
+    ...(s.phone ? [`Teléfono de la tienda: ${s.phone}.`] : []),
+  ];
+}
+
 // The products offered online, ready to search. Kept in memory while the catalog, the restricted
 // words and the recent sales behind the order of the results are the same.
 const cache = new Map<string, { key: string; at: number; products: Map<string, Indexed> }>();
@@ -443,6 +467,7 @@ publicDelivery.post('/:slug/assistant', limited(10, 150), async (req, res) => {
         const product = known.get(l.product_id);
         return product ? [{ product, quantity_milli: l.quantity_milli }] : [];
       }),
+      facts: storeFacts(s),
       first: before.length ? [{ text: 'mencionados antes', products: before }, ...groups] : groups,
       search: async (texts) => (await look(texts)).groups,
     }),

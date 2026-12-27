@@ -215,6 +215,34 @@ test('busca con otra palabra y corrige lo que no se puede antes de contestar', a
   );
 });
 
+test('conoce los datos de la tienda que ya están en su configuración', async () => {
+  const facts = async () => {
+    steps = [() => say({ changes: [], reply: 'Sí, al recibir tu pedido.', complete: false })];
+    const r = await talk('¿puedo pagar en efectivo?');
+    a.deepEqual([r.status, r.body.changes], [200, []]);
+    return asked.at(-1).input.at(-1).content.split('</tienda>')[0];
+  };
+  const set = (values: string) =>
+    db.query(`UPDATE delivery_settings SET ${values} WHERE branch_id=$1`, [branch]);
+  const first = await facts();
+  a.match(first, /Formas de pago: efectivo, al recibir.*transferencia/);
+  a.match(first, /de 00:00 a 23:59, todos los días/);
+  a.match(first, /Centro .gratis./);
+  a.match(first, /Pedido mínimo: no hay/);
+  a.match(first, /6141234567/);
+  await set(
+    `card=true,paused=true,min_order_cents=10000,weekdays='{1,6}',colonies='[{"name":"Norte","fee_cents":2500}]'`,
+  );
+  const changed = await facts();
+  await set(
+    `card=false,paused=false,min_order_cents=0,weekdays='{0,1,2,3,4,5,6}',colonies='[{"name":"Centro","fee_cents":0}]'`,
+  );
+  a.match(changed, /efectivo o tarjeta/);
+  a.match(changed, /lunes, sábado. En este momento los pedidos están en pausa/);
+  a.ok(changed.includes('Norte ($25.00)'));
+  a.ok(changed.includes('$100.00 en productos'));
+});
+
 test('cantidades: por pieza, por kilo, por dinero y sin pasar de lo que hay', () => {
   const offer = {
     id: 'x',
