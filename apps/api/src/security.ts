@@ -14,6 +14,7 @@ import { SESSION_HOURS, clockInAtLogin, clockOutAtLogout } from './attendance.js
 import {
   assert,
   canonical,
+  isAttendance,
   offlineTypes,
   type User,
   type Command,
@@ -64,7 +65,7 @@ async function createSession(user: User) {
       server_time: new Date().toISOString(),
     };
   } catch (error) {
-    await db.query('ROLLBACK');
+    await db.query('ROLLBACK').catch(() => {});
     throw error;
   } finally {
     db.release();
@@ -232,7 +233,7 @@ export async function validateCommand(command: Command, deviceId: string) {
   const { signature, ...body } = command;
   const grant = (
     await pool.query(
-      'SELECT g.*,u.active,u.auth_version AS current_auth_version FROM grants g JOIN users u ON u.id=g.user_id WHERE g.id=$1',
+      'SELECT g.*,u.active,u.role,u.auth_version AS current_auth_version FROM grants g JOIN users u ON u.id=g.user_id WHERE g.id=$1',
       [command.grant_id],
     )
   ).rows[0];
@@ -253,28 +254,33 @@ export async function validateCommand(command: Command, deviceId: string) {
     403,
   );
   assert(
-    grant.body.allowed_commands.includes(command.type),
+    grant.body.allowed_commands.includes(command.type) || isAttendance(command.type),
     'FORBIDDEN',
     'Operación no autorizada.',
     403,
   );
-  if (
-    grant.body.register_number != null &&
-    (command.type === 'cut.create' || command.type === 'sale.create')
-  )
-    assert(
-      Number(command.payload.register_number) === grant.body.register_number,
-      'FORBIDDEN',
-      'La captura debe corresponder a tu caja seleccionada.',
-      403,
-    );
-  const branch = (await pool.query('SELECT active FROM branches WHERE id=$1', [command.branch_id]))
-    .rows[0];
+  const branch = (
+    await pool.query('SELECT active,register_count FROM branches WHERE id=$1', [command.branch_id])
+  ).rows[0];
   assert(
     branch?.active,
     'REQUIRES_ADMIN_REVIEW',
     'La sucursal fue eliminada; conserva la captura para revisión.',
   );
+  // Without Internet a person may work at any register of the store, not only the one this access
+  // was prepared for; administrators also at the virtual one that comes after them.
+  if (command.type === 'cut.create' || command.type === 'sale.create') {
+    const register = Number(command.payload.register_number);
+    assert(
+      (grant.body.register_number != null && register === grant.body.register_number) ||
+        (Number.isInteger(register) &&
+          register >= 1 &&
+          register <= branch.register_count + (grant.role === 'employee' ? 0 : 1)),
+      'FORBIDDEN',
+      'La captura debe corresponder a una caja de la sucursal.',
+      403,
+    );
+  }
   const occurred = Date.parse(command.occurred_at);
   assert(
     Number.isFinite(occurred) &&
@@ -311,4 +317,10 @@ export async function recordFailedLogin(username: string, branchId?: string) {
   await transaction(accounts[0].branch_id, (db) =>
     writeAudit(db, accounts[0].branch_id, accounts[0].id, 'auth.login_failed', {}),
   );
+}
+// Expired sessions and device passes are useless; without this they would pile up forever.
+export async function purgeExpiredSessions() {
+  await pool.query("DELETE FROM device_sessions WHERE expires_at<now()-interval '1 day'");
+  await pool.query("DELETE FROM device_challenges WHERE expires_at<now()-interval '1 day'");
+  await pool.query("DELETE FROM auth_sessions WHERE expires_at<now()-interval '1 day'");
 }

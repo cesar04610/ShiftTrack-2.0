@@ -155,7 +155,15 @@ export function sicarRow(
   alternate: string,
   description: string,
   price: string,
-  flags: { bulk?: boolean; vat?: boolean; ieps?: boolean } = {},
+  flags: {
+    bulk?: boolean;
+    vat?: boolean;
+    ieps?: boolean;
+    cost?: string;
+    tiers?: string[];
+    category?: string;
+    department?: string;
+  } = {},
 ) {
   const sn = (value?: boolean) => (value ? 'S' : 'N');
   return [
@@ -165,19 +173,15 @@ export function sicarRow(
     'false',
     '0',
     '0',
-    '1.000',
+    flags.cost ?? '1.000',
     price,
-    '0.000000',
-    '0.000',
-    '0.000000',
-    '0.000',
-    '0.000000',
-    '0.000',
+    // PRECIO 2, MAYOREO 2, PRECIO 3, MAYOREO 3, PRECIO 4 and MAYOREO 4.
+    ...[0, 1, 2, 3, 4, 5].map((i) => flags.tiers?.[i] ?? (i % 2 ? '0.000' : '0.000000')),
     '5.0000',
     '0.0000',
     '',
-    'SIN DEFINIR',
-    'SIN DEFINIR',
+    flags.department ?? 'SIN DEFINIR',
+    flags.category ?? 'SIN DEFINIR',
     'N',
     sn(flags.bulk),
     sn(flags.vat),

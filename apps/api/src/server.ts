@@ -7,7 +7,7 @@ import { randomUUID, randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import argon2 from 'argon2';
 import { z } from 'zod';
-import { pool, context, transaction, admin, owner, verifyRuntimeRole } from './db.js';
+import { pool, context, transaction, admin, owner, verifyRuntimeRole, isTemporary } from './db.js';
 import {
   identity,
   checkPassword,
@@ -19,6 +19,7 @@ import {
   verifySignature,
   digest,
   recordFailedLogin,
+  purgeExpiredSessions,
 } from './security.js';
 import { processCommand, commandSchema } from './commands.js';
 import {
@@ -29,6 +30,7 @@ import {
   shiftBusinessDate,
   type User,
 } from '../../../packages/domain/index.js';
+import { delivery, deliveryReady, publicDelivery } from './delivery.js';
 import { reports } from './reports.js';
 import { oauth } from './oauth.js';
 import { mcp } from './mcp.js';
@@ -37,6 +39,9 @@ import { modules } from './modules.js';
 import { supplierImport } from './supplier-import.js';
 import { sales, salesSnapshot } from './sales.js';
 import { airtime, airtimeSnapshot } from './airtime/service.js';
+import { products } from './products.js';
+import { inventory } from './inventory.js';
+import { ticketCapture } from './ticket-capture.js';
 import { media, purgeExpiredMedia } from './media.js';
 import { closeAbandonedClocks } from './attendance.js';
 import { alertsReady } from './alerts.js';
@@ -282,7 +287,7 @@ async function reserveRegister(req: express.Request, heartbeat = false) {
     return { register_number: null, device_id: null };
   }
   const { register_number } = z
-    .object({ register_number: z.number().int().min(1).max(100) })
+    .object({ register_number: z.number().int().min(1).max(101) })
     .parse(req.body);
   const sessionHash = digest(req.headers.authorization!.slice(7));
   return transaction(selectedBranch.id, async (db) => {
@@ -290,8 +295,11 @@ async function reserveRegister(req: express.Request, heartbeat = false) {
       await db.query('SELECT * FROM branches WHERE id=$1 FOR UPDATE', [selectedBranch.id])
     ).rows[0];
     assert(branch?.active, 'BRANCH_INACTIVE', 'Esta sucursal fue eliminada.', 403);
+    // The virtual register comes after the store's registers (4 when it has 3). Only
+    // administrators use it, to sell when every register of the store is taken.
+    const virtual = register_number === branch.register_count + 1;
     assert(
-      register_number <= branch.register_count,
+      register_number <= branch.register_count || (virtual && user.role !== 'employee'),
       'INVALID_REGISTER',
       'Elige una de las cajas configuradas en tu sucursal.',
       400,
@@ -315,6 +323,22 @@ async function reserveRegister(req: express.Request, heartbeat = false) {
       'Tu caja fue liberada. Selecciona una caja para continuar.',
       409,
     );
+    if (virtual && !heartbeat && held?.session_hash !== sessionHash) {
+      const taken = Number(
+        (
+          await db.query(
+            'SELECT count(*) FROM register_leases WHERE register_number<=$1 AND session_hash<>$2',
+            [branch.register_count, sessionHash],
+          )
+        ).rows[0].count,
+      );
+      assert(
+        taken >= branch.register_count,
+        'REGISTER_AVAILABLE',
+        'Todavía hay cajas libres: elige una de ellas. La caja virtual es para cuando todas están ocupadas.',
+        409,
+      );
+    }
     // Reclaim only this user's prior session on the same enrolled browser/device.
     // A late close notification can only revoke its old token, never the replacement.
     let recovered = false;
@@ -343,7 +367,9 @@ async function reserveRegister(req: express.Request, heartbeat = false) {
     assert(
       !held || held.session_hash === sessionHash || recovered,
       'REGISTER_OCCUPIED',
-      `La caja ${register_number} ya está ocupada. Selecciona otra caja.`,
+      virtual
+        ? `La caja virtual ${register_number} ya está ocupada. Espera a que se libere una caja.`
+        : `La caja ${register_number} ya está ocupada. Selecciona otra caja.`,
       409,
     );
 
@@ -377,7 +403,7 @@ async function reserveRegister(req: express.Request, heartbeat = false) {
         await db.query('INSERT INTO devices(id,branch_id,name,public_key) VALUES($1,$2,$3,$4)', [
           deviceId,
           selectedBranch.id,
-          `Caja ${register_number} · ${user.username}`,
+          `${virtual ? 'Caja virtual' : 'Caja'} ${register_number} · ${user.username}`,
           enrollment.public_key,
         ]);
       }
@@ -401,18 +427,30 @@ app.post('/api/v1/registers/heartbeat', async (req, res) =>
 );
 app.get('/api/v1/registers', async (req, res) => {
   const user = await identity(req.headers.authorization);
-  admin(user);
+  const deviceId = z.uuid().optional().parse(req.query.device_id) ?? null;
   const branch = await context(user, req.query.branch_id as string);
+  const rows = await transaction(
+    branch.id,
+    async (db) =>
+      (
+        await db.query(
+          // `mine` marks the register of this session, or the one this user left open on this same
+          // device and can take back; it is not shown to them as taken.
+          `SELECT r.register_number,u.name,u.username,
+                    (r.session_hash=$1 OR (r.user_id=$2 AND r.device_id=$3::uuid)) IS TRUE AS mine
+             FROM register_leases r JOIN users u ON u.id=r.user_id
+             -- A session that expired no longer holds its register.
+             JOIN auth_sessions s ON s.token_hash=r.session_hash AND (s.expires_at IS NULL OR s.expires_at>now())
+             WHERE r.expires_at IS NULL OR r.expires_at>now() ORDER BY r.register_number`,
+          [digest(req.headers.authorization!.slice(7)), user.id, deviceId],
+        )
+      ).rows,
+  );
+  // An employee only needs to know which registers are free, not who holds the others.
   res.json(
-    await transaction(
-      branch.id,
-      async (db) =>
-        (
-          await db.query(
-            'SELECT r.register_number,u.name,u.username FROM register_leases r JOIN users u ON u.id=r.user_id ORDER BY r.register_number',
-          )
-        ).rows,
-    ),
+    user.role === 'employee'
+      ? rows.map(({ register_number, mine }) => ({ register_number, mine }))
+      : rows,
   );
 });
 app.post(
@@ -589,6 +627,9 @@ app.post('/api/v1/sync/push', async (req, res) => {
     try {
       results.push(await processCommand(c, device.id));
     } catch (e) {
+      // Nothing is wrong with the capture: the device keeps it and sends it again by itself. What
+      // this request already confirmed is recognized then and not repeated.
+      if (isTemporary(e)) throw e;
       const err = e as AppError;
       results.push({
         operation_id: c.operation_id,
@@ -645,6 +686,17 @@ app.get('/api/v1/snapshot', async (req, res) => {
         shortages: await select('shortages', false, 'NOT resolved OR occurred_at>=$1', [sinceAt]),
         ...(await salesSnapshot(db, user.id)),
         ...(await airtimeSnapshot(db, user.id)),
+        // Whether this branch takes home delivery orders; the orders themselves are asked for apart.
+        delivery_enabled: (await deliveryReady(db))
+          ? (
+              await db.query(
+                `SELECT coalesce((SELECT enabled FROM delivery_settings WHERE branch_id=$1),false) OR EXISTS(
+                   SELECT 1 FROM delivery_orders WHERE status IN ('new','preparing','ready','on_way','outside')
+                     OR (status='delivered' AND sale_id IS NULL)) AS enabled`,
+                [b.id],
+              )
+            ).rows[0].enabled
+          : false,
       };
       const selected =
         user.role === 'employee'
@@ -677,7 +729,7 @@ app.get('/api/v1/snapshot', async (req, res) => {
       if (user.role !== 'employee') {
         result.users = (
           await db.query(
-            'SELECT id,username,name,role,branch_id,active,deleted_at FROM users WHERE branch_id=$1 OR role=$2',
+            'SELECT id,username,name,role,branch_id,active,deleted_at,auth_version FROM users WHERE branch_id=$1 OR role=$2',
             [b.id, 'superadmin'],
           )
         ).rows;
@@ -709,7 +761,9 @@ app.get('/api/v1/snapshot', async (req, res) => {
         result.categories = await select('expense_categories');
         // Who is working right now and at which register, for the dashboard.
         result.occupied_registers = (
-          await db.query('SELECT register_number,user_id FROM register_leases')
+          await db.query(
+            'SELECT l.register_number,l.user_id FROM register_leases l JOIN auth_sessions s ON s.token_hash=l.session_hash AND (s.expires_at IS NULL OR s.expires_at>now())',
+          )
         ).rows;
         // The screen asks for its pages online; the snapshot keeps the 10 newest for offline use
         // and the unread count for the menu.
@@ -1248,9 +1302,15 @@ async function employee(db: any, branch: string, id: string) {
     404,
   );
 }
+// La página del cliente y la del repartidor: sin sesión, solo ven lo de la tienda y su pedido.
+app.use('/api/v1/public', publicDelivery);
+app.use('/api/v1', delivery);
 app.use('/api/v1/suppliers/import', supplierImport);
 app.use('/api/v1', sales);
 app.use('/api/v1', airtime);
+app.use('/api/v1', products);
+app.use('/api/v1', inventory);
+app.use('/api/v1', ticketCapture);
 app.use('/api/v1', reports);
 app.use('/api/v1', metrics);
 app.use('/api/v1', modules);
@@ -1265,14 +1325,26 @@ if (process.env.WEB_DIST_DIR) {
   app.use(
     express.static(webDir, {
       setHeaders(res, path) {
-        if (path.endsWith('/sw.js') || path.endsWith('/index.html'))
+        if (path.endsWith('/sw.js') || path.endsWith('.html'))
           res.setHeader('Cache-Control', 'no-cache');
       },
     }),
   );
+  app.get(['/pedir/{*path}', '/entrega/{*path}'], (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile(resolve(webDir, 'pedir.html'));
+  });
   app.get('/{*path}', (_req, res) => res.sendFile(resolve(webDir, 'index.html')));
 }
 app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  if (isTemporary(err)) {
+    console.error({ code: err.code, message: err.message });
+    res.status(503).json({
+      code: 'TEMPORARY',
+      message: 'El servidor no pudo responder en este momento. Intenta de nuevo.',
+    });
+    return;
+  }
   const status = err instanceof z.ZodError ? 400 : err.code === '23505' ? 409 : err.status || 500;
   res.status(status).json({
     code:
@@ -1304,6 +1376,10 @@ if (process.env.NODE_ENV !== 'test') {
       .catch(() => console.error({ status: 'MEDIA_PURGE_FAILED' }));
   void purge();
   setInterval(purge, 6 * 3600_000).unref();
+  const purgeSessions = () =>
+    purgeExpiredSessions().catch(() => console.error({ status: 'SESSION_PURGE_FAILED' }));
+  void purgeSessions();
+  setInterval(purgeSessions, 6 * 3600_000).unref();
   const closeClocks = () =>
     closeAbandonedClocks()
       .then((n) => n && console.log({ status: 'CLOCKS_CLOSED', closed: n }))

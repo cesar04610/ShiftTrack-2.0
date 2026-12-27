@@ -16,6 +16,7 @@ import { z } from 'zod';
 import { writeAudit } from './audit-detail.js';
 import { cutDifferenceAlert, supplierDifferenceAlert } from './alerts.js';
 import { recordSale } from './sales.js';
+import { clockInOffline, clockOutOffline } from './attendance.js';
 export const commandSchema = z
   .object({
     operation_id: z.uuid(),
@@ -32,6 +33,8 @@ export const commandSchema = z
       'task.complete',
       'shortage.create',
       'sale.create',
+      'clock.in',
+      'clock.out',
     ]),
     branch_id: z.uuid(),
     device_id: z.uuid(),
@@ -312,11 +315,23 @@ export async function processCommand(c: Command, deviceId: string) {
         balance += BigInt(ticket.amount_cents);
         await entry(db, c, 'supplier_void', BigInt(ticket.amount_cents), 0n, p.reason);
       }
+    } else if (c.type === 'clock.in') {
+      await clockInOffline(db, b, actor, uuid(p.id), c.occurred_at);
+    } else if (c.type === 'clock.out') {
+      await clockOutOffline(db, actor, c.occurred_at);
     } else if (c.type === 'cut.create') {
+      // An entry captured without Internet may have joined one the server already had: then its id
+      // does not exist here and the cut belongs to the entry in course at that time.
+      const entryId =
+        p.clock_record_id &&
+        (await db.query('SELECT 1 FROM clock_records WHERE id=$1', [uuid(p.clock_record_id)]))
+          .rowCount
+          ? p.clock_record_id
+          : null;
       const clock = (
         await db.query(
           'SELECT * FROM clock_records WHERE user_id=$1 AND clock_in<=$2 AND ($3::uuid IS NULL OR id=$3) ORDER BY clock_in DESC LIMIT 1 FOR UPDATE',
-          [c.actor_user_id, c.occurred_at, p.clock_record_id ? uuid(p.clock_record_id) : null],
+          [c.actor_user_id, c.occurred_at, entryId],
         )
       ).rows[0];
       assert(clock, 'CLOCK_REQUIRED', 'Registra tu entrada antes de guardar el corte.');

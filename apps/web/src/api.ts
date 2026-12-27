@@ -49,33 +49,73 @@ export class ApiError extends Error {
     public code: string,
     message: string,
     public details?: any,
+    public status?: number,
   ) {
     super(message);
+  }
+}
+// The server or the connection could not answer now; the same request may work in a moment.
+export const isTemporary = (e: unknown) =>
+  e instanceof ApiError &&
+  (e.code === 'NETWORK' || e.code === 'RATE_LIMIT' || (e.status ?? 0) >= 500);
+// The time of the server in each answer, and how long the answer took. offline.ts listens.
+export const serverClock = { heard: (_at: number, _took: number) => {} };
+// Whether the last request reached the server. The browser says it is connected as soon as the
+// modem is on, even when there is no Internet behind it.
+let reached = true;
+export const serverReached = () => reached;
+// A quick check, so nobody waits for a request that will not be answered.
+export async function probe() {
+  if (!navigator.onLine) return false;
+  try {
+    return (await request('/health', undefined, undefined, 3_000)).status === 'ok';
+  } catch {
+    return false;
   }
 }
 export async function request(
   path: string,
   body?: unknown,
   authorization?: string,
-  timeoutMs = 15_000,
+  timeout = 15_000,
 ) {
   const token = authorization ?? (accessToken ? `Bearer ${accessToken}` : undefined);
+  const asked = performance.now();
   let response: Response;
   try {
     response = await fetch(`/api/v1${path}`, {
       method: body === undefined ? 'GET' : 'POST',
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: token } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(timeout),
     });
   } catch {
+    reached = false;
     throw new ApiError('NETWORK', 'No se pudo conectar con el servidor.');
   }
-  const result = await response.json();
-  if (!response.ok) throw new ApiError(result.code, result.message, result);
+  const took = performance.now() - asked;
+  let result: any;
+  try {
+    result = await response.json();
+  } catch {
+    if (response.status === 429)
+      throw new ApiError('RATE_LIMIT', 'Demasiados intentos. Espera unos minutos.');
+    // A page of the modem or of the hosting instead of an answer: the server was not reached.
+    reached = false;
+    throw new ApiError('NETWORK', 'No se pudo conectar con el servidor.');
+  }
+  reached = true;
+  const at = Date.parse(response.headers.get('date') || '');
+  if (at) serverClock.heard(at, took);
+  if (!response.ok) throw new ApiError(result.code, result.message, result, response.status);
   return result;
 }
-export async function onlineLogin(username: string, password: string, branchId?: string) {
+export async function onlineLogin(
+  username: string,
+  password: string,
+  branchId?: string,
+  wanted: (user: any) => boolean = () => true,
+) {
   const result = await request('/auth/login', {
     username,
     password,
@@ -87,6 +127,11 @@ export async function onlineLogin(username: string, password: string, branchId?:
       'Selecciona la sucursal en la que vas a trabajar.',
       result,
     );
+  if (!wanted(result.user)) {
+    // The person signed out while this was on its way.
+    await request('/auth/logout', {}, `Bearer ${result.access_token}`).catch(() => {});
+    return null;
+  }
   storeToken(result.access_token);
   return result;
 }
@@ -152,11 +197,13 @@ export async function uploadCatalog(
   mode: 'preview' | 'confirm',
   operationId?: string,
   previewHash?: string,
+  withStock = false,
 ) {
   if (!accessToken) throw new Error('Inicia sesión con conexión para importar el catálogo.');
   const query = new URLSearchParams({ branch_id: branchId, mode });
   if (operationId) query.set('operation_id', operationId);
   if (previewHash) query.set('preview_hash', previewHash);
+  if (withStock) query.set('stock', '1');
   let response: Response;
   try {
     response = await fetch(`/api/v1/products/import?${query}`, {
@@ -185,4 +232,37 @@ export async function imageUrl(id: string, branchId: string) {
   });
   if (!r.ok) throw new Error('No se pudo cargar la evidencia.');
   return URL.createObjectURL(await r.blob());
+}
+// The photo of a supplier's paper ticket, sent as the image itself.
+export async function uploadTicketPhoto(branchId: string, ticketId: string, photo: Blob) {
+  if (!accessToken) throw new Error('Inicia sesión con conexión para guardar la foto.');
+  let response: Response;
+  try {
+    response = await fetch(
+      `/api/v1/supplier-tickets/${ticketId}/photo?branch_id=${encodeURIComponent(branchId)}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': photo.type || 'image/jpeg',
+        },
+        body: photo,
+        signal: AbortSignal.timeout(60_000),
+      },
+    );
+  } catch {
+    throw new ApiError(
+      'NETWORK',
+      'No se pudo enviar la foto. Revisa la conexión e intenta de nuevo.',
+    );
+  }
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok)
+    throw new ApiError(
+      result.code || 'HTTP',
+      response.status === 413
+        ? 'La foto supera 5 MB.'
+        : result.message || 'No se pudo guardar la foto.',
+    );
+  return result;
 }

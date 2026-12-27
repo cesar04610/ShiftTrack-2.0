@@ -156,7 +156,7 @@ test('precio al público: suma IEPS 8% e IVA 16% y redondea a centavos', () => {
   a.equal(publicPrice(17_500_000n, false, false).uneven, false);
 });
 
-test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 1 y granel', () => {
+test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 1, precio de compra, granel, impuestos y existencia', () => {
   const parsed = parseCatalog(
     sicarFile([
       ...[
@@ -176,16 +176,43 @@ test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 
       clave_alterna: '608890030475',
       description: 'Tamix Picositas',
       price_cents: '400',
+      cost_mills: '1000',
       bulk: false,
+      vat: false,
+      ieps: true,
+      wholesale: [],
+      category: '',
+      department: '',
+      stock_milli: 5000,
     },
     {
       clave: '1000',
       clave_alterna: '',
       description: 'Aguacate kg',
       price_cents: '5800',
+      cost_mills: '1000',
       bulk: true,
+      vat: false,
+      ieps: false,
+      wholesale: [],
+      category: '',
+      department: '',
+      stock_milli: 5000,
     },
-    { clave: '500', clave_alterna: '', description: 'Sin precio', price_cents: '0', bulk: false },
+    {
+      clave: '500',
+      clave_alterna: '',
+      description: 'Sin precio',
+      price_cents: '0',
+      cost_mills: '1000',
+      bulk: false,
+      vat: false,
+      ieps: false,
+      wholesale: [],
+      category: '',
+      department: '',
+      stock_milli: 5000,
+    },
   ]);
   a.equal(parsed.unpriced, 1);
   a.deepEqual(
@@ -206,6 +233,35 @@ test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 
   );
 });
 
+test('catálogo SICAR: precios de mayoreo con impuestos, y se descartan los que no tienen sentido', () => {
+  const tiers = (rows: string[], price = '20.000000', flags = {}) => {
+    const parsed = parseCatalog(
+      sicarFile([sicarRow('1', '', 'Uno', price, { tiers: rows, ...flags })]),
+    );
+    return [parsed.products[0].wholesale, parsed.wholesaleIssues.length];
+  };
+  a.deepEqual(tiers(['18.000000', '6.000', '17.000000', '24.000']), [
+    [
+      [6000, 1800],
+      [24000, 1700],
+    ],
+    0,
+  ]);
+  a.deepEqual(tiers(['10.000000', '6.000'], '20.000000', { vat: true }), [[[6000, 1160]], 0]);
+  // Cheese by weight: the price may go up again at a second amount.
+  a.deepEqual(tiers(['15.000000', '0.500', '16.000000', '0.900'], '18.000000', { bulk: true }), [
+    [
+      [500, 1500],
+      [900, 1600],
+    ],
+    0,
+  ]);
+  a.deepEqual(tiers(['21.000000', '2.000']), [[], 1]);
+  a.deepEqual(tiers(['15.000000', '1.000']), [[], 1]);
+  a.deepEqual(tiers(['15.000000', '0.000', '0.000000', '240.000']), [[], 0]);
+  a.deepEqual(tiers(['13.000000', '12.000', '13.040000', '12.000']), [[[12000, 1300]], 0]);
+});
+
 test('importación: vista previa sin guardar, permisos, confirmación idempotente y reemplazo', async () => {
   const file = catalog();
   a.equal((await upload(file, 'preview', employeeToken)).status, 403);
@@ -218,7 +274,9 @@ test('importación: vista previa sin guardar, permisos, confirmación idempotent
     changed: 0,
     unchanged: 0,
     removed: 0,
+    kept: 0,
     bulk: 1,
+    wholesale: 0,
     unpriced: 1,
     uneven: 0,
     invalid: 0,
@@ -257,6 +315,15 @@ test('importación: vista previa sin guardar, permisos, confirmación idempotent
     'Tamix Picositas',
     400,
     0,
+    1000,
+    // IVA, IEPS, pieces per supplier box and whether the purchase price is per box.
+    0,
+    1,
+    1,
+    0,
+    [],
+    '',
+    '',
   ]);
   a.deepEqual((await get(`/products?branch_id=${branch}&version=1`, employeeToken)).body, {
     version: 1,
@@ -391,7 +458,8 @@ test('venta: se guarda con sus renglones, valida totales y pago, y no se duplica
   await rejected({ total_cents: '13000', received_cents: '13000' }, 'INVALID_SALE');
   await rejected({ received_cents: '13349' }, 'INVALID_SALE');
   await rejected({ payment: 'card', received_cents: '20000' }, 'INVALID_SALE');
-  await rejected({ register_number: '2' }, 'FORBIDDEN');
+  // Any register of the store is accepted; one that does not exist is not.
+  await rejected({ register_number: '99' }, 'FORBIDDEN');
   await rejected({ items: '[]' }, /./);
   await rejected({ items: 'no es json' }, 'INVALID_SALE');
   await rejected(

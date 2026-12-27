@@ -1,6 +1,26 @@
+import { resolve } from 'node:path';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
+import type { Connect, Plugin } from 'vite';
+// The customer's and the courier's pages are their own document (pedir.html), as the API serves
+// them in production.
+const publicPages: Connect.NextHandleFunction = (req, _res, next) => {
+  if (/^\/(pedir|entrega)\//.test(req.url || '')) req.url = '/pedir.html';
+  next();
+};
+const pedir: Plugin = {
+  name: 'pedir',
+  enforce: 'post',
+  configureServer: (server) => void server.middlewares.use(publicPages),
+  configurePreviewServer: (server) => void server.middlewares.use(publicPages),
+  // Customers must not be offered the staff application to install.
+  transformIndexHtml: {
+    order: 'post',
+    handler: (html, context) =>
+      context.path.endsWith('pedir.html') ? html.replace(/<link rel="manifest"[^>]*>/, '') : html,
+  },
+};
 export default defineConfig({
   root: 'apps/web',
   envDir: '../..',
@@ -20,12 +40,27 @@ export default defineConfig({
       workbox: {
         clientsClaim: true,
         globPatterns: ['**/*.{js,css,html,svg,woff2}'],
+        globIgnores: ['pedir.html', 'assets/pedir-*'],
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/mcp$/, /^\/\.well-known\//],
+        navigateFallbackDenylist: [
+          /^\/(pedir|entrega)\//,
+          /^\/api\//,
+          /^\/mcp$/,
+          /^\/\.well-known\//,
+        ],
         runtimeCaching: [],
       },
     }),
+    pedir,
   ],
+  build: {
+    rollupOptions: {
+      input: [
+        resolve(import.meta.dirname, 'index.html'),
+        resolve(import.meta.dirname, 'pedir.html'),
+      ],
+    },
+  },
   server: {
     port: 5173,
     strictPort: true,

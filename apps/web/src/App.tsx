@@ -1,11 +1,13 @@
 import { useState, useEffect, useId, useRef, type FormEvent, type ReactNode } from 'react';
 import {
+  ArrowLeft,
   Store,
   LayoutDashboard,
   Users,
   CalendarDays,
   ClipboardCheck,
   BarChart3,
+  Bike,
   TrendingUp,
   ShoppingBag,
   Receipt,
@@ -21,6 +23,7 @@ import {
   Check,
   Menu,
   ShoppingCart,
+  Boxes,
   Package,
   Bell,
   CheckCheck,
@@ -39,15 +42,30 @@ import {
   type User,
   type Command,
 } from '../../../packages/domain/index.js';
-import { request, ApiError, download, imageUrl, hasOnlineSession } from './api';
+import {
+  request,
+  ApiError,
+  download,
+  imageUrl,
+  hasOnlineSession,
+  probe,
+  serverReached,
+  isTemporary,
+} from './api';
 import SupplierImport from './SupplierImport';
 import SearchSelect from './SearchSelect';
 import Reports from './Reports';
 import AiConnections from './AiConnections';
 import Metrics from './Metrics';
-import SalesScreen, { ProductsAdmin, TurnSales, turnSales } from './Sales';
+import SalesScreen, { ProductsAdmin, TurnSales, turnSales, usePhone } from './Sales';
+import OfflineReadiness, { ReadyLine } from './OfflineReadiness';
+import InventoryScreen from './Inventory';
+import OrdersScreen, { NewOrderBanner, useOrders } from './Orders';
+import ProductList from './Products';
+import { shrink, TicketExtras, WithTicketExtras, type TicketInfo } from './SupplierTickets';
 import AirtimeScreen, { AirtimeAdmin, AirtimeTurn, airtimeTurn } from './Airtime';
 import UserBoard from './UserBoard';
+import ErrorBoundary from './ErrorBoundary';
 import TaskBoard, { setupLabel } from './TaskBoard';
 import ScheduleBoard, { addDays, monday } from './ScheduleBoard';
 import {
@@ -64,6 +82,11 @@ import {
   selectRegister,
   leaveRegister,
   preparedRegister,
+  suppliersPrepared,
+  reconnect,
+  reconnectRefused,
+  clockIn,
+  clockOut,
   type Pending,
 } from './offline';
 type Field = {
@@ -853,7 +876,11 @@ function CutsPanel({
                 value: String(editedCut.register_number),
                 options: Array.from(
                   { length: Math.max(registerCount, Number(editedCut.register_number)) },
-                  (_, i) => ({ value: String(i + 1), label: `Caja ${i + 1}` }),
+                  // A cut of the administrators' virtual register keeps its number.
+                  (_, i) => ({
+                    value: String(i + 1),
+                    label: i === registerCount ? `Caja virtual ${i + 1}` : `Caja ${i + 1}`,
+                  }),
                 ),
               },
               {
@@ -1088,6 +1115,8 @@ const adminNav = [
   ['Métricas', TrendingUp],
   ['Notificaciones', Bell],
   ['Productos', Package],
+  ['Inventario', Boxes],
+  ['Pedidos', Bike],
   ['Cortes', Receipt],
   ['Caja general', Wallet],
   ['Configuración', Settings],
@@ -1096,6 +1125,9 @@ const employeeNav = [
   ['Horario', CalendarDays],
   ['Ventas', ShoppingCart],
   ['Recargas y servicios', Smartphone],
+  ['Pedidos', Bike],
+  ['Productos', Package],
+  ['Inventario', Boxes],
   ['Tareas', ClipboardCheck],
   ['Caja proveedores', Wallet],
   ['Faltantes', PackageX],
@@ -1106,6 +1138,103 @@ const labels: Record<string, string> = {
   admin: 'Administrador',
   employee: 'Empleado',
 };
+const refusedMessage =
+  'Volvió Internet, pero tu usuario o contraseña cambiaron. Cierra sesión y vuelve a entrar para seguir. Lo que ya guardaste se conserva.';
+const registerLabel = (number: number | string, count: number) =>
+  Number(number) > count ? `Caja virtual ${number}` : `Caja ${number}`;
+// Registers someone can pick: the free ones of the store (all of them while nobody holds
+// any), and, for administrators, the virtual register after them (4 when the store has 3) only when all are
+// taken.
+// The one they already hold always stays in the list.
+function freeRegisters(
+  count: number,
+  taken: number[] | null,
+  current: number | null,
+  offline = false,
+) {
+  const real = Array.from({ length: count }, (_, i) => i + 1);
+  const free = taken ? real.filter((n) => !taken.includes(n) || n === current) : real;
+  const full = !!taken && real.every((n) => taken.includes(n));
+  const list = free.map((n) => ({ number: n, virtual: false }));
+  // Without Internet nobody knows which are taken, so all of them and the virtual one are offered.
+  if (offline || (full && !taken.includes(count + 1)) || current === count + 1)
+    list.push({ number: count + 1, virtual: true });
+  return list;
+}
+// The employee's register list. Someone else may take a register while it is open: the choice is then
+// cleared, never moved to another register.
+function RegisterPicker({
+  options,
+  full,
+  onOpen,
+  onSubmit,
+}: {
+  options: { value: string; label: string }[];
+  full: boolean;
+  onOpen: () => void;
+  onSubmit: (number: number) => Promise<void>;
+}) {
+  const [chosen, setChosen] = useState(''),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState(''),
+    id = useId();
+  const value = options.some((o) => o.value === chosen) ? chosen : '';
+  return (
+    <form
+      className="form"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        setError('');
+        try {
+          await onSubmit(Number(value));
+        } catch (e) {
+          setError((e as Error).message);
+          onOpen();
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <div className="fields">
+        <div className="field">
+          <label htmlFor={id}>Selecciona tu caja</label>
+          <select
+            id={id}
+            required
+            value={value}
+            onFocus={onOpen}
+            onPointerDown={onOpen}
+            onChange={(e) => setChosen(e.target.value)}
+          >
+            <option value="" disabled>
+              Seleccionar…
+            </option>
+            {options.map((o) => (
+              <option value={o.value} key={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+      {full && !options.length && (
+        <div className="notice warning" role="status">
+          Todas las cajas están ocupadas. Espera a que se libere una o pide a un administrador que
+          la libere en Configuración.
+        </div>
+      )}
+      {error && (
+        <div className="error" role="alert">
+          {error}
+        </div>
+      )}
+      <button className="primary" disabled={busy || !value}>
+        {busy ? 'Guardando…' : 'Entrar a esta caja'}
+      </button>
+    </form>
+  );
+}
 export default function App() {
   const [user, setUser] = useState<User | null>(null),
     [loginBranches, setLoginBranches] = useState<{ id: string; name: string }[]>([]),
@@ -1120,12 +1249,19 @@ export default function App() {
     [newRegisterCount, setNewRegisterCount] = useState(1),
     [addingSupplier, setAddingSupplier] = useState(false),
     [occupiedRegisters, setOccupiedRegisters] = useState<any[]>([]),
+    // Registers that other sessions hold, for the administrator's register list; null if unknown.
+    [takenRegisters, setTakenRegisters] = useState<number[] | null>(null),
+    // Set while the server has not confirmed the register, chosen without Internet: '' until it is
+    // asked, then why it said no. Selling continues either way; null when it is confirmed.
+    [unclaimed, setUnclaimed] = useState<string | null>(null),
     [releasingRegister, setReleasingRegister] = useState<number | null>(null),
     [data, setData] = useState<any>(null),
     [page, setPage] = useState('Inicio'),
     [pending, setPending] = useState<Pending[]>([]),
     [online, setOnline] = useState(navigator.onLine),
     [message, setMessage] = useState(''),
+    // The ticket just paid at the supplier register, to offer its photo and capture right away.
+    [lastTicket, setLastTicket] = useState<TicketInfo | null>(null),
     [busy, setBusy] = useState(false),
     [mobile, setMobile] = useState(false),
     [prepared, setPrepared] = useState(false),
@@ -1165,6 +1301,40 @@ export default function App() {
     setData(loaded);
     setPending(loadedPending);
   }
+  const live = useRef({ online, registerNumber, unclaimed });
+  live.current = { online, registerNumber, unclaimed };
+  const phone = usePhone();
+  // After working without Internet: opens the session again and asks the server for the register.
+  async function goOnline() {
+    if (!user || !branchId) return;
+    const mine = () =>
+      currentScope.current.user === user.id && currentScope.current.branch === branchId;
+    if (!hasOnlineSession()) {
+      const session = await reconnect();
+      if (!session || !mine()) return;
+      setSessionEnd(session.sessionEnd);
+      const list = await request('/branches');
+      await db.caches.put({ id: `branches:${user.id}`, value: list });
+      if (!mine()) return;
+      setBranches(list);
+    }
+    const { registerNumber: register, unclaimed: waiting } = live.current;
+    if (waiting === null) return;
+    try {
+      if (register != null) {
+        const result = await selectRegister(register, true, branchId);
+        const device = (await getDevice(branchId)).id;
+        if (!mine() || live.current.registerNumber !== register) return;
+        setPrepared(result.prepared);
+        setDeviceId(device);
+      } else if (user.role !== 'employee')
+        await request('/registers/select', { branch_id: branchId, register_number: null });
+      if (mine()) setUnclaimed(null);
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.code === 'NETWORK') throw e;
+      if (mine()) setUnclaimed(e.message);
+    }
+  }
   async function synchronize() {
     // Offline, syncing falls back to the saved copy without an error; that must not mark the app
     // as connected, or an employee who signed in offline would be asked to sign in again.
@@ -1172,12 +1342,19 @@ export default function App() {
       setOnline(false);
       return;
     }
+    // The modem may be on without Internet: ask first, without holding the screen.
+    if (!live.current.online && !(await probe())) return;
     setBusy(true);
     try {
-      await sync();
+      // What was captured without Internet goes first, the entry among it.
+      await sync().catch((e) => {
+        if (e instanceof ApiError && e.code === 'NETWORK') throw e;
+        notify(e);
+      });
+      await goOnline();
       await refresh();
       // The connection may have dropped while syncing: report the state it ends in.
-      setOnline(navigator.onLine);
+      setOnline(navigator.onLine && serverReached());
     } catch (e) {
       if (e instanceof ApiError && e.code === 'NETWORK') setOnline(false);
       else notify(e);
@@ -1187,12 +1364,14 @@ export default function App() {
   }
   useEffect(() => {
     if (user && branchId) {
-      refresh().catch(notify);
+      // Without Internet, straight to the saved copy instead of waiting for the server.
+      refresh(live.current.online).catch(notify);
     }
   }, [user, branchId]);
   useEffect(() => {
     const listener = () => {
-      setOnline(navigator.onLine);
+      // Back in the network is not yet back online: synchronize finds out.
+      if (!navigator.onLine || !user) setOnline(navigator.onLine);
       if (navigator.onLine && user) synchronize();
     };
     window.addEventListener('online', listener);
@@ -1214,7 +1393,8 @@ export default function App() {
       user &&
       user.role !== 'employee' &&
       registerNumber == null &&
-      employeeNav.some(([label]) => label === page)
+      employeeNav.some(([label]) => label === page) &&
+      !adminNav.some(([label]) => label === page)
     )
       setPage('Inicio');
   }, [user, registerNumber, page]);
@@ -1245,8 +1425,29 @@ export default function App() {
     if (user && user.role !== 'employee' && page === 'Configuración' && branchId)
       request(`/registers?branch_id=${branchId}`).then(setOccupiedRegisters).catch(notify);
   }, [user, page, branchId]);
+  async function loadTakenRegisters() {
+    if (!user || !branchId || !online || !hasOnlineSession()) return;
+    let taken: number[] | null = null;
+    try {
+      const device = (await getDevice(branchId)).id;
+      const rows = await request(`/registers?branch_id=${branchId}&device_id=${device}`);
+      taken = rows.filter((r: any) => !r.mine).map((r: any) => Number(r.register_number));
+    } catch {
+      /* Without the list every register is offered; the server still refuses a taken one. */
+    }
+    if (currentScope.current.user === user.id && currentScope.current.branch === branchId)
+      setTakenRegisters(taken);
+  }
   useEffect(() => {
-    if (!user || !registerNumber || !online || !hasOnlineSession()) return;
+    setTakenRegisters(null);
+    // An employee already in a register does not change it here.
+    if (user?.role === 'employee' && registerPicked) return;
+    loadTakenRegisters();
+    const timer = setInterval(loadTakenRegisters, 30_000);
+    return () => clearInterval(timer);
+  }, [user, branchId, online, registerPicked]);
+  useEffect(() => {
+    if (!user || !registerNumber || !online || unclaimed !== null || !hasOnlineSession()) return;
     let cancelled = false;
     const renew = async () => {
       try {
@@ -1257,7 +1458,8 @@ export default function App() {
       } catch (e) {
         if (cancelled) return;
         if (e instanceof ApiError && e.code === 'NETWORK') setOnline(false);
-        else {
+        // Only a real answer takes the register away, not a passing failure of the server.
+        else if (!isTemporary(e)) {
           setRegisterNumber(null);
           setRegisterChosen(false);
           setMessage((e as Error).message);
@@ -1270,7 +1472,8 @@ export default function App() {
       cancelled = true;
       clearInterval(interval);
     };
-  }, [user, branchId, registerNumber, online]);
+  }, [user, branchId, registerNumber, online, unclaimed]);
+  const orders = useOrders(user ? branchId : undefined, !!data?.delivery_enabled, online);
   async function signIn(values: Record<string, string>) {
     let result;
     try {
@@ -1285,11 +1488,14 @@ export default function App() {
     setSessionEnd(result.sessionEnd);
     setRegisterNumber(null);
     setRegisterChosen(false);
+    setUnclaimed(null);
     setData(null);
+    // Known before the screen loads its data.
+    setOnline(!result.offline);
+    if (result.offline) await clockIn(result.user, result.user.branch_id!).catch(notify);
     setUser(result.user);
     setPrepared(result.prepared);
     setDeviceId((await getDevice()).id);
-    setOnline(!result.offline);
     setPage(result.user.role === 'employee' ? 'Horario' : 'Inicio');
     let list;
     if (result.offline) {
@@ -1308,7 +1514,10 @@ export default function App() {
     setLoginNotice(notice);
   }
   async function signOut() {
+    // With Internet the server records the exit; without it, this computer does.
+    if (user && !online) await clockOut(user, branchId).catch(() => {});
     await logout();
+    setUnclaimed(null);
     setSessionEnd(null);
     setLoginNotice('');
     setRegisterNumber(null);
@@ -1333,10 +1542,7 @@ export default function App() {
     }
   }
   async function command(type: Command['type'], values: Record<string, string>, photo?: Blob) {
-    if (online && !hasOnlineSession())
-      throw new Error(
-        'Inicia sesión nuevamente con conexión para validar tu caja antes de capturar nuevos movimientos. Tus pendientes se conservan.',
-      );
+    if (reconnectRefused()) throw new Error(refusedMessage);
     if (!registerNumber || !prepared)
       throw new Error('Selecciona una caja con conexión para registrar movimientos.');
     await enqueue(type, values, user!, branchId, photo);
@@ -1346,10 +1552,7 @@ export default function App() {
   }
   // A sale is saved on this device first, like every capture, and sent when there is connection.
   async function sell(values: Record<string, string>) {
-    if (online && !hasOnlineSession())
-      throw new Error(
-        'Inicia sesión nuevamente con conexión para validar tu caja antes de registrar ventas. Tus pendientes se conservan.',
-      );
+    if (reconnectRefused()) throw new Error(refusedMessage);
     if (!registerNumber || !prepared)
       throw new Error('Selecciona una caja con conexión para registrar ventas.');
     await enqueue('sale.create', values, user!, branchId);
@@ -1409,6 +1612,7 @@ export default function App() {
             <span className={online ? 'dot' : 'dot amber'} />
             {online ? 'Acceso conectado' : 'Sin conexión · acceso previamente preparado'}
           </div>
+          <ReadyLine />
         </div>
         <p className="login-footer">Turnos · Tareas · Proveedores · Caja</p>
       </div>
@@ -1423,9 +1627,12 @@ export default function App() {
   const nav = employeeNav.filter(
     ([label]) =>
       (!isAdmin || registerNumber != null) &&
+      // Administrators already have these in their own menu.
+      (!isAdmin || !['Productos', 'Inventario', 'Pedidos'].includes(label)) &&
+      (label !== 'Pedidos' || data?.delivery_enabled) &&
       (label !== 'Caja proveedores' ||
         isAdmin ||
-        (prepared && registerNumber === data?.branch.supplier_register)),
+        (prepared && suppliersPrepared() && registerNumber === data?.branch.supplier_register)),
   );
   const managementNav = adminNav.filter(
     ([label]) => label !== 'Notificaciones' || user.role === 'superadmin',
@@ -1435,10 +1642,15 @@ export default function App() {
   const unreadAlerts: number =
     data?.alerts_unread ?? (data?.alerts || []).filter((a: any) => !a.read_at).length;
   const isManagementPage =
-    page === 'Nuevo usuario' || managementNav.some(([label]) => label === page);
+    page === 'Nuevo usuario' ||
+    // Productos and Inventario are in both menus: for an employee they are part of the daily work.
+    (managementNav.some(([label]) => label === page) &&
+      (isAdmin || !nav.some(([label]) => label === page)));
   const b = data?.branch,
-    deviceReady = prepared && registerNumber === b?.supplier_register,
-    canCapture = prepared && registerNumber != null;
+    deviceReady = prepared && suppliersPrepared() && registerNumber === b?.supplier_register,
+    canCapture = prepared && registerNumber != null,
+    // On a computer the sale takes the whole window; the arrow at the top returns to the menu.
+    fullSale = page === 'Ventas' && !phone && registerChosen;
   // The balance comes from the server's totals: the list below only carries recent movements.
   const treasury = data?.treasury || [],
     cash = data?.treasury_totals
@@ -1468,8 +1680,12 @@ export default function App() {
     'Actividad caja proveedores': 'Todos los movimientos de la caja de proveedores del día.',
     Cortes: 'Ventas, efectivo contado y diferencias.',
     Ventas: 'Venta de respaldo para cuando SICAR no está disponible.',
-    Productos: 'Catálogo importado de SICAR, ventas, recargas y pagos de servicios.',
     'Recargas y servicios': 'Recargas de tiempo aire y pagos de servicios, con su ticket.',
+    Productos: isAdmin
+      ? 'Alta y cambios de productos, catálogo de SICAR, ventas, recargas y pagos de servicios.'
+      : 'Da de alta, modifica o elimina productos de la sucursal.',
+    Inventario: 'Escanea o busca un producto, revisa su existencia y captura lo que contaste.',
+    Pedidos: 'Pedidos a domicilio de los clientes, desde que llegan hasta que se cobran.',
     'Mi corte': 'Registra el efectivo de ventas de este turno.',
     'Caja general': 'Efectivo y banco, con movimientos trazables.',
     Faltantes: 'Productos que hacen falta en la sucursal.',
@@ -1493,9 +1709,12 @@ export default function App() {
     />
   );
   return (
-    <div className={`app ${isAdmin ? '' : 'employee-app'}`}>
+    <div className={`app ${isAdmin ? '' : 'employee-app'} ${fullSale ? 'full-sale' : ''}`}>
       {mobile && (
         <div className="sidebar-backdrop" aria-hidden="true" onClick={() => setMobile(false)} />
+      )}
+      {page !== 'Pedidos' && registerChosen && (
+        <NewOrderBanner waiting={orders.waiting} onOpen={() => setPage('Pedidos')} />
       )}
       <aside className={mobile ? 'sidebar show' : 'sidebar'}>
         <div className="sidebar-brand">
@@ -1604,14 +1823,27 @@ export default function App() {
       <div className="workspace">
         <header className="topbar">
           <div className="topbar-left">
-            <button
-              className="icon-button mobile-menu"
-              aria-label="Abrir menú"
-              onClick={() => setMobile(!mobile)}
-            >
-              <Menu />
-            </button>
-            <Store size={18} />
+            {fullSale ? (
+              <button
+                className="icon-button back-to-menu"
+                aria-label="Regresar al menú"
+                title="Regresar al menú"
+                onClick={() => setPage(isAdmin ? 'Inicio' : 'Horario')}
+              >
+                <ArrowLeft size={22} />
+              </button>
+            ) : (
+              <>
+                <button
+                  className="icon-button mobile-menu"
+                  aria-label="Abrir menú"
+                  onClick={() => setMobile(!mobile)}
+                >
+                  <Menu />
+                </button>
+                <Store size={18} />
+              </>
+            )}
             {user.role === 'superadmin' ? (
               <select
                 aria-label="Sucursal"
@@ -1628,6 +1860,7 @@ export default function App() {
                     .then(() => {
                       setRegisterNumber(null);
                       setRegisterChosen(false);
+                      setUnclaimed(null);
                       setPrepared(false);
                       setBranchId(next);
                       setData(null);
@@ -1655,13 +1888,28 @@ export default function App() {
                 aria-label="Caja de trabajo"
                 className="register-select"
                 value={registerNumber ?? ''}
-                disabled={busy || !online}
+                disabled={busy && online}
+                // The list follows who holds each register right when it is opened.
+                onFocus={loadTakenRegisters}
+                onPointerDown={loadTakenRegisters}
                 onChange={(e) => {
                   const next = e.target.value ? Number(e.target.value) : null;
+                  if (!online) {
+                    // Any register; the server hears about it when the Internet returns.
+                    (next == null ? Promise.resolve() : selectRegister(next, false, branchId))
+                      .then(() => {
+                        setRegisterNumber(next);
+                        setUnclaimed('');
+                        if (next != null) setPrepared(true);
+                      })
+                      .catch(notify);
+                    return;
+                  }
                   setBusy(true);
                   (async () => {
                     if (registerNumber != null) await leaveRegister(branchId, online);
                     setRegisterNumber(null);
+                    setUnclaimed(null);
                     setPrepared(false);
                     if (next != null) {
                       const result = await selectRegister(next, online, branchId);
@@ -1672,24 +1920,24 @@ export default function App() {
                     }
                   })()
                     .catch(notify)
-                    .finally(() => setBusy(false));
+                    .finally(() => {
+                      setBusy(false);
+                      loadTakenRegisters();
+                    });
                 }}
               >
                 <option value="">Sin caja</option>
-                {Array.from(
-                  {
-                    length:
-                      b?.register_count ||
-                      branches.find((x) => x.id === branchId)?.register_count ||
-                      1,
-                  },
-                  (_, i) => (
-                    <option value={i + 1} key={i + 1}>
-                      Caja {i + 1}
-                      {i + 1 === b?.supplier_register ? ' · Proveedores' : ''}
-                    </option>
-                  ),
-                )}
+                {freeRegisters(
+                  b?.register_count || branches.find((x) => x.id === branchId)?.register_count || 1,
+                  takenRegisters,
+                  registerNumber,
+                  !online,
+                ).map((n) => (
+                  <option value={n.number} key={n.number}>
+                    {n.virtual ? `Caja virtual ${n.number}` : `Caja ${n.number}`}
+                    {n.number === b?.supplier_register ? ' · Proveedores' : ''}
+                  </option>
+                ))}
               </select>
             )}
             <span
@@ -1710,7 +1958,7 @@ export default function App() {
             </button>
           </div>
         </header>
-        <main>
+        <ErrorBoundary page={page}>
           {registerChosen && b && page === 'Inicio' ? (
             <div className="page-heading home-heading">
               {/* The page name stays for screen readers; on screen only the greeting and date. */}
@@ -1771,10 +2019,15 @@ export default function App() {
               conservan.
             </div>
           )}
-          {!!registerNumber && online && !hasOnlineSession() && (
-            <div className="notice">
-              Recuperaste la conexión. Los pendientes pueden sincronizarse; inicia sesión de nuevo
-              para validar la ocupación de tu caja antes de registrar nuevos movimientos.
+          {reconnectRefused() && (
+            <div className="notice warning" role="alert">
+              {refusedMessage}
+            </div>
+          )}
+          {!!registerNumber && online && unclaimed && (
+            <div className="notice warning" role="status">
+              {unclaimed} Tú puedes seguir vendiendo: tus ventas se guardan como Caja{' '}
+              {registerNumber}.
             </div>
           )}
           {!!registerNumber && !prepared && (
@@ -1876,41 +2129,25 @@ export default function App() {
             <Card title="Caja de trabajo">
               <p>
                 {online
-                  ? 'Selecciona tu caja. Si otra sesión ya la ocupa, el sistema te pedirá elegir otra.'
-                  : 'Sin conexión no se puede comprobar si otra persona ocupa la caja. Solo puedes usar la última caja que preparaste con Internet.'}
+                  ? 'Selecciona tu caja. Solo aparecen las que están libres.'
+                  : 'Sin conexión no se puede comprobar si otra persona ocupa la caja. Elige la caja en la que estás.'}
               </p>
-              <Form
-                fields={[
-                  {
-                    name: 'register_number',
-                    label: 'Selecciona tu caja',
-                    options: online
-                      ? Array.from(
-                          {
-                            length:
-                              b?.register_count ||
-                              branches.find((x) => x.id === branchId)?.register_count ||
-                              1,
-                          },
-                          (_, i) => ({
-                            value: String(i + 1),
-                            label: `Caja ${i + 1}${i + 1 === b?.supplier_register ? ' · Proveedores' : ''}`,
-                          }),
-                        )
-                      : preparedRegister()
-                        ? [
-                            {
-                              value: String(preparedRegister()),
-                              label: `Caja ${preparedRegister()}`,
-                            },
-                          ]
-                        : [],
-                  },
-                ]}
-                label="Entrar a esta caja"
-                onSubmit={async (v) => {
-                  const number = Number(v.register_number);
+              <RegisterPicker
+                options={freeRegisters(
+                  b?.register_count || branches.find((x) => x.id === branchId)?.register_count || 1,
+                  online ? takenRegisters : null,
+                  null,
+                )
+                  .filter((n) => !n.virtual)
+                  .map((n) => ({
+                    value: String(n.number),
+                    label: `Caja ${n.number}${n.number === b?.supplier_register ? ' · Proveedores' : ''}`,
+                  }))}
+                full={online}
+                onOpen={loadTakenRegisters}
+                onSubmit={async (number) => {
                   const result = await selectRegister(number, online, branchId);
+                  setUnclaimed(online ? null : '');
                   setRegisterNumber(number);
                   setRegisterChosen(true);
                   setPrepared(result.prepared);
@@ -2059,7 +2296,9 @@ export default function App() {
                               </strong>
                               {working && (
                                 <span className="badge">
-                                  {lease ? `Caja ${lease.register_number}` : 'Sin caja'}
+                                  {lease
+                                    ? registerLabel(lease.register_number, b.register_count)
+                                    : 'Sin caja'}
                                 </span>
                               )}
                               {x.status === 'unscheduled' && (
@@ -2317,10 +2556,23 @@ export default function App() {
                       <Form
                         fields={[
                           { name: 'source_date', label: 'Inicio de semana origen', type: 'date' },
-                          { name: 'target_date', label: 'Inicio de semana destino', type: 'date' },
+                          {
+                            name: 'target_date',
+                            label: 'Inicio de semana destino',
+                            type: 'date',
+                          },
                         ]}
                         label="Copiar horarios"
-                        onSubmit={(v) => mutate('/schedules/clone', v)}
+                        onSubmit={async (v) => {
+                          const r = await request('/schedules/clone', {
+                            ...v,
+                            branch_id: branchId,
+                          });
+                          await refresh();
+                          setMessage(
+                            `Se copiaron ${r.count} turnos.${r.skipped ? ` ${r.skipped} no se copiaron porque esa persona ya tenía un turno a esa hora.` : ''}`,
+                          );
+                        }}
                       />
                     </Card>
                   )}
@@ -2478,14 +2730,23 @@ export default function App() {
                           { name: 'note', label: 'Nota', optional: true },
                         ]}
                         label="Guardar ticket"
-                        onSubmit={(v) =>
-                          command('supplier.ticket.create', {
-                            id: crypto.randomUUID(),
+                        onSubmit={async (v) => {
+                          const id = crypto.randomUUID(),
+                            amount = parseMoney(v.amount);
+                          await command('supplier.ticket.create', {
+                            id,
                             supplier_id: v.supplier_id,
-                            amount_cents: parseMoney(v.amount),
+                            amount_cents: amount,
                             note: v.note,
-                          })
-                        }
+                          });
+                          setLastTicket({
+                            id,
+                            amount_cents: amount,
+                            company:
+                              data.suppliers.find((s: any) => s.id === v.supplier_id)?.company ||
+                              'Proveedor',
+                          });
+                        }}
                       />
                     </Card>
                   )}
@@ -2595,43 +2856,127 @@ export default function App() {
                       )}
                     </Card>
                   )}
-                  <Card title="Tickets de compra y pago · hoy">
-                    <Table
-                      empty="Aún no hay tickets registrados hoy."
-                      headers={['Fecha', 'Proveedor', 'Importe', 'Estado', 'Nota', '']}
-                      rows={(data.tickets || [])
-                        .filter((t: any) => localTime(t.occurred_at, b.timezone).date === date)
-                        .map((t: any) => [
-                          time(t.occurred_at, b.timezone),
-                          data.suppliers.find((s: any) => s.id === t.supplier_id)?.company,
-                          money(t.amount_cents),
-                          t.voided ? 'Anulado' : 'Registrado',
-                          t.note,
-                          deviceReady && !t.voided && t.actor_user_id === user.id ? (
-                            <Form
-                              fields={[{ name: 'reason', label: 'Motivo' }]}
-                              label="Anular"
-                              onSubmit={(v) =>
-                                command('supplier.ticket.void', { id: t.id, reason: v.reason })
-                              }
+                  <WithTicketExtras
+                    branchId={branchId}
+                    online={online}
+                    ids={[
+                      ...new Set(
+                        [
+                          lastTicket?.id,
+                          ...(data.tickets || [])
+                            .filter((t: any) => localTime(t.occurred_at, b.timezone).date === date)
+                            .map((t: any) => t.id),
+                        ].filter(Boolean) as string[],
+                      ),
+                    ]}
+                  >
+                    {(extras, reloadExtras) => (
+                      <>
+                        {lastTicket && deviceReady && (
+                          <Card title="Ticket guardado">
+                            <p>
+                              {lastTicket.company} · {money(lastTicket.amount_cents)}. Si quieres,
+                              toma la foto del ticket o captúralo producto por producto; las dos son
+                              opcionales.
+                            </p>
+                            <TicketExtras
+                              ticket={lastTicket}
+                              branchId={branchId}
+                              catalogVersion={data.catalog?.version}
+                              online={online}
+                              canEdit
+                              capture={extras.captures[lastTicket.id]}
+                              photo={extras.photos[lastTicket.id]}
+                              onChanged={() => {
+                                reloadExtras();
+                                refresh().catch(() => {});
+                              }}
+                              onMessage={setMessage}
                             />
-                          ) : null,
-                        ])}
-                    />
-                    <p>
-                      <strong>
-                        Total de gastos de hoy:{' '}
-                        {money(
-                          (data.tickets || [])
-                            .filter(
-                              (t: any) =>
-                                !t.voided && localTime(t.occurred_at, b.timezone).date === date,
-                            )
-                            .reduce((s: bigint, t: any) => s + BigInt(t.amount_cents), 0n),
+                            <button
+                              type="button"
+                              className="text-button"
+                              onClick={() => setLastTicket(null)}
+                            >
+                              Listo, cerrar
+                            </button>
+                          </Card>
                         )}
-                      </strong>
-                    </p>
-                  </Card>
+                        <Card title="Tickets de compra y pago · hoy">
+                          <Table
+                            empty="Aún no hay tickets registrados hoy."
+                            headers={[
+                              'Fecha',
+                              'Proveedor',
+                              'Importe',
+                              'Estado',
+                              'Nota',
+                              'Foto y captura',
+                              '',
+                            ]}
+                            rows={(data.tickets || [])
+                              .filter(
+                                (t: any) => localTime(t.occurred_at, b.timezone).date === date,
+                              )
+                              .map((t: any) => [
+                                time(t.occurred_at, b.timezone),
+                                data.suppliers.find((s: any) => s.id === t.supplier_id)?.company,
+                                money(t.amount_cents),
+                                t.voided ? 'Anulado' : 'Registrado',
+                                t.note,
+                                <TicketExtras
+                                  key={t.id}
+                                  ticket={{
+                                    id: t.id,
+                                    amount_cents: t.amount_cents,
+                                    company:
+                                      data.suppliers.find((s: any) => s.id === t.supplier_id)
+                                        ?.company || 'Proveedor',
+                                  }}
+                                  branchId={branchId}
+                                  catalogVersion={data.catalog?.version}
+                                  online={online}
+                                  canEdit={!t.voided && (deviceReady || isAdmin)}
+                                  capture={extras.captures[t.id]}
+                                  photo={extras.photos[t.id]}
+                                  onChanged={() => {
+                                    reloadExtras();
+                                    refresh().catch(() => {});
+                                  }}
+                                  onMessage={setMessage}
+                                />,
+                                deviceReady && !t.voided && t.actor_user_id === user.id ? (
+                                  <Form
+                                    fields={[{ name: 'reason', label: 'Motivo' }]}
+                                    label="Anular"
+                                    onSubmit={(v) =>
+                                      command('supplier.ticket.void', {
+                                        id: t.id,
+                                        reason: v.reason,
+                                      })
+                                    }
+                                  />
+                                ) : null,
+                              ])}
+                          />
+                          <p>
+                            <strong>
+                              Total de gastos de hoy:{' '}
+                              {money(
+                                (data.tickets || [])
+                                  .filter(
+                                    (t: any) =>
+                                      !t.voided &&
+                                      localTime(t.occurred_at, b.timezone).date === date,
+                                  )
+                                  .reduce((s: bigint, t: any) => s + BigInt(t.amount_cents), 0n),
+                              )}
+                            </strong>
+                          </p>
+                        </Card>
+                      </>
+                    )}
+                  </WithTicketExtras>
                 </>
               )}
               {page === 'Caja proveedores' && deviceReady && (
@@ -2803,6 +3148,41 @@ export default function App() {
                   online={online}
                   timezone={b.timezone}
                   today={workDay}
+                />
+              )}
+              {page === 'Pedidos' && (
+                <OrdersScreen
+                  key={branchId}
+                  branchId={branchId}
+                  board={orders.board}
+                  error={orders.error}
+                  reload={orders.reload}
+                  online={online}
+                  isAdmin={isAdmin}
+                  registerNumber={registerNumber}
+                  catalogVersion={data.catalog?.version}
+                  timezone={b.timezone}
+                  onSettled={() => refresh()}
+                />
+              )}
+              {page === 'Inventario' && (
+                <InventoryScreen
+                  key={branchId}
+                  branchId={branchId}
+                  catalogVersion={data.catalog?.version}
+                  online={online}
+                  isAdmin={isAdmin}
+                  timezone={b.timezone}
+                  today={workDay}
+                />
+              )}
+              {page === 'Productos' && !isAdmin && (
+                <ProductList
+                  key={branchId}
+                  branchId={branchId}
+                  online={online}
+                  catalogVersion={data.catalog?.version}
+                  onChanged={() => refresh()}
                 />
               )}
               {page === 'Productos' && isAdmin && (
@@ -3144,7 +3524,11 @@ export default function App() {
                         <Form
                           fields={[
                             { name: 'name', label: 'Nombre de sucursal' },
-                            { name: 'timezone', label: 'Zona horaria', value: 'America/Chihuahua' },
+                            {
+                              name: 'timezone',
+                              label: 'Zona horaria',
+                              value: 'America/Chihuahua',
+                            },
                             {
                               name: 'register_count',
                               label: 'Cantidad de cajas',
@@ -3199,7 +3583,7 @@ export default function App() {
                   <Table
                     headers={['Caja', 'Empleado', 'Acción']}
                     rows={occupiedRegisters.map((r) => [
-                      `Caja ${r.register_number}`,
+                      registerLabel(r.register_number, b.register_count),
                       r.name,
                       <button
                         className="secondary"
@@ -3229,6 +3613,11 @@ export default function App() {
                       </button>
                     </>
                   )}
+                </Card>
+              )}
+              {page === 'Configuración' && isAdmin && b?.active && (
+                <Card title="Vender sin Internet en esta computadora">
+                  <OfflineReadiness key={branchId} branchId={branchId} users={data?.users || []} />
                 </Card>
               )}
               {page === 'Configuración' && isAdmin && b?.active && (
@@ -3268,7 +3657,7 @@ export default function App() {
               <span>Acceso offline preparado · Caja {registerNumber || preparedRegister()}</span>
             )}
           </footer>
-        </main>
+        </ErrorBoundary>
       </div>
     </div>
   );
@@ -3691,7 +4080,10 @@ function PhotoForm({ onSubmit }: { onSubmit: (note: string, photo?: Blob) => Pro
           data = new FormData(form),
           photo = data.get('photo') as File;
         try {
-          await onSubmit(String(data.get('note') || ''), photo?.size ? photo : undefined);
+          await onSubmit(
+            String(data.get('note') || ''),
+            photo?.size ? await shrink(photo) : undefined,
+          );
           form.reset();
         } catch (e) {
           setError((e as Error).message);
@@ -3706,7 +4098,7 @@ function PhotoForm({ onSubmit }: { onSubmit: (note: string, photo?: Blob) => Pro
           <input id={`${id}-note`} name="note" />
         </div>
         <div className="field">
-          <label htmlFor={`${id}-photo`}>Fotografía opcional · máximo 5 MiB</label>
+          <label htmlFor={`${id}-photo`}>Fotografía opcional</label>
           <input
             id={`${id}-photo`}
             name="photo"

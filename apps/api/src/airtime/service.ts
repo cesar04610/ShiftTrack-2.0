@@ -32,7 +32,7 @@ const RESEND_WINDOW_MS = 5 * 60_000;
 export const folioLabel = (folio: number | string) => `R-${String(folio).padStart(6, '0')}`;
 
 let ready = false;
-// Mientras no se aplique la migración 023, el resto de Mostrador sigue funcionando sin este módulo.
+// Mientras no se aplique la migración 032, el resto de Mostrador sigue funcionando sin este módulo.
 export async function airtimeReady(db: Pick<pg.PoolClient, 'query'>) {
   if (ready) return true;
   ready = !!(await db.query("SELECT to_regclass('public.airtime_attempts') AS t")).rows[0].t;
@@ -400,7 +400,7 @@ airtime.post('/airtime/operations', async (req, res) => {
     assert(
       await airtimeReady(db),
       'SCHEMA_NOT_READY',
-      'Las recargas aún no están disponibles: falta aplicar la migración 023.',
+      'Las recargas aún no están disponibles: falta aplicar la migración 032.',
       503,
     );
     const existing = (

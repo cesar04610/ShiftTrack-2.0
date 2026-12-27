@@ -1,12 +1,14 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { money, parseMoney } from '../../../packages/domain/index.js';
+import { lineCents, money, parseMoney, unitCents } from '../../../packages/domain/index.js';
 import { loadCatalog, type CatalogProduct } from './offline';
+import MobileSales from './MobileSales';
+import ProductList from './Products';
 import { request, uploadCatalog } from './api';
 
 // Backup point of sale, used when SICAR is down. It follows SICAR's keys so cashiers already
 // know it: scan or type a code, F2 searches, F5 sets the quantity, F6 deletes, Esc charges.
 export const MAX_LINES = 150;
-type Line = { key: number; product: CatalogProduct; quantity: number };
+export type Line = { key: number; product: CatalogProduct; quantity: number };
 type Modal =
   | null
   | { type: 'search' }
@@ -17,15 +19,29 @@ type Modal =
   | { type: 'change'; total: number; received: number; payment: 'cash' | 'card' };
 export type TurnSummary = { count: number; total: bigint; cash: bigint; card: bigint };
 
-const pesos = (cents: number | bigint) => money(String(cents));
+export const pesos = (cents: number | bigint) => money(String(cents));
 const fold = (value: string) => value.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
-// Quantities are thousandths: 1000 is one piece or one kilo.
-export const lineTotal = (quantity: number, price: number) =>
-  Math.floor((quantity * price + 500) / 1000);
-const quantityLabel = (line: { product: CatalogProduct; quantity: number }) =>
+export const lineTotal = lineCents;
+export const unitPrice = (product: CatalogProduct, quantity: number) =>
+  unitCents(product, quantity);
+export const lineAmount = (line: { product: CatalogProduct; quantity: number }) =>
+  lineTotal(line.quantity, unitPrice(line.product, line.quantity));
+export const wholesaleText = (product: Pick<CatalogProduct, 'wholesale' | 'bulk'>) =>
+  product.wholesale
+    .map(
+      ([units, cents]) => `Desde ${units / 1000} ${product.bulk ? 'kg' : 'pzas'}: ${pesos(cents)}`,
+    )
+    .join(' · ');
+export const quantityLabel = (line: { product: CatalogProduct; quantity: number }) =>
   line.product.bulk
     ? `${(line.quantity / 1000).toFixed(3)} kg`
     : String(Number((line.quantity / 1000).toFixed(3)));
+
+// Nobody hands over a whole extra bill of $1,000: it is a product scanned in this box, or a typo.
+export const tooMuch = (total: number, received: number) =>
+  received - total >= 100_000
+    ? `El cambio sería de ${pesos(received - total)}. Revisa con cuánto paga; si escaneaste un producto, vuelve a la venta y agrégalo ahí.`
+    : '';
 
 // The sales a cashier still has to hand over: everything since their last cut, at most one day.
 export function turnSales(data: any, userId: string): TurnSummary {
@@ -86,7 +102,18 @@ function catalogIndex(products: CatalogProduct[]) {
     },
   };
 }
-function useCatalog(branchId: string, version: number | undefined) {
+// Bulk products are weighed in kilos, as in SICAR: 0.3 is 300 grams. Up to three decimals (a gram);
+// a comma works as the point. Returns thousandths of a kilo, or 0 when it is not a valid amount.
+export function parseKilos(text: string) {
+  const match = /^(\d{0,4})(?:[.,](\d{0,3}))?$/.exec(text.trim());
+  return match ? Number(match[1] || 0) * 1000 + Number((match[2] || '').padEnd(3, '0')) : 0;
+}
+// Whoever is used to typing grams would sell 300 kilos instead of 300 grams.
+export const kilosWarning = (quantity: number) =>
+  quantity >= 50_000
+    ? `Son ${quantity / 1000} kilos. Si son gramos, escribe ${quantity / 1_000_000}.`
+    : '';
+export function useCatalog(branchId: string, version: number | undefined) {
   const [products, setProducts] = useState<CatalogProduct[] | null>(null);
   useEffect(() => {
     let current = true;
@@ -142,19 +169,22 @@ export function TurnSales({ summary }: { summary: TurnSummary }) {
 }
 
 // The sale in progress survives a visit to another page; it belongs to one user at one branch.
-const carts = new Map<string, Line[]>();
+// The phone and computer screens share it, so turning the phone does not lose the sale.
+export const carts = new Map<string, Line[]>();
 let lineKey = 0;
-
-export default function SalesScreen({
-  branchId,
-  userId,
-  catalogVersion,
-  registerNumber,
-  canSell,
-  summary,
-  onSell,
-  onOpenCut,
-}: {
+export const nextLineKey = () => ++lineKey;
+// The same rule for both screens: no price, no sale; a repeated piece adds one more.
+export function addLine(lines: Line[], product: CatalogProduct): Line[] | string {
+  if (product.price <= 0)
+    return `«${product.description}» no tiene precio en el catálogo. No se puede vender.`;
+  const same = product.bulk ? undefined : lines.find((l) => l.product.id === product.id);
+  if (!same && lines.length >= MAX_LINES)
+    return `Una venta admite hasta ${MAX_LINES} renglones. Cobra esta venta y abre otra.`;
+  return same
+    ? lines.map((l) => (l === same ? { ...l, quantity: l.quantity + 1000 } : l))
+    : [...lines, { key: nextLineKey(), product, quantity: 1000 }];
+}
+export type SalesProps = {
   branchId: string;
   userId: string;
   catalogVersion?: number;
@@ -163,11 +193,40 @@ export default function SalesScreen({
   summary: TurnSummary;
   onSell: (payload: Record<string, string>) => Promise<void>;
   onOpenCut: () => void;
-}) {
+};
+// A phone (touch screen, narrow) gets its own screen made for fingers and the camera; a
+// computer keeps the SICAR-like keyboard screen.
+const PHONE = '(pointer: coarse) and (max-width: 1023px)';
+export function usePhone() {
+  const [phone, setPhone] = useState(() => !!window.matchMedia?.(PHONE).matches);
+  useEffect(() => {
+    const query = window.matchMedia?.(PHONE);
+    if (!query) return;
+    const change = () => setPhone(query.matches);
+    query.addEventListener('change', change);
+    return () => query.removeEventListener('change', change);
+  }, []);
+  return phone;
+}
+export default function SalesScreen(props: SalesProps) {
+  return usePhone() ? <MobileSales {...props} /> : <DesktopSales {...props} />;
+}
+
+function DesktopSales({
+  branchId,
+  userId,
+  catalogVersion,
+  registerNumber,
+  canSell,
+  summary,
+  onSell,
+  onOpenCut,
+}: SalesProps) {
   const cartKey = `${branchId}:${userId}`;
   const { products, index } = useCatalog(branchId, catalogVersion);
   const [lines, setLines] = useState<Line[]>(() => carts.get(cartKey) || []),
     [selected, setSelected] = useState<number | null>(null),
+    [lastId, setLastId] = useState<string | null>(null),
     [code, setCode] = useState(''),
     [error, setError] = useState(''),
     [modal, setModal] = useState<Modal>(null),
@@ -178,11 +237,12 @@ export default function SalesScreen({
     [query, setQuery] = useState(''),
     [highlight, setHighlight] = useState(0),
     [amount, setAmount] = useState('');
-  const codeInput = useRef<HTMLInputElement>(null),
+  const scannedAt = useRef(0),
+    codeInput = useRef<HTMLInputElement>(null),
     receivedInput = useRef<HTMLInputElement>(null),
     finishButton = useRef<HTMLButtonElement>(null),
     inputId = useId();
-  const total = lines.reduce((sum, l) => sum + lineTotal(l.quantity, l.product.price), 0);
+  const total = lines.reduce((sum, l) => sum + lineAmount(l), 0);
   const results = useMemo(
     () => (modal?.type === 'search' ? index.search(query) : []),
     [modal, query, index],
@@ -206,40 +266,53 @@ export default function SalesScreen({
   }, [highlight, selected, results]);
 
   function addProduct(product: CatalogProduct) {
-    if (product.price <= 0) {
-      setError(`«${product.description}» no tiene precio en el catálogo. No se puede vender.`);
+    const next = addLine(lines, product);
+    if (typeof next === 'string') {
+      setError(next);
       return false;
     }
-    const same = product.bulk ? undefined : lines.find((l) => l.product.id === product.id);
-    if (!same && lines.length >= MAX_LINES) {
-      setError(`Una venta admite hasta ${MAX_LINES} renglones. Cobra esta venta y abre otra.`);
-      return false;
-    }
-    setLines(
-      same
-        ? lines.map((l) => (l === same ? { ...l, quantity: l.quantity + 1000 } : l))
-        : [...lines, { key: ++lineKey, product, quantity: 1000 }],
-    );
+    setLines(next);
+    setLastId(product.id);
     setSelected(null);
     setError('');
     return true;
+  }
+  // Enter with nothing typed: one more piece of the selected product or, with none selected, of the
+  // last one scanned. Bulk products are weighed, so Enter does not add a kilo to them.
+  function addPiece() {
+    // Some scanners end the code with two Enters; the second one is not the cashier's.
+    if (performance.now() - scannedAt.current < 80) return;
+    // After an error the next Enter only clears it: the last product is not the one just scanned.
+    if (error) return setError('');
+    const line =
+      lines.find((l) => l.key === selected) ??
+      [...lines].reverse().find((l) => l.product.id === lastId) ??
+      lines.at(-1);
+    if (!line || line.product.bulk || line.quantity + 1000 > 9_999_000) return;
+    setLines(lines.map((l) => (l === line ? { ...l, quantity: l.quantity + 1000 } : l)));
   }
   function submitCode(event: FormEvent) {
     event.preventDefault();
     const text = code.trim();
     setCode('');
-    if (!text) return;
+    if (!text) return addPiece();
+    scannedAt.current = performance.now();
     const product = index.find(text);
     if (product) addProduct(product);
     else setError(`Producto no encontrado: ${text}`);
   }
   function openQuantity(line: Line | undefined) {
     if (!line) return;
-    setAmount(String(line.product.bulk ? line.quantity : line.quantity / 1000));
+    setAmount(String(line.quantity / 1000));
     setModal({ type: 'quantity', key: line.key });
   }
-  const amountValue = /^\d{1,6}$/.test(amount.trim()) ? Number(amount.trim()) : 0,
-    newQuantity = editing ? (editing.product.bulk ? amountValue : amountValue * 1000) : 0;
+  const newQuantity = !editing
+    ? 0
+    : editing.product.bulk
+      ? parseKilos(amount)
+      : /^\d{1,4}$/.test(amount.trim())
+        ? Number(amount.trim()) * 1000
+        : 0;
   function saveQuantity(event: FormEvent) {
     event.preventDefault();
     if (!editing || newQuantity <= 0 || newQuantity > 9_999_000) return;
@@ -247,6 +320,8 @@ export default function SalesScreen({
     setModal(null);
   }
   function remove() {
+    // Leaves the button, so the next Enter does not delete again.
+    codeInput.current?.focus();
     if (selected != null) {
       setLines(lines.filter((l) => l.key !== selected));
       setSelected(null);
@@ -273,6 +348,11 @@ export default function SalesScreen({
     if (receivedCents === null) return setPayError('Escribe con cuánto paga el cliente.');
     if (receivedCents < total)
       return setPayError(`Faltan ${pesos(total - receivedCents)} para cubrir el total.`);
+    const excess = tooMuch(total, receivedCents);
+    if (excess) {
+      receivedInput.current?.select();
+      return setPayError(excess);
+    }
     setSaving(true);
     setPayError('');
     try {
@@ -282,7 +362,9 @@ export default function SalesScreen({
         payment,
         total_cents: String(total),
         received_cents: String(receivedCents),
-        items: JSON.stringify(lines.map((l) => [l.product.id, l.quantity, l.product.price])),
+        items: JSON.stringify(
+          lines.map((l) => [l.product.id, l.quantity, unitPrice(l.product, l.quantity)]),
+        ),
       });
       setLines([]);
       setSelected(null);
@@ -320,6 +402,17 @@ export default function SalesScreen({
       return;
     }
     if (!canSell) return;
+    if (event.key === 'Enter') {
+      const inControl = document.activeElement?.closest('input,button,a,select,textarea');
+      // Holding Enter counts once; after a click elsewhere Enter still belongs to the code box.
+      if (event.repeat) event.preventDefault();
+      else if (!inControl) {
+        event.preventDefault();
+        codeInput.current?.focus();
+        codeInput.current?.form?.requestSubmit();
+      }
+      return;
+    }
     const position = lines.findIndex((l) => l.key === selected);
     if (event.key === 'F2') {
       setQuery('');
@@ -425,8 +518,13 @@ export default function SalesScreen({
                 </td>
                 <td>{line.product.clave}</td>
                 <td>{line.product.description}</td>
-                <td className="number">{pesos(line.product.price)}</td>
-                <td className="number">{pesos(lineTotal(line.quantity, line.product.price))}</td>
+                <td className="number">
+                  {unitPrice(line.product, line.quantity) < line.product.price && (
+                    <em className="pos-tag">Mayoreo</em>
+                  )}{' '}
+                  {pesos(unitPrice(line.product, line.quantity))}
+                </td>
+                <td className="number">{pesos(lineAmount(line))}</td>
               </tr>
             ))}
           </tbody>
@@ -506,6 +604,9 @@ export default function SalesScreen({
                     <td>
                       {p.description}
                       {p.bulk && <em className="pos-tag">Granel</em>}
+                      {p.wholesale.length > 0 && (
+                        <small className="pos-wholesale">{wholesaleText(p)}</small>
+                      )}
                     </td>
                     <td className="number">{p.price > 0 ? pesos(p.price) : 'Sin precio'}</td>
                   </tr>
@@ -529,12 +630,12 @@ export default function SalesScreen({
           <form onSubmit={saveQuantity}>
             <div className="field">
               <label htmlFor={`${inputId}-quantity`}>
-                {editing.product.bulk ? 'Cantidad en gramos' : 'Cantidad de piezas'}
+                {editing.product.bulk ? 'Cantidad en kilos' : 'Cantidad de piezas'}
               </label>
               <input
                 id={`${inputId}-quantity`}
                 autoFocus
-                inputMode="numeric"
+                inputMode={editing.product.bulk ? 'decimal' : 'numeric'}
                 autoComplete="off"
                 value={amount}
                 onFocus={(e) => e.target.select()}
@@ -545,14 +646,25 @@ export default function SalesScreen({
               {newQuantity > 0 ? (
                 <>
                   {editing.product.bulk && <>{(newQuantity / 1000).toFixed(3)} kg · </>}
-                  Importe: <strong>{pesos(lineTotal(newQuantity, editing.product.price))}</strong>
+                  {unitPrice(editing.product, newQuantity) < editing.product.price && (
+                    <>Mayoreo a {pesos(unitPrice(editing.product, newQuantity))} · </>
+                  )}
+                  Importe:{' '}
+                  <strong>
+                    {pesos(lineAmount({ product: editing.product, quantity: newQuantity }))}
+                  </strong>
                 </>
               ) : editing.product.bulk ? (
-                'Escribe los gramos, sin decimales. Un kilo son 1000.'
+                'Escribe los kilos: 0.3 son 300 gramos, 0.5 es medio kilo.'
               ) : (
                 'Escribe un número entero de piezas.'
               )}
             </p>
+            {editing.product.bulk && kilosWarning(newQuantity) && (
+              <div className="notice warning" role="alert">
+                {kilosWarning(newQuantity)}
+              </div>
+            )}
             <div className="import-actions">
               <button type="submit" className="primary" disabled={newQuantity <= 0}>
                 Aceptar (Enter)
@@ -719,14 +831,22 @@ type Preview = {
     | 'changed'
     | 'unchanged'
     | 'removed'
+    | 'kept'
     | 'bulk'
+    | 'wholesale'
     | 'unpriced'
     | 'uneven'
     | 'invalid',
     number
-  >;
+  > & {
+    stock?: number;
+    stock_available?: number;
+    stock_negative?: number;
+    stock_invalid?: number;
+  };
   invalid: { row: number; clave: string; description: string; message: string }[];
   uneven: { row: number; clave: string; description: string; message: string }[];
+  wholesale_issues: { row: number; clave: string; description: string; message: string }[];
   sample: { clave: string; description: string; price_cents: string; bulk: boolean }[];
 };
 const count = (n: number) => n.toLocaleString('es-MX');
@@ -746,7 +866,8 @@ function CatalogImport({
     [preview, setPreview] = useState<Preview>(),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
-    [saved, setSaved] = useState<Preview['summary']>();
+    [saved, setSaved] = useState<Preview['summary']>(),
+    [withStock, setWithStock] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null),
     fileInput = useRef<HTMLInputElement>(null),
     operation = useRef(crypto.randomUUID()),
@@ -765,6 +886,7 @@ function CatalogImport({
   function reset() {
     setFile(undefined);
     setPreview(undefined);
+    setWithStock(false);
     setError('');
     if (fileInput.current) fileInput.current.value = '';
     operation.current = crypto.randomUUID();
@@ -786,6 +908,7 @@ function CatalogImport({
         mode,
         operation.current,
         preview?.preview_hash,
+        withStock,
       );
       if (!active.current) return;
       if (mode === 'preview') setPreview(result);
@@ -854,9 +977,11 @@ function CatalogImport({
           aquí ese archivo <strong>.xls</strong> tal como sale, sin modificarlo.
         </p>
         <p>
-          Solo se guardan clave, clave alterna, descripción, precio 1 y si se vende a granel. Al
-          precio se le suman IVA (16%) e IEPS (8%) cuando el artículo los tiene marcados. El archivo
-          reemplaza al catálogo: lo que ya no venga en él deja de venderse.
+          Solo se guardan clave, clave alterna, descripción, precio 1, precios de mayoreo (2 a 4),
+          categoría, departamento y si se vende a granel. A los precios se les suman IVA (16%) e
+          IEPS (8%) cuando el artículo los tiene marcados. El archivo reemplaza al catálogo: lo que
+          ya no venga en él deja de venderse. No cambia los productos que agregaste, modificaste o
+          eliminaste a mano en Mostrador.
         </p>
         <div className="field import-file">
           <label htmlFor={`${title}-file`}>Archivo de SICAR (.xls · hasta 8 MB)</label>
@@ -881,6 +1006,26 @@ function CatalogImport({
             }}
           />
         </div>
+        <label className="import-stock">
+          <input
+            type="checkbox"
+            checked={withStock}
+            disabled={busy}
+            onChange={(e) => {
+              setWithStock(e.target.checked);
+              setPreview(undefined);
+              setSaved(undefined);
+              operation.current = crypto.randomUUID();
+            }}
+          />
+          <span>
+            <strong>Importar también existencias</strong>
+            <small>
+              Úsalo solo al dejar SICAR, con la tienda cerrada y sin ventas pendientes de enviar. La
+              columna EXIST. del archivo reemplaza la existencia de cada producto en Inventario.
+            </small>
+          </span>
+        </label>
         {error && (
           <div className="error" role="alert">
             {error}
@@ -893,6 +1038,8 @@ function CatalogImport({
               {count(saved.total)} productos a la venta: {count(saved.new)} nuevos,{' '}
               {count(saved.changed)} actualizados y {count(saved.removed)} dados de baja. Cada caja
               lo descarga sola al actualizar su pantalla con conexión.
+              {saved.stock !== undefined &&
+                ` Se guardó la existencia de ${count(saved.stock)} productos.`}
             </p>
           </div>
         )}
@@ -902,13 +1049,29 @@ function CatalogImport({
               <p>
                 <strong>{count(s.total)} productos</strong> en el archivo: {count(s.new)} nuevos,{' '}
                 {count(s.changed)} con cambios y {count(s.unchanged)} sin cambios. {count(s.bulk)}{' '}
-                se venden a granel.
+                se venden a granel y {count(s.wholesale)} tienen precio de mayoreo.
               </p>
               <ul>
+                {s.stock !== undefined && (
+                  <li>
+                    Se reemplazará la existencia de <strong>{count(s.stock)}</strong> productos;{' '}
+                    {count(s.stock_available!)} tienen al menos una pieza o kilo parcial.
+                    {s.stock_negative! > 0 &&
+                      ` ${count(s.stock_negative!)} vienen en negativo y empezarán en 0.`}
+                    {s.stock_invalid! > 0 &&
+                      ` ${count(s.stock_invalid!)} no traen una existencia válida y se quedan como están.`}
+                  </li>
+                )}
                 {s.removed > 0 && (
                   <li>
                     <strong>{count(s.removed)}</strong> productos del catálogo actual ya no vienen
                     en el archivo y dejarán de venderse.
+                  </li>
+                )}
+                {s.kept > 0 && (
+                  <li>
+                    <strong>{count(s.kept)}</strong> se cambiaron a mano en Mostrador y se conservan
+                    así.
                   </li>
                 )}
                 {s.unpriced > 0 && (
@@ -932,6 +1095,7 @@ function CatalogImport({
             </div>
             {issues('Filas que se omitirán', preview.invalid, true)}
             {issues('Precios con centavos poco comunes', preview.uneven)}
+            {issues('Precios de mayoreo que no se aplicarán', preview.wholesale_issues, true)}
             <details className="import-issues">
               <summary>Muestra de cómo quedan los primeros productos</summary>
               <div className="table-wrap import-preview">
@@ -998,14 +1162,10 @@ export function ProductsAdmin({
   today: string;
   onImported: () => Promise<void>;
 }) {
-  const { index } = useCatalog(branchId, catalog?.version);
-  const [query, setQuery] = useState(''),
-    [date, setDate] = useState(today),
+  const [date, setDate] = useState(today),
     [sales, setSales] = useState<any[] | null>(null),
     [error, setError] = useState('');
-  const found = useMemo(() => index.search(query, 30), [index, query]);
-  const lookupId = useId(),
-    dateId = useId();
+  const dateId = useId();
   useEffect(() => {
     let current = true;
     setSales(null);
@@ -1039,9 +1199,15 @@ export function ProductsAdmin({
     );
   return (
     <>
+      <ProductList
+        branchId={branchId}
+        online={online}
+        catalogVersion={catalog?.version}
+        onChanged={onImported}
+      />
       <section className="card">
         <div className="card-title">
-          <h2>Catálogo de productos</h2>
+          <h2>Importar de SICAR</h2>
           <p>
             {catalog?.imported_at
               ? `${count(catalog.product_count)} productos a la venta · última importación ${new Intl.DateTimeFormat(
@@ -1052,8 +1218,8 @@ export function ProductsAdmin({
           </p>
         </div>
         <p>
-          El catálogo se usa en <strong>Ventas</strong> cuando SICAR no está disponible. Vuelve a
-          importarlo cada vez que cambien precios o productos en SICAR.
+          Trae al catálogo los productos y precios de SICAR. Los productos que agregaste,
+          modificaste o eliminaste aquí a mano se quedan como los dejaste.
         </p>
         <CatalogImport
           key={branchId}
@@ -1062,43 +1228,6 @@ export function ProductsAdmin({
           online={online}
           onImported={onImported}
         />
-        <div className="field catalog-lookup">
-          <label htmlFor={lookupId}>Consultar un producto del catálogo</label>
-          <input
-            id={lookupId}
-            value={query}
-            autoComplete="off"
-            placeholder="Descripción o clave"
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </div>
-        {query.trim() && (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Clave</th>
-                  <th>Clave alterna</th>
-                  <th>Descripción</th>
-                  <th>Precio al público</th>
-                  <th>Granel</th>
-                </tr>
-              </thead>
-              <tbody>
-                {found.map((p) => (
-                  <tr key={p.id}>
-                    <td>{p.clave}</td>
-                    <td>{p.alt || '—'}</td>
-                    <td>{p.description}</td>
-                    <td>{p.price > 0 ? pesos(p.price) : 'Sin precio'}</td>
-                    <td>{p.bulk ? 'Sí' : 'No'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {!found.length && <p className="pos-empty">Ningún producto coincide.</p>}
-          </div>
-        )}
       </section>
       <section className="card">
         <div className="card-title">
@@ -1151,6 +1280,7 @@ export function ProductsAdmin({
                   <summary>
                     <span>
                       {hour(sale.occurred_at)} · Caja {sale.register_number} · {sale.user_name}
+                      {sale.order_number && ` · Pedido #${sale.order_number}`}
                     </span>
                     <span>
                       {sale.payment === 'card' ? 'Tarjeta' : 'Efectivo'} ·{' '}
@@ -1181,6 +1311,9 @@ export function ProductsAdmin({
                       </tbody>
                     </table>
                   </div>
+                  {Number(sale.delivery_fee_cents) > 0 && (
+                    <p>Envío a domicilio {money(sale.delivery_fee_cents)}</p>
+                  )}
                   {sale.payment === 'cash' && (
                     <p>
                       Pagó con {money(sale.received_cents)} · Cambio {money(sale.change_cents)}

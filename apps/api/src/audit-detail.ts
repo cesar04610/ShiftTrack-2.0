@@ -30,6 +30,21 @@ const amount = (v: unknown) => {
     return String(v);
   }
 };
+const pesos = (c: unknown) => `$${(Number(c) / 100).toFixed(2)}`,
+  buy = (m: unknown) => `$${(Number(m) / 1000).toFixed(3).replace(/0$/, '')}`;
+// Purchase price, taxes and supplier box of a product, as the catalog keeps them.
+// Wholesale prices: from how many units and at what price each.
+const wholesaleTerms = (tiers: unknown) =>
+  ((tiers as [number, number][]) || [])
+    .map(([units, cents]) => `desde ${units / 1000} a ${pesos(cents)}`)
+    .join(' · ');
+const productTerms = (f: any) =>
+  [
+    `compra ${buy(f.cost_mills)}${f.cost_per_pack ? ' por caja' : ''}`,
+    `venta ${pesos(f.price_cents)}`,
+    Number(f.pack_pieces) > 1 ? `caja de ${f.pack_pieces}` : 'sin caja',
+    [f.vat && 'IVA', f.ieps && 'IEPS'].filter(Boolean).join(' e ') || 'sin impuestos',
+  ].join(' · ');
 const day = (v: unknown) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v));
   return m ? `${m[3]}/${m[2]}/${m[1]}` : String(v);
@@ -197,6 +212,8 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
       add('Nuevos', p.new);
       add('Actualizados', p.changed);
       add('Dados de baja', p.removed);
+      add('Conservados por cambios hechos en Mostrador', p.kept);
+      add('Productos con existencia tomada de SICAR', p.stock);
       add('Filas omitidas por error', p.invalid);
       break;
     case 'airtime.operation':
@@ -211,6 +228,45 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
       add('Mensaje del proveedor', p.message);
       if (p.test_mode) add('Modo', 'Prueba (simulado, sin dinero real)');
       break;
+    case 'product.create':
+    case 'product.delete':
+      add('Producto', `${p.clave} · ${p.description}`);
+      add('Clave alterna', p.clave_alterna);
+      add('Categoría', p.category);
+      add('Departamento', p.department);
+      add('Precios', productTerms(p));
+      add('Mayoreo', wholesaleTerms(p.wholesale));
+      add('A granel', p.bulk ? 'Sí' : 'No');
+      break;
+    case 'product.update': {
+      const old = p.before as any,
+        now = p.after as any;
+      add('Producto', `${now.clave} · ${now.description}`);
+      const change = (label: string, was: string, is: string) =>
+        was !== is && add(label, `${was || '—'} → ${is || '—'}`);
+      change('Clave', old.clave, now.clave);
+      change('Clave alterna', old.clave_alterna, now.clave_alterna);
+      change('Descripción', old.description, now.description);
+      change('Categoría', old.category, now.category);
+      change('Departamento', old.department, now.department);
+      change('Precios', productTerms(old), productTerms(now));
+      change('Mayoreo', wholesaleTerms(old.wholesale), wholesaleTerms(now.wholesale));
+      change('A granel', old.bulk ? 'Sí' : 'No', now.bulk ? 'Sí' : 'No');
+      break;
+    }
+    case 'ticket.capture.products': {
+      add('Proveedor', p.supplier);
+      for (const n of (p.created as any[]) || [])
+        add('Producto dado de alta', `${n.clave} · ${n.description} · ${productTerms(n)}`);
+      for (const c of (p.changed as any[]) || [])
+        add(
+          'Producto cambiado',
+          c.before
+            ? `${c.clave} · ${c.description} · antes: ${productTerms(c.before)} · ahora: ${productTerms(c.after)}`
+            : `${c.clave} · ${c.description} · compra ${buy(c.cost_before)} → ${buy(c.cost_after)} · venta ${pesos(c.price_before)} → ${pesos(c.price_after)}`,
+        );
+      break;
+    }
     case 'supplier.ticket.create':
       add('Proveedor', supplier(p.supplier_id));
       money_('Importe', p.amount_cents);
@@ -420,6 +476,41 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
       ])
         add(label, p[key]);
       if (p.solo_con_diferencia) add('Filtro', 'Solo con diferencia');
+      break;
+    case 'order.settings':
+      add('Pedidos a domicilio', p.enabled ? 'Activados' : 'Desactivados');
+      add('Dirección', `/pedir/${p.slug}`);
+      add('Colonias', p.colonies);
+      money_('Pedido mínimo', p.min_order_cents);
+      add('Horario', `${p.opens} a ${p.closes}`);
+      break;
+    case 'order.pause':
+      add('Pedidos a domicilio', p.paused ? 'En pausa' : 'Reanudados');
+      break;
+    case 'order.status':
+      add('Pedido', p.number);
+      add(
+        'Resultado',
+        { rejected: 'Rechazado', cancelled: 'Cancelado', failed: 'No entregado' }[
+          p.status as string
+        ] ?? p.status,
+      );
+      add('Motivo', p.reason);
+      break;
+    case 'order.items':
+      add('Pedido', p.number);
+      money_('Total antes', p.before_cents);
+      money_('Total después', p.after_cents);
+      break;
+    case 'order.settle':
+      add('Pedido', p.number);
+      money_('Total', p.total_cents);
+      add('Pago', p.payment === 'card' ? 'Tarjeta' : 'Efectivo');
+      add('Caja', p.register_number);
+      break;
+    case 'order.block':
+      add('Teléfono', p.phone);
+      add('Resultado', p.blocked ? 'Bloqueado' : 'Desbloqueado');
       break;
     case 'mcp.revoke':
       add('Aplicación', p.client);

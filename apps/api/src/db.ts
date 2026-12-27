@@ -1,6 +1,20 @@
 import pg from 'pg';
 import { assert, type User } from '../../../packages/domain/index.js';
 export const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 10 });
+// A connection the database closes (a restart, maintenance) is replaced by the pool. Without these
+// listeners that event would end the whole process.
+pool.on('error', (e) => console.error({ status: 'DATABASE_CONNECTION_LOST', message: e.message }));
+pool.on('connect', (client) => client.on('error', () => {}));
+// The database could not answer right now; the same request can work in a moment.
+export function isTemporary(e: any) {
+  return (
+    /^(08|40|53|57|58)[0-9A-Z]{3}$|^55P03$/.test(e?.code ?? '') ||
+    ['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN'].includes(
+      e?.code,
+    ) ||
+    /^Connection terminated|^timeout exceeded when trying to connect/.test(e?.message ?? '')
+  );
+}
 export async function verifyRuntimeRole() {
   const role = (
     await pool.query(
@@ -52,7 +66,8 @@ export async function transaction<T>(
     await db.query('COMMIT');
     return result;
   } catch (e) {
-    await db.query('ROLLBACK');
+    // On a lost connection the rollback fails too; the first error is the one that matters.
+    await db.query('ROLLBACK').catch(() => {});
     throw e;
   } finally {
     db.release();

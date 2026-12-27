@@ -117,7 +117,16 @@ La API de Railway rechazó `volumeInstanceBackupScheduleUpdate` con «Not Author
 | 020       | Conexiones de IA por MCP con OAuth (`oauth_clients`, `oauth_requests`, `oauth_grants`, `oauth_codes`, `oauth_tokens`).                                       |
 | 021       | La conexión de IA del dueño puede cubrir todas las sucursales (`oauth_grants.branch_id` admite vacío).                                                       |
 | 022       | Correcciones de cortes (`cut_edits`, `cuts.edited_at`) y aviso `cut_edited`.                                                                                 |
-| 023       | Recargas y pagos de servicios: operaciones con folio por sucursal (`airtime_operations`, `airtime_folios`) e intentos con el proveedor (`airtime_attempts`). |
+| 023       | Inventario: conteos por producto (`inventory_counts`), solo inserción.                                                                                       |
+| 024       | Precio de compra del catálogo (`products.cost_mills`), captura de tickets (`ticket_captures`, `ticket_capture_items`) y fotos de tickets en `media_objects`. |
+| 025       | IVA/IEPS y caja de proveedor en productos; casillas de impuestos del ticket y forma de captura de cada renglón.                                              |
+| 026       | Alta, modificación y baja de productos a mano: `products.kept_claves` marca lo que la importación de SICAR debe conservar.                                   |
+| 027       | Precios de mayoreo por producto (`products.wholesale`).                                                                                                      |
+| 028       | Categoría del producto (`products.category`).                                                                                                                |
+| 029       | Departamento del producto (`products.department`).                                                                                                           |
+| 030       | Pedidos a domicilio (`delivery_*`), envío en ventas (`sales.delivery_fee_cents`) y origen del conteo (`inventory_counts.source`).                            |
+| 031       | Ubicación opcional del cliente en el pedido (`delivery_orders.latitude`, `longitude`, `location_accuracy_m`).                                                |
+| 032       | Recargas y pagos de servicios: operaciones con folio por sucursal (`airtime_operations`, `airtime_folios`) e intentos con el proveedor (`airtime_attempts`). |
 
 **Permisos de tablas nuevas:** `provision.js` aplica `infra/runtime-role.sql` después de migrar, pero el pre-deploy automático (`migrate.js`) no lo hace. Una migración que cree tablas debe otorgar sus permisos a `shifttrack_app` con el bloque condicional de las migraciones 006, 010 y 014 (`IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='shifttrack_app')`). La 016 otorga además `DELETE` sobre `tasks`. Si la tabla necesita `DELETE`, agrégala también a `infra/runtime-role.sql` y a la lista local de `scripts/migrate.ts`.
 

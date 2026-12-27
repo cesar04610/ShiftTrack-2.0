@@ -108,12 +108,13 @@ media.get('/:id/content', async (req, res) => {
   const object = await transaction(b.id, async (db) => {
     const row = (
       await db.query(
-        'SELECT m.*,t.user_id FROM media_objects m JOIN tasks t ON t.branch_id=m.branch_id AND t.id=m.task_id WHERE m.id=$1',
+        'SELECT m.*,t.user_id FROM media_objects m LEFT JOIN tasks t ON t.branch_id=m.branch_id AND t.id=m.task_id WHERE m.id=$1',
         [z.uuid().parse(req.params.id)],
       )
     ).rows[0];
     assert(
-      row && (user.role !== 'employee' || row.user_id === user.id),
+      // Supplier ticket photos are seen by the whole branch, like the tickets themselves.
+      row && (user.role !== 'employee' || row.user_id === user.id || row.ticket_id),
       'NOT_FOUND',
       'Evidencia no encontrada.',
       404,
