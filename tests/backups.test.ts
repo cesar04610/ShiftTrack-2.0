@@ -3,10 +3,11 @@ import { strict as a } from 'node:assert';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
+import sharp from 'sharp';
 if (process.env.NODE_ENV === 'production' || !process.env.MIGRATION_DATABASE_URL)
   throw Error('Las pruebas requieren la base local de desarrollo.');
 process.env.NODE_ENV = 'test';
@@ -23,18 +24,29 @@ const { backupTick, google, KEEP, nextBackup, startBackup } =
 const { restoreBackup, seal, unseal, verifyBackup } =
   await import('../apps/api/src/backup-file.js');
 
+const { mediaDir } = await import('../apps/api/src/storage.js');
+
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const sql = new pg.Client({ connectionString: process.env.MIGRATION_DATABASE_URL });
 let server: ReturnType<typeof app.listen>, base: string, owner: string, dir: string;
 
 // A small Google: tokens, about, and Drive files with resumable uploads.
-type Stored = { id: string; name: string; meta: any; body: Buffer; trashed: boolean; n: number };
+type Stored = {
+  id: string;
+  name: string;
+  meta: any;
+  body: Buffer;
+  trashed: boolean;
+  n: number;
+  at?: string;
+};
 const fake = {
   files: new Map<string, Stored>(),
   scope: SCOPE,
   tokenError: '',
   cutUploads: 0,
   corrupt: false,
+  photoErrors: [] as [number, string][],
   revoked: [] as string[],
   requests: [] as URLSearchParams[],
 };
@@ -89,6 +101,28 @@ const drive = createServer(async (req, res) => {
   if (req.headers.authorization !== 'Bearer acceso') return json(401, {});
   if (url.pathname === '/drive/v3/about')
     return json(200, { user: { emailAddress: 'dueno@example.com' } });
+  if (req.method === 'POST' && url.searchParams.get('uploadType') === 'multipart') {
+    const error = fake.photoErrors.shift();
+    if (error) return json(error[0], { error: { errors: [{ reason: error[1] }] } });
+    const boundary = `--${/boundary=(.+)$/.exec(req.headers['content-type']!)![1]}`;
+    const at = body.indexOf(boundary, 5),
+      meta = JSON.parse(body.subarray(body.indexOf('\r\n\r\n') + 4, at).toString()),
+      photo = body.subarray(
+        body.indexOf('\r\n\r\n', at) + 4,
+        body.lastIndexOf(`\r\n${boundary}--`),
+      ),
+      id = `f${++counter}`;
+    fake.files.set(id, {
+      id,
+      name: meta.name,
+      meta,
+      body: photo,
+      trashed: false,
+      n: counter,
+      at: new Date().toISOString(),
+    });
+    return json(200, { id, md5Checksum: createHash('md5').update(photo).digest('hex') });
+  }
   if (req.method === 'POST') {
     const meta = JSON.parse(body.toString()),
       id = `f${++counter}`;
@@ -99,23 +133,40 @@ const drive = createServer(async (req, res) => {
       body: Buffer.alloc(0),
       trashed: false,
       n: counter,
+      at: new Date().toISOString(),
     });
     return url.pathname.startsWith('/upload/')
       ? json(200, {}, { Location: `${google.api}/session/${id}` })
       : json(200, { id });
   }
   if (url.pathname === '/drive/v3/files') {
-    const instance = /value='([^']+)'/.exec(url.searchParams.get('q')!)![1];
-    return json(200, {
-      files: [...fake.files.values()]
-        .filter((f) => f.meta.appProperties?.mostrador === instance && !f.trashed)
-        .sort((x, y) => y.n - x.n)
-        .map(({ id }) => ({ id })),
-    });
+    const [, name, value] = /key='([^']+)' and value='([^']+)'/.exec(url.searchParams.get('q')!)!;
+    // One by one for the photos, so that reading every page is tested too.
+    const found = [...fake.files.values()]
+      .filter((f) => f.meta.appProperties?.[name] === value && !f.trashed)
+      .sort((x, y) => y.n - x.n)
+      .map((f) => ({
+        id: f.id,
+        appProperties: f.meta.appProperties,
+        createdTime: f.at,
+      }));
+    if (name === 'tipo') {
+      const from = Number(url.searchParams.get('pageToken') ?? 0);
+      return json(200, {
+        files: found.slice(from, from + 1),
+        ...(from + 1 < found.length ? { nextPageToken: String(from + 1) } : {}),
+      });
+    }
+    return json(200, { files: found });
   }
   const file = fake.files.get(url.pathname.split('/').at(-1)!);
   if (!file) return json(404, {});
-  if (req.method === 'PATCH') file.trashed = JSON.parse(body.toString()).trashed;
+  if (url.searchParams.get('alt') === 'media') return res.end(file.body);
+  if (req.method === 'PATCH') {
+    const change = JSON.parse(body.toString());
+    if (change.trashed) file.trashed = true;
+    Object.assign(file.meta.appProperties, change.appProperties);
+  }
   return json(200, { id: file.id, trashed: file.trashed });
 });
 
@@ -138,7 +189,9 @@ async function connect(query: Record<string, string> = { code: 'codigo' }) {
   return { asked, back, status: r.status, html: await r.text() };
 }
 const backupsInDrive = () =>
-  [...fake.files.values()].filter((f) => f.meta.appProperties && !f.trashed);
+  [...fake.files.values()].filter((f) => f.meta.appProperties?.mostrador && !f.trashed);
+const photosInDrive = () =>
+  [...fake.files.values()].filter((f) => f.meta.appProperties?.tipo && !f.trashed);
 const lastRun = async () =>
   (await sql.query('SELECT * FROM backup_runs ORDER BY started_at DESC LIMIT 1')).rows[0];
 const settings = async () => (await sql.query('SELECT * FROM backup_settings')).rows[0];
@@ -171,6 +224,7 @@ after(async () => {
 async function clean() {
   await sql.query('DELETE FROM backup_runs');
   await sql.query('DELETE FROM backup_oauth_states');
+  await sql.query('UPDATE products SET photo_id=NULL');
   await sql.query("DELETE FROM alert_log WHERE kind='backup_failed'");
   await sql.query(
     "UPDATE backup_settings SET refresh_token=NULL,google_account=NULL,folder_id=NULL,connected_at=NULL,connected_by=NULL,frequency='weekly'",
@@ -179,7 +233,13 @@ async function clean() {
 beforeEach(async () => {
   await clean();
   fake.files.clear();
-  Object.assign(fake, { scope: SCOPE, tokenError: '', cutUploads: 0, corrupt: false });
+  Object.assign(fake, {
+    scope: SCOPE,
+    tokenError: '',
+    cutUploads: 0,
+    corrupt: false,
+    photoErrors: [],
+  });
 });
 
 test('solo el superadministrador ve y maneja los respaldos', async () => {
@@ -427,4 +487,106 @@ test('sin variables en el servidor dice cuáles faltan; desconectar olvida el pe
   a.equal(fake.revoked.at(-1), 'permiso-largo');
   a.equal((await api('/backups/run', {})).body.code, 'GOOGLE_NOT_CONNECTED');
   a.notEqual(await seal('x', key), await seal('x', key));
+});
+
+async function productWithPhoto() {
+  const branch = (
+    await sql.query('SELECT id,name FROM branches WHERE active ORDER BY name LIMIT 1')
+  ).rows[0];
+  const product = (
+    await sql.query(
+      `INSERT INTO products(branch_id,id,clave,description,price_cents)
+       VALUES($1,$2,$3,'PRODUCTO CON FOTO',1500) RETURNING id,clave,description`,
+      [branch.id, randomUUID(), `FOTO-${randomUUID().slice(0, 8)}`],
+    )
+  ).rows[0];
+  const take = async (color: string) => {
+    const r = await fetch(`${base}/api/v1/products/${product.id}/photo?branch_id=${branch.id}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/png', Authorization: `Bearer ${owner}` },
+      body: await sharp({ create: { width: 300, height: 200, channels: 3, background: color } })
+        .png()
+        .toBuffer(),
+    });
+    a.equal(r.status, 200);
+    return ((await r.json()) as any).photo.split('/').at(-1) as string;
+  };
+  return { branch, product, take };
+}
+
+test('las fotos de productos se guardan una sola vez, y vuelven al servidor si ahí faltan', async () => {
+  const { branch, product, take } = await productWithPhoto();
+  const photo = await take('red');
+  const file = `${mediaDir}/products/${branch.id}/${photo}.webp`;
+  await connect();
+  await backupTick();
+  let run = await lastRun();
+  a.deepEqual([run.status, run.photos_status, run.photos_total], ['ok', 'ok', 1], run.photos_error);
+  const [kept] = photosInDrive();
+  a.equal(kept.name, `${branch.name} · ${product.clave} · ${product.description}.webp`);
+  const folder = fake.files.get(kept.meta.parents[0])!;
+  a.equal(folder.name, 'Fotos de productos');
+  a.equal(fake.files.get(folder.meta.parents[0])!.name, 'Respaldos Mostrador');
+  const original = await readFile(file);
+  a.ok(kept.body.equals(original));
+
+  await (await startBackup('manual', null))!.done;
+  a.deepEqual(
+    photosInDrive().map((f) => f.id),
+    [kept.id],
+  );
+  a.equal([...fake.files.values()].filter((f) => f.name === 'Fotos de productos').length, 1);
+
+  // A new server after recovering the database: another installation, without the photos.
+  await sql.query('UPDATE backup_settings SET instance_id=gen_random_uuid()');
+  await rm(file);
+  await rm(file.replace('.webp', '-small.webp'));
+  await (await startBackup('manual', null))!.done;
+  a.ok((await readFile(file)).equals(original));
+  a.ok((await stat(file.replace('.webp', '-small.webp'))).size > 0);
+  a.equal(photosInDrive().length, 1);
+});
+
+test('una foto cambiada se conserva mientras algún respaldo guardado la use', async () => {
+  const { take } = await productWithPhoto();
+  await connect();
+  const first = await take('red');
+  await backupTick();
+  const second = await take('blue');
+  for (let i = 0; i < KEEP; i++) await (await startBackup('manual', null))!.done;
+  const names = () =>
+    photosInDrive()
+      .map((f) => f.meta.appProperties.foto)
+      .sort();
+  a.deepEqual(names(), [first, second].sort());
+  // Every backup kept is now later than the change.
+  await (await startBackup('manual', null))!.done;
+  a.deepEqual(names(), [second]);
+});
+
+test('si las fotos fallan, los datos quedan respaldados, avisa y reintenta solo las fotos', async () => {
+  const { take } = await productWithPhoto();
+  await take('green');
+  await connect();
+  // A pause asked by Google is waited out.
+  fake.photoErrors = [[403, 'userRateLimitExceeded']];
+  await backupTick();
+  a.equal((await lastRun()).photos_status, 'ok');
+  await take('black');
+  fake.photoErrors = [[403, 'storageQuotaExceeded']];
+  await (await startBackup('manual', null))!.done;
+  let run = await lastRun();
+  a.equal(run.status, 'ok');
+  a.equal(run.photos_status, 'failed');
+  a.match(run.photos_error, /espacio/);
+  const alerts = (await sql.query("SELECT message FROM alert_log WHERE kind='backup_failed'")).rows;
+  a.match(alerts[0].message, /^Los datos sí se respaldaron/);
+  const files = backupsInDrive().length;
+  await backupTick();
+  a.equal((await lastRun()).photos_status, 'failed');
+  await sql.query("UPDATE backup_runs SET photos_at=now()-interval '61 minutes'");
+  await backupTick();
+  run = await lastRun();
+  a.deepEqual([run.photos_status, run.photos_total, run.photos_error], ['ok', 1, null]);
+  a.equal(backupsInDrive().length, files);
 });

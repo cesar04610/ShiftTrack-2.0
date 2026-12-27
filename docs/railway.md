@@ -86,7 +86,8 @@ La API guarda en el Google Drive del dueño una copia cifrada de la base complet
 - **Permiso de Google:** crear el cliente en modo **Personal** (`https://console.cloud.google.com/auth/overview/personal`): solo puede usarlo la cuenta que lo crea, no pide verificación y su permiso no vence a los 7 días. Si se usa el modo Externo, publicar la aplicación («En producción») por ese vencimiento. Activar **Google Drive API** en el mismo proyecto. Redireccionamiento: `https://<dominio>/api/v1/backups/google/callback`. El alcance es `drive.file`: Mostrador solo ve los archivos que crea.
 - **Frecuencia:** cada semana (inicial), 15 días, mes o apagados. El primero se hace al conectar; los siguientes, a las 04:00 de la primera sucursal activa. Si falla, reintenta tras 1, 2, 4… horas (máximo un día) y avisa en Notificaciones una vez al día.
 - **Retención:** los últimos 8 respaldos correctos; los anteriores van a la papelera de Drive. Para conservar uno, hacer una copia en Drive.
-- **Contenido:** todas las tablas, incluidos usuarios con sus contraseñas en hash y la clave de firma del servidor. No incluye fotografías, sesiones, reservas de caja ni la conexión con Google. Cada archivo se lee de vuelta antes de enviarlo y se compara la huella MD5 que devuelve Drive.
+- **Contenido:** todas las tablas, incluidos usuarios con sus contraseñas en hash y la clave de firma del servidor. No incluye las fotografías de tareas y tickets, sesiones, reservas de caja ni la conexión con Google. Cada archivo se lee de vuelta antes de enviarlo y se compara la huella MD5 que devuelve Drive.
+- **Fotos de productos:** después de cada respaldo, en la carpeta **Fotos de productos** de Drive, como imágenes normales sin cifrar (los clientes ya las ven sin cuenta) con sucursal, clave y descripción en el nombre. Una foto que ya está en Drive no se vuelve a subir. Una que se cambió o se quitó se conserva hasta que ninguno de los 8 respaldos guardados pueda usarla y luego va a la papelera. Si las fotos fallan, los datos quedan respaldados; se avisa y se reintentan solo las fotos cada hora. La tienda siempre las muestra desde su servidor, no desde Drive.
 - **Cambiar la clave de cifrado:** exige volver a conectar Google Drive. Los archivos anteriores siguen necesitando la clave anterior.
 
 **Recuperar un respaldo.** Siempre en una base nueva y vacía; nunca sobre la de producción. El programa la rechaza si ya tiene datos y, ante cualquier error, la deja como estaba. Descargar el archivo de Drive y, desde este repositorio con las dependencias instaladas y las variables definidas sin escribirlas en el historial:
@@ -94,7 +95,7 @@ La API guarda en el Google Drive del dueño una copia cifrada de la base complet
 1. Comprobar el archivo y la clave: `npm run backup:restore -- archivo.respaldo --comprobar` (usa `BACKUP_ENCRYPTION_KEY`).
 2. Aplicar las migraciones de una versión igual o más nueva: `npx tsx scripts/migrate.ts` con `MIGRATION_DATABASE_URL` de la base nueva.
 3. Restaurar: `npm run backup:restore -- archivo.respaldo` con `RESTORE_DATABASE_URL` del usuario propietario de la base nueva y `BACKUP_ENCRYPTION_KEY`.
-4. Preparar el rol restringido con `provision` antes de apuntar la aplicación a esa base, y volver a conectar Google Drive.
+4. Preparar el rol restringido con `provision` antes de apuntar la aplicación a esa base, y volver a conectar Google Drive **con el mismo cliente de Google**. Las fotos de productos que falten en el servidor nuevo se bajan solas de Drive en el siguiente respaldo.
 
 ### Railway
 
@@ -137,6 +138,7 @@ La API de Railway rechazó `volumeInstanceBackupScheduleUpdate` con «Not Author
 | 032       | Índices por sucursal y fecha para Métricas, Reportes y la actualización de pantalla; no cambia datos.                                                        |
 | 033       | Respaldos en Google Drive (`backup_settings`, `backup_runs`, `backup_oauth_states`) y aviso `backup_failed`.                                                 |
 | 034       | Foto del producto (`products.photo_id`); el archivo está en el volumen, en `media/products/<sucursal>`.                                                      |
+| 035       | Fotos de productos en Google Drive: resultado en cada respaldo (`backup_runs.photos_*`).                                                                     |
 
 **Permisos de tablas nuevas:** `provision.js` aplica `infra/runtime-role.sql` después de migrar, pero el pre-deploy automático (`migrate.js`) no lo hace. Una migración que cree tablas debe otorgar sus permisos a `shifttrack_app` con el bloque condicional de las migraciones 006, 010 y 014 (`IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='shifttrack_app')`). La 016 otorga además `DELETE` sobre `tasks`. Si la tabla necesita `DELETE`, agrégala también a `infra/runtime-role.sql` y a la lista local de `scripts/migrate.ts`.
 

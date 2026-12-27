@@ -45,6 +45,20 @@ async function resized(file: Buffer, side: number, quality: number) {
     .toBuffer();
 }
 
+// For the backup: the large size is the one kept, the small one is made from it again.
+export const readPhoto = (branch: string, photo: string) =>
+  readFile(files(branch, photo)[0]).catch((e) => {
+    if (e.code === 'ENOENT') return null;
+    throw e;
+  });
+export async function recoverPhoto(branch: string, photo: string, large: Buffer) {
+  const small = await resized(large, SMALL, 72);
+  const [largeFile, smallFile] = files(branch, photo);
+  await mkdir(folder(branch), { recursive: true, mode: 0o700 });
+  await writeFile(smallFile, small, { mode: 0o600 });
+  await writeFile(largeFile, large, { mode: 0o600 });
+}
+
 export const productPhotos = express.Router();
 // Which products have a photo, apart from the catalog so that a new photo does not make every
 // register download the catalog again.
