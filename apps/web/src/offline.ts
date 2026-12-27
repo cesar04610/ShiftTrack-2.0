@@ -520,10 +520,18 @@ export async function snapshot(user: User, branchId: string, refresh = true) {
       let data: any = null;
       // Something captured or confirmed while the copy was on its way is missing in it: ask again.
       let since = changes,
-        tries = 0;
+        tries = 0,
+        unchanged = false;
       do {
         since = changes;
-        data = await request(`/snapshot?branch_id=${branchId}&device_id=${device.id}`);
+        // `copy` names the exact answer that is saved here, and is dropped as soon as something is
+        // captured on it. If the server still has the same one, it does not send it again.
+        const saved = (await db.caches.get(key))?.value;
+        const answer = await request(
+          `/snapshot?branch_id=${branchId}&device_id=${device.id}${saved?.copy ? `&copy=${saved.copy}` : ''}`,
+        );
+        unchanged = !!answer.unchanged;
+        data = unchanged ? saved : answer;
       } while (changes !== since && ++tries < 3);
       await navigator.locks.request('shifttrack-write', async () => {
         const pending = (await db.outbox.toArray()).filter(
@@ -552,7 +560,8 @@ export async function snapshot(user: User, branchId: string, refresh = true) {
           if (c.type === 'sale.create' && data.sales && !data.sales.some((x: any) => x.id === p.id))
             data.sales.push(localSale(c));
         }
-        await db.caches.put({ id: key, value: data });
+        if (pending.length || changes !== since) delete data.copy;
+        if (!unchanged || !data.copy) await db.caches.put({ id: key, value: data });
         // An old balance here would make the server reject the next payment.
         if (changes === since && !pending.some((x) => x.command.type.startsWith('supplier.')))
           await db.caches.put({
@@ -839,6 +848,8 @@ export async function enqueue(
             ...cutAmounts(payload.sales_cents, payload.card_cents, payload.declared_cents),
             occurred_at,
           });
+        // It no longer is what the server sent.
+        delete cached.copy;
         await db.caches.put({ id: key, value: cached });
       }
     });
