@@ -15,7 +15,7 @@ import { writeAudit } from './audit-detail.js';
 import { admin, context, pool, transaction } from './db.js';
 import { stockOf } from './inventory.js';
 import { recordSale } from './sales.js';
-import { assistantOn, converse, spend, type Group } from './assistant.js';
+import { assistantOn, converse, spend, transcribe, type Group } from './assistant.js';
 import {
   DEFAULT_EXCLUDED,
   excluder,
@@ -360,6 +360,24 @@ publicDelivery.post('/:slug/interpret', async (req, res) => {
     }),
   );
 });
+// One thing the customer said, recorded by the phone until they paused.
+publicDelivery.post(
+  '/:slug/assistant/voice',
+  limited(10, 150),
+  express.raw({ type: ['audio/webm', 'audio/mp4', 'audio/ogg'], limit: '1mb' }),
+  async (req, res) => {
+    const s = await store(req.params.slug);
+    assert(assistantOn(), 'ASSISTANT_UNAVAILABLE', 'El asistente no está disponible.', 503);
+    assert(
+      Buffer.isBuffer(req.body) && req.body.length,
+      'VALIDATION_ERROR',
+      'No llegó la grabación.',
+      400,
+    );
+    spend(s.branch_id, 'voice');
+    res.json({ text: await transcribe(req.body, String(req.headers['content-type'])) });
+  },
+);
 // A conversation with the assistant. The phone keeps the conversation and the cart and sends both
 // every time; the answer says what to change in the cart. No database connection waits for it.
 publicDelivery.post('/:slug/assistant', limited(10, 150), async (req, res) => {
@@ -386,7 +404,7 @@ publicDelivery.post('/:slug/assistant', limited(10, 150), async (req, res) => {
     transaction(s.branch_id, async (db) => {
       const catalog = await catalogOf(db, s),
         all = [...catalog.values()],
-        found = texts.map((text) => findProducts(all, text, 6)),
+        found = texts.map((text) => findProducts(all, text, 8)),
         known = ids.flatMap((id) => catalog.get(id) ?? []);
       const offer = await offers(db, [
         ...new Map([...found.flat(), ...known].map((x) => [x.id, x])).values(),
@@ -406,7 +424,7 @@ publicDelivery.post('/:slug/assistant', limited(10, 150), async (req, res) => {
     [...p.cart.map((l) => l.product_id), ...p.seen],
   );
   const before = p.seen.flatMap((id) => known.get(id) ?? []);
-  spend(s.branch_id);
+  spend(s.branch_id, 'reply');
   res.json(
     await converse({
       turns: p.turns,

@@ -1,5 +1,5 @@
-import Anthropic from '@anthropic-ai/sdk';
-import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
+import OpenAI, { toFile } from 'openai';
+import { zodTextFormat } from 'openai/helpers/zod';
 import { z } from 'zod';
 import { AppError } from '../../../packages/domain/index.js';
 import type { Offer } from './delivery.js';
@@ -7,7 +7,8 @@ import type { Offer } from './delivery.js';
 // The assistant of the online store: the customer talks and it fills the cart. The model only
 // chooses among products that the server looked up, and every quantity is checked here again, so
 // it can neither invent a product or a price nor promise more than there is.
-export const ASSISTANT_MODEL = 'claude-haiku-5-5';
+export const ASSISTANT_MODEL = 'gpt-6-luna';
+export const VOICE_MODEL = 'gpt-transcribe';
 const MAX_ROUNDS = 4;
 export type Found = Offer & { sold: number };
 export type Group = { text: string; products: Found[] };
@@ -26,12 +27,13 @@ const answerSchema = z.object({
   complete: z.boolean(),
 });
 const searchSchema = z.object({ searches: z.array(z.string()) });
-const searchTool: Anthropic.Tool = {
+const searchTool: OpenAI.Responses.FunctionTool = {
+  type: 'function',
   name: 'buscar_productos',
   description:
     'Busca productos en el catálogo de la tienda. Úsala cuando lo que pide el cliente no está en los resultados que ya tienes: prueba con otro nombre, la marca o una palabra más general.',
   strict: true,
-  input_schema: {
+  parameters: {
     type: 'object',
     properties: {
       searches: {
@@ -50,7 +52,7 @@ Cada mensaje del cliente llega con dos datos del sistema: <pedido>, lo que ya ti
 
 Cómo agregar:
 - Si solo un producto corresponde a lo que pidió, agrégalo sin preguntar.
-- Si varios corresponden, agrega de una vez el marcado «más vendido» (o el primero, si ninguno lo está) y pregunta si está bien ese. Menciona una o dos alternativas solo si ayudan.
+- Si varios corresponden, agrega de una vez el que tenga más ventas entre los que sí corresponden (o el primero, si empatan) y pregunta si está bien ese. Menciona una o dos alternativas solo si ayudan.
 - Si dijo marca, tamaño o tipo, respétalo. Un producto que solo comparte una palabra no corresponde: «leche» no es «chocolate con leche».
 - Si no hay o está agotado, dilo y ofrece lo más parecido, sin agregarlo.
 - Si el cliente rechaza un producto, cámbialo: pon el anterior en 0 y agrega el otro.
@@ -75,22 +77,47 @@ const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const amount = (milli: number, bulk: boolean) =>
   bulk ? `${milli / 1000} kg` : `${milli / 1000} ${milli === 1000 ? 'pieza' : 'piezas'}`;
 
-export const assistantOn = () => !!process.env.ANTHROPIC_API_KEY;
-let client: Anthropic | undefined;
+export const assistantOn = () => !!process.env.OPENAI_API_KEY;
+let client: OpenAI | undefined;
+const openai = () => (client ??= new OpenAI({ timeout: 12_000, maxRetries: 1 }));
 const unavailable = () =>
   new AppError('ASSISTANT_UNAVAILABLE', 'El asistente no está disponible por ahora.', 503);
 
 // A ceiling on what one store can spend in a day. It lives in memory: there is a single API
 // process, and a deployment only starts the count again.
-const used = new Map<string, { day: string; replies: number }>();
-export function spend(branch: string, now = new Date()) {
+const used = new Map<string, { day: string; times: number }>();
+export function spend(branch: string, what: 'reply' | 'voice', now = new Date()) {
   const limit = Number(process.env.ASSISTANT_DAILY_LIMIT || 500),
     day = now.toISOString().slice(0, 10),
-    kept = used.get(branch),
-    count = kept?.day === day ? kept : { day, replies: 0 };
-  if (!(count.replies < limit)) throw unavailable();
-  count.replies++;
-  used.set(branch, count);
+    key = `${branch} ${what}`,
+    kept = used.get(key),
+    count = kept?.day === day ? kept : { day, times: 0 };
+  if (!(count.times < limit)) throw unavailable();
+  count.times++;
+  used.set(key, count);
+}
+// Never the words of the customer, only what failed.
+const report = (what: string, e: unknown) =>
+  console.error(
+    `${what}:`,
+    e instanceof OpenAI.APIError ? `${e.name} ${e.status ?? ''}` : (e as Error).name,
+  );
+
+// What the customer said, in writing. The recording is not kept.
+export async function transcribe(audio: Buffer, type: string) {
+  const extension = /mp4|m4a|aac/.test(type) ? 'mp4' : /ogg/.test(type) ? 'ogg' : 'webm';
+  try {
+    const { text } = await openai().audio.transcriptions.create({
+      model: VOICE_MODEL,
+      file: await toFile(audio, `pedido.${extension}`, { type }),
+      languages: ['es'],
+      prompt: 'Un cliente pide productos a una tienda de abarrotes en México.',
+    });
+    return text.trim().slice(0, 1000);
+  } catch (e) {
+    report('assistant voice', e);
+    throw unavailable();
+  }
 }
 
 // What the model asked for, in thousandths, or why it cannot be.
@@ -136,24 +163,17 @@ export async function converse({
     }
     return r;
   };
-  const describe = (p: Found, usual: boolean) =>
+  const describe = (p: Found) =>
     `${ref(p)} | ${p.description} | ${money(p.price)} ${p.bulk ? 'por kilo' : 'por pieza'} | ${
       p.available === 'no'
         ? 'agotado'
         : p.available === 'ask'
           ? 'existencia por confirmar'
           : `hay ${amount(p.max_milli, p.bulk)}`
-    }${usual ? ' | más vendido' : ''}`;
+    } | ${p.sold} ventas`;
   const list = (groups: Group[]) =>
     groups
-      .map(({ text, products }) => {
-        const most = Math.max(
-          0,
-          ...products.filter((p) => p.available !== 'no').map((p) => p.sold),
-        );
-        const usual = products.find((p) => p.available !== 'no' && p.sold === most && most > 0);
-        return `«${text}»:\n${products.map((p) => describe(p, p === usual)).join('\n') || 'sin resultados'}`;
-      })
+      .map((g) => `«${g.text}»:\n${g.products.map(describe).join('\n') || 'sin resultados'}`)
       .join('\n') || 'ninguno';
 
   const words = turns.at(-1)!.text;
@@ -163,55 +183,50 @@ export async function converse({
         `${ref(l.product)} | ${l.product.description} | ${amount(l.quantity_milli, l.product.bulk)}`,
     )
     .join('\n');
-  const messages: Anthropic.MessageParam[] = [
+  const input: OpenAI.Responses.ResponseInput = [
     ...turns.slice(0, -1).map((t) => ({ role: t.role, content: t.text })),
     {
       role: 'user',
-      content: [
-        {
-          type: 'text',
-          text: `<pedido>\n${inCart || 'vacío'}\n</pedido>\n<resultados>\n${list(first)}\n</resultados>`,
-        },
-        { type: 'text', text: `El cliente dice: ${words}` },
-      ],
+      content: `<pedido>\n${inCart || 'vacío'}\n</pedido>\n<resultados>\n${list(first)}\n</resultados>\nEl cliente dice: ${words}`,
     },
   ];
-  client ??= new Anthropic({ timeout: 12_000, maxRetries: 1 });
   try {
     for (let round = 1; round <= MAX_ROUNDS; round++) {
-      const response = await client.messages.parse({
+      const response = await openai().responses.parse({
         model: ASSISTANT_MODEL,
-        max_tokens: 3000,
-        // The rules never change, so they are paid once every few minutes.
-        system: [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } }],
+        instructions: SYSTEM,
+        input,
         tools: [searchTool],
-        tool_choice: { type: round < MAX_ROUNDS ? 'auto' : 'none' },
-        output_config: { effort: 'low', format: zodOutputFormat(answerSchema) },
-        messages,
+        tool_choice: round < MAX_ROUNDS ? 'auto' : 'none',
+        reasoning: { effort: 'low' },
+        text: { format: zodTextFormat(answerSchema, 'respuesta') },
+        max_output_tokens: 3000,
+        // Nothing of the conversation stays with the provider's saved responses.
+        store: false,
+        include: ['reasoning.encrypted_content'],
       });
-      if (response.stop_reason === 'tool_use') {
-        messages.push({ role: 'assistant', content: response.content });
-        const results: Anthropic.ToolResultBlockParam[] = [];
-        for (const block of response.content) {
-          if (block.type !== 'tool_use') continue;
-          const asked = searchSchema.safeParse(block.input);
-          results.push({
-            type: 'tool_result',
-            tool_use_id: block.id,
-            ...(asked.success
-              ? {
-                  content: list(
-                    await search(asked.data.searches.slice(0, 8).map((s) => s.slice(0, 100))),
-                  ),
-                }
-              : { content: 'Búsqueda no válida.', is_error: true }),
+      if (response.status !== 'completed') break;
+      input.push(...(response.output as OpenAI.Responses.ResponseInputItem[]));
+      const calls = response.output.filter((o) => o.type === 'function_call');
+      if (calls.length) {
+        for (const c of calls) {
+          let asked: string[] = [];
+          try {
+            asked = searchSchema.parse(JSON.parse(c.arguments)).searches;
+          } catch {
+            /* Una búsqueda mal formada no encuentra nada. */
+          }
+          input.push({
+            type: 'function_call_output',
+            call_id: c.call_id,
+            output: list(await search(asked.slice(0, 8).map((s) => s.slice(0, 100)))),
           });
         }
-        messages.push({ role: 'user', content: results });
         continue;
       }
-      const answer = response.stop_reason === 'end_turn' ? response.parsed_output : null;
-      if (!answer?.reply.trim()) break;
+      const parsed = answerSchema.safeParse(response.output_parsed);
+      if (!parsed.success || !parsed.data.reply.trim()) break;
+      const answer = parsed.data;
       const changes = new Map<string, Change>(),
         wrong: string[] = [];
       for (const c of answer.changes) {
@@ -225,27 +240,20 @@ export async function converse({
       }
       if (!wrong.length)
         return {
-          reply: answer.reply.trim(),
+          reply: answer.reply.trim().slice(0, 1000),
           complete: answer.complete,
           changes: [...changes.values()],
           // What «esa» or «la otra» may refer to in the next message.
           seen: [...refs.values()].map((p) => p.id).slice(-40),
         };
       // The customer has not heard anything yet: the reply must match what is really added.
-      messages.push(
-        { role: 'assistant', content: response.content },
-        {
-          role: 'user',
-          content: `Aviso del sistema, el cliente no lo ve. No se aplicó ningún cambio porque: ${wrong.join('; ')}. Responde otra vez a lo último que dijo el cliente, con todos los cambios corregidos.`,
-        },
-      );
+      input.push({
+        role: 'developer',
+        content: `No se aplicó ningún cambio y el cliente no oyó tu respuesta, porque: ${wrong.join('; ')}. Responde otra vez a lo último que dijo el cliente, con todos los cambios corregidos.`,
+      });
     }
   } catch (e) {
-    // Never the words of the customer, only what failed.
-    console.error(
-      'assistant:',
-      e instanceof Anthropic.APIError ? `${e.name} ${e.status ?? ''}` : (e as Error).name,
-    );
+    report('assistant', e);
   }
   throw unavailable();
 }

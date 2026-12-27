@@ -18,16 +18,18 @@ Railway tiene configurado `dockerfilePath=infra/Dockerfile` mediante su API. Los
 
 Variables runtime:
 
-| Variable                    | Configuración                                                                                                                                              |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `NODE_ENV`                  | `production` (ya en la imagen)                                                                                                                             |
-| `DATABASE_URL`              | Secreto con el rol `shifttrack_app`, nunca el propietario de tablas                                                                                        |
-| `RAILWAY_VOLUME_MOUNT_PATH` | `/data`, proporcionado por Railway al adjuntar el volumen                                                                                                  |
-| `MEDIA_VOLUME_ROOT`         | `/data` si se usa un proveedor que no inyecta la variable anterior                                                                                         |
-| `MEDIA_LOCAL_DIR`           | Opcional; por defecto `<volumen>/media`                                                                                                                    |
-| `WEB_DIST_DIR`              | `/app/apps/web/dist` (ya en la imagen)                                                                                                                     |
-| `MCP_PUBLIC_URL`            | Opcional. Dirección pública fija (p. ej. `https://dominio`) si la de la solicitud no sirve; por defecto se usa la del dominio con que llega cada solicitud |
-| `TZ`                        | `UTC` (ya en la imagen). No cambiarla: con una zona adelantada a UTC las fechas de turnos y alertas se recorren un día                                     |
+| Variable                    | Configuración                                                                                                                                                                                                      |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `NODE_ENV`                  | `production` (ya en la imagen)                                                                                                                                                                                     |
+| `DATABASE_URL`              | Secreto con el rol `shifttrack_app`, nunca el propietario de tablas                                                                                                                                                |
+| `RAILWAY_VOLUME_MOUNT_PATH` | `/data`, proporcionado por Railway al adjuntar el volumen                                                                                                                                                          |
+| `MEDIA_VOLUME_ROOT`         | `/data` si se usa un proveedor que no inyecta la variable anterior                                                                                                                                                 |
+| `OPENAI_API_KEY`            | Opcional. Enciende el asistente de voz de los pedidos a domicilio en todas las sucursales con pedidos activos; sin ella queda la búsqueda escrita. Poner también un límite mensual de gasto en la cuenta de OpenAI |
+| `ASSISTANT_DAILY_LIMIT`     | Opcional, 500. Máximo diario por sucursal de respuestas del asistente y, aparte, de grabaciones                                                                                                                    |
+| `MEDIA_LOCAL_DIR`           | Opcional; por defecto `<volumen>/media`                                                                                                                                                                            |
+| `WEB_DIST_DIR`              | `/app/apps/web/dist` (ya en la imagen)                                                                                                                                                                             |
+| `MCP_PUBLIC_URL`            | Opcional. Dirección pública fija (p. ej. `https://dominio`) si la de la solicitud no sirve; por defecto se usa la del dominio con que llega cada solicitud                                                         |
+| `TZ`                        | `UTC` (ya en la imagen). No cambiarla: con una zona adelantada a UTC las fechas de turnos y alertas se recorren un día                                                                                             |
 
 Crear un volumen para PostgreSQL y otro para fotografías, ambos en la misma región que el servicio. Mantener una sola réplica API. La API comprueba un montaje real en Linux antes de aceptar escritura en producción. El entrypoint prepara su carpeta y cambia a UID/GID 1000; la API no ejecuta como root. Los archivos usan permisos privados y la lectura comprueba tarea, empleado y sucursal.
 

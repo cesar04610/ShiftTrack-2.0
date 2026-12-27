@@ -1,0 +1,297 @@
+import { test, before, after } from 'node:test';
+import { strict as a } from 'node:assert';
+import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { speechDetector } from '../apps/web/src/pedir/voice.js';
+if (
+  !process.env.MIGRATION_DATABASE_URL ||
+  process.env.NODE_ENV === 'production' ||
+  !['localhost', '127.0.0.1', '[::1]'].includes(
+    new URL(process.env.MIGRATION_DATABASE_URL).hostname,
+  )
+)
+  throw Error('Las pruebas requieren PostgreSQL local.');
+process.env.NODE_ENV = 'test';
+
+// Un servicio de IA de mentira: contesta lo que cada prueba le deja preparado.
+type Step = (body: any) => object;
+let steps: Step[] = [];
+const asked: any[] = [];
+const fake = createServer(async (req, res) => {
+  const parts: Buffer[] = [];
+  for await (const p of req) parts.push(p as Buffer);
+  const raw = Buffer.concat(parts);
+  res.setHeader('Content-Type', 'application/json');
+  if (req.url!.endsWith('/audio/transcriptions')) {
+    asked.push(raw.toString('latin1'));
+    return res.end(JSON.stringify({ text: ' dos litros de leche ' }));
+  }
+  const body = JSON.parse(raw.toString());
+  asked.push(body);
+  const step = steps.shift();
+  if (!step) {
+    res.statusCode = 400;
+    return res.end(JSON.stringify({ error: { message: 'sin respuesta' } }));
+  }
+  res.end(
+    JSON.stringify({
+      id: 'resp_1',
+      object: 'response',
+      status: 'completed',
+      output: [step(body)],
+    }),
+  );
+});
+await new Promise<void>((r) => fake.listen(0, '127.0.0.1', r));
+process.env.OPENAI_API_KEY = 'clave-de-prueba';
+process.env.OPENAI_BASE_URL = `http://127.0.0.1:${(fake.address() as any).port}/v1`;
+process.env.ASSISTANT_DAILY_LIMIT = '12';
+const { app } = await import('../apps/api/src/server.js');
+const { pool } = await import('../apps/api/src/db.js');
+const { spend, quantityOf } = await import('../apps/api/src/assistant.js');
+
+const say = (answer: object): object => ({
+  type: 'message',
+  id: 'msg_1',
+  role: 'assistant',
+  status: 'completed',
+  content: [{ type: 'output_text', text: JSON.stringify(answer), annotations: [] }],
+});
+// La clave que el servidor le puso a un producto en lo último que le mandó al modelo.
+const ref = (body: any, name: string) =>
+  JSON.stringify(body.input).match(new RegExp(`(p\\d+) \\| ${name}`))![1];
+const db = new pg.Client({ connectionString: process.env.MIGRATION_DATABASE_URL });
+const branch = randomUUID(),
+  slug = `voz-${branch.slice(0, 8)}`,
+  ids: Record<string, string> = {};
+let server: ReturnType<typeof app.listen>, base: string;
+const post = async (path: string, body: unknown, type = 'application/json') => {
+  const r = await fetch(`${base}/api/v1/public/${slug}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': type },
+    body: type === 'application/json' ? JSON.stringify(body) : (body as any),
+  });
+  return { status: r.status, body: await r.json() };
+};
+const talk = (text: string, cart: object[] = [], seen: string[] = [], earlier: object[] = []) =>
+  post('/assistant', { turns: [...earlier, { role: 'user', text }], cart, seen });
+
+before(async () => {
+  await db.connect();
+  await db.query('INSERT INTO branches(id,name,register_count) VALUES($1,$2,1)', [branch, 'Voz']);
+  await db.query(
+    `INSERT INTO delivery_settings(branch_id,enabled,slug,phone,colonies,min_order_cents,opens,closes,weekdays,card,excluded_words,privacy_notice)
+     VALUES($1,true,$2,'6141234567','[{"name":"Centro","fee_cents":0}]',0,'00:00','23:59','{0,1,2,3,4,5,6}',false,'cerveza','Aviso')`,
+    [branch, slug],
+  );
+  for (const [key, description, price, bulk] of [
+    ['zaragoza', 'LECHE ZARAGOZA 1 LT', 2700, false],
+    ['lala', 'LECHE LALA ENTERA 1 LT', 2900, false],
+    ['alpura', 'LECHE ALPURA 1 LT', 3100, false],
+    ['frijol', 'FRIJOL PINTO 1 KG', 4200, false],
+    ['tortilla', 'TORTILLAS MAZORQUIN 1 PZ', 2500, false],
+    ['jamon', 'JAMON FUD KG', 16000, true],
+    ['beer', 'CERVEZA TECATE', 2200, false],
+  ] as const) {
+    ids[key] = randomUUID();
+    await db.query(
+      `INSERT INTO products(branch_id,id,clave,description,price_cents,bulk) VALUES($1,$2,$3,$4,$5,$6)`,
+      [branch, ids[key], `v${key}`, description, price, bulk],
+    );
+  }
+  server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  base = `http://127.0.0.1:${(server.address() as any).port}`;
+});
+after(async () => {
+  server.close();
+  server.closeAllConnections();
+  fake.close();
+  fake.closeAllConnections();
+  await db.end();
+  await pool.end();
+});
+
+test('leche, frijol y tortillas: agrega todo y pregunta solo por la leche', async () => {
+  const info = await (await fetch(`${base}/api/v1/public/${slug}`)).json();
+  a.equal(info.assistant, true);
+  steps = [
+    (b) =>
+      say({
+        changes: [
+          { ref: ref(b, 'LECHE ZARAGOZA'), quantity: 2, unit: 'pieza' },
+          { ref: ref(b, 'FRIJOL'), quantity: 1, unit: 'pieza' },
+          { ref: ref(b, 'TORTILLAS'), quantity: 1, unit: 'pieza' },
+        ],
+        reply: 'Te agregué dos leches Zaragoza, ¿está bien esa?',
+        complete: false,
+      }),
+  ];
+  const r = await talk('quiero 2 litros de leche, 1 kilo de frijol y unas tortillas');
+  a.equal(r.status, 200, JSON.stringify(r.body));
+  a.deepEqual(
+    r.body.changes.map((c: any) => [c.offer.id, c.quantity_milli]),
+    [
+      [ids.zaragoza, 2000],
+      [ids.frijol, 1000],
+      [ids.tortilla, 1000],
+    ],
+  );
+  a.equal(r.body.changes[0].offer.sold, undefined);
+  a.ok(r.body.seen.includes(ids.lala));
+  const sent = asked.at(-1);
+  a.equal(sent.store, false);
+  a.equal(sent.model, 'gpt-6-luna');
+
+  // «Mejor la Lala»: cambia una por otra, con lo que ya estaba en el pedido.
+  steps = [
+    (b) =>
+      say({
+        changes: [
+          { ref: ref(b, 'LECHE ZARAGOZA'), quantity: 0, unit: 'pieza' },
+          { ref: ref(b, 'LECHE LALA'), quantity: 2, unit: 'pieza' },
+        ],
+        reply: 'Listo, te la cambié por Lala.',
+        complete: false,
+      }),
+  ];
+  const second = await talk(
+    'no, mejor la otra',
+    [{ product_id: ids.zaragoza, quantity_milli: 2000 }],
+    r.body.seen,
+    [
+      { role: 'user', text: 'leche' },
+      { role: 'assistant', text: r.body.reply },
+    ],
+  );
+  a.deepEqual(
+    second.body.changes.map((c: any) => [c.offer.id, c.quantity_milli]),
+    [
+      [ids.zaragoza, 0],
+      [ids.lala, 2000],
+    ],
+  );
+});
+
+test('busca con otra palabra y corrige lo que no se puede antes de contestar', async () => {
+  steps = [
+    () => ({
+      type: 'function_call',
+      id: 'fc_1',
+      call_id: 'call_1',
+      name: 'buscar_productos',
+      arguments: JSON.stringify({ searches: ['jamon', 'cerveza'] }),
+    }),
+    (b) => {
+      const output = b.input.at(-1);
+      a.equal(output.type, 'function_call_output');
+      // Lo restringido no existe para el asistente.
+      a.match(output.output, /«cerveza»:\nsin resultados/);
+      return say({
+        changes: [
+          { ref: ref(b, 'JAMON'), quantity: 1, unit: 'pieza' },
+          { ref: 'p99', quantity: 1, unit: 'pieza' },
+        ],
+        reply: 'Ya lo agregué.',
+        complete: false,
+      });
+    },
+    (b) => {
+      a.match(b.input.at(-1).content, /se vende por kilo.*p99: esa clave no existe/);
+      return say({
+        changes: [{ ref: ref(b, 'JAMON'), quantity: 20, unit: 'pesos' }],
+        reply: 'Te agregué veinte pesos de jamón.',
+        complete: false,
+      });
+    },
+  ];
+  const r = await talk('20 pesos de fiambre');
+  a.equal(r.status, 200, JSON.stringify(r.body));
+  a.deepEqual(
+    r.body.changes.map((c: any) => c.quantity_milli),
+    [125],
+  );
+});
+
+test('cantidades: por pieza, por kilo, por dinero y sin pasar de lo que hay', () => {
+  const offer = {
+    id: 'x',
+    description: 'X',
+    price: 16000,
+    bulk: false,
+    wholesale: [],
+    available: 'yes' as const,
+    max_milli: 3000,
+  };
+  a.equal(quantityOf(offer, 2, 'pieza'), 2000);
+  a.equal(quantityOf(offer, 0, 'pieza'), 0);
+  a.equal(typeof quantityOf(offer, 1.5, 'pieza'), 'string');
+  a.equal(quantityOf(offer, 4, 'pieza'), 'solo se pueden pedir 3 piezas');
+  a.equal(typeof quantityOf(offer, -1, 'pieza'), 'string');
+  a.equal(quantityOf({ ...offer, bulk: true }, 0.5, 'kilo'), 500);
+  a.equal(quantityOf({ ...offer, available: 'no' }, 1, 'pieza'), 'está agotado');
+});
+
+test('la grabación se vuelve texto y solo acepta audio', async () => {
+  const r = await post('/assistant/voice', new Blob([new Uint8Array(500)]), 'audio/webm');
+  a.deepEqual([r.status, r.body.text], [200, 'dos litros de leche']);
+  a.match(asked.at(-1), /gpt-transcribe/);
+  a.equal((await post('/assistant/voice', { x: 1 })).status, 400);
+});
+
+test('si la IA falla o se llega al límite del día, la búsqueda de siempre sigue', async () => {
+  steps = [];
+  const failed = await talk('leche');
+  a.deepEqual([failed.status, failed.body.code], [503, 'ASSISTANT_UNAVAILABLE']);
+  const day = new Date('2026-12-26T12:00:00Z'),
+    other = randomUUID();
+  for (let i = 0; i < 12; i++) spend(other, 'reply', day);
+  a.throws(() => spend(other, 'reply', day), /asistente/);
+  spend(other, 'voice', day);
+  spend(other, 'reply', new Date('2026-12-27T12:00:00Z'));
+  a.equal((await post('/interpret', { text: 'leche' })).body.asks[0].options.length, 3);
+});
+
+test('escucha hasta que la persona termina, no hasta la primera pausa', () => {
+  const run = (moments: [level: number, ms: number][]) => {
+    const detect = speechDetector();
+    let at = 0;
+    for (const [level, ms] of moments)
+      for (let t = 0; t < ms; t += 50) {
+        at += 50;
+        const state = detect(level, 50);
+        if (state === 'done' || state === 'nobody') return [state, at];
+      }
+    return ['sigue', at];
+  };
+  // «Una leche… y tortillas», con un segundo para pensar en medio.
+  const [state, at] = run([
+    [0.004, 800],
+    [0.12, 1200],
+    [0.004, 1000],
+    [0.12, 1000],
+    [0.004, 3000],
+  ]);
+  a.equal(state, 'done');
+  a.ok((at as number) >= 5300 && (at as number) <= 5500, String(at));
+  a.deepEqual(run([[0.004, 15000]]), ['nobody', 10000]);
+  // Un portazo no es una voz.
+  a.equal(
+    run([
+      [0.004, 500],
+      [0.3, 100],
+      [0.004, 12000],
+    ])[0],
+    'nobody',
+  );
+  // Con ruido de calle parejo también nota el final.
+  a.equal(
+    run([
+      [0.03, 1500],
+      [0.2, 1500],
+      [0.03, 3000],
+    ])[0],
+    'done',
+  );
+});

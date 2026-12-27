@@ -107,28 +107,15 @@ test('pedido a domicilio: configurar, pedir, sustituir, entregar con QR y cobrar
   const code = store.getByLabel('Código del producto');
   await expect(code).toBeVisible();
 
-  // Cliente en su teléfono, con el dictado del navegador simulado.
+  // Cliente en su teléfono, sin asistente: la búsqueda escrita.
   const client = await browser.newContext({
     ...phone,
     geolocation: { latitude: 28.632996, longitude: -106.0691, accuracy: 12 },
   });
-  await client.addInitScript(() => {
-    (window as any).SpeechRecognition = class {
-      onresult: any;
-      onend: any;
-      start() {
-        setTimeout(() => {
-          this.onresult({ results: [[{ transcript: 'dos leches y medio kilo de tortillas' }]] });
-          this.onend();
-        }, 50);
-      }
-      stop() {}
-      abort() {}
-    };
-  });
   const home = await client.newPage();
   await home.goto(`/pedir/${slug}`);
-  await home.getByRole('button', { name: 'Decirlo' }).click();
+  await home.getByLabel('¿Qué necesitas?').fill('dos leches y medio kilo de tortillas');
+  await home.getByRole('button', { name: 'Buscar' }).click();
   await expect(home.getByText('Elige cuál quieres:')).toBeVisible();
   await shot(home, '03-cliente-opciones');
   await home.getByRole('button', { name: 'Agregar LECHE LALA ENTERA 1 LT' }).click();

@@ -561,3 +561,72 @@ a.call {
   min-height: 64px;
   font-size: 1.15rem;
 }
+
+.talk {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.log {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 32vh;
+  overflow-y: auto;
+}
+.bubble {
+  align-self: flex-start;
+  max-width: 88%;
+  padding: 11px 14px;
+  border-radius: 16px 16px 16px 4px;
+  background: var(--accent-soft);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.bubble.mine {
+  align-self: flex-end;
+  border-radius: 16px 16px 4px 16px;
+  background: var(--accent);
+  color: #fff;
+}
+.bubble.wait {
+  color: var(--soft);
+}
+.talk-voice,
+.shop .talk-write {
+  display: flex;
+  flex-direction: row;
+  gap: 10px;
+}
+.speak {
+  flex: 1;
+  min-height: 62px;
+  font-size: 1.05rem;
+}
+.speak.on {
+  animation: listening 1.4s ease-in-out infinite;
+}
+.mute {
+  width: 56px;
+  color: var(--accent);
+  border: 1px solid var(--line);
+}
+.talk-write input {
+  flex: 1;
+  min-width: 0;
+}
+.talk-write .mic {
+  width: 56px;
+}
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@media (prefers-reduced-motion: reduce) {
+  .speak.on {
+    animation: none;
+  }
+}
