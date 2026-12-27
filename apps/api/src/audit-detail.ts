@@ -213,6 +213,7 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
       add('Actualizados', p.changed);
       add('Dados de baja', p.removed);
       add('Conservados por cambios hechos en Mostrador', p.kept);
+      add('Productos con existencia tomada de SICAR', p.stock);
       add('Filas omitidas por error', p.invalid);
       break;
     case 'product.create':
@@ -463,6 +464,41 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
       ])
         add(label, p[key]);
       if (p.solo_con_diferencia) add('Filtro', 'Solo con diferencia');
+      break;
+    case 'order.settings':
+      add('Pedidos a domicilio', p.enabled ? 'Activados' : 'Desactivados');
+      add('Dirección', `/pedir/${p.slug}`);
+      add('Colonias', p.colonies);
+      money_('Pedido mínimo', p.min_order_cents);
+      add('Horario', `${p.opens} a ${p.closes}`);
+      break;
+    case 'order.pause':
+      add('Pedidos a domicilio', p.paused ? 'En pausa' : 'Reanudados');
+      break;
+    case 'order.status':
+      add('Pedido', p.number);
+      add(
+        'Resultado',
+        { rejected: 'Rechazado', cancelled: 'Cancelado', failed: 'No entregado' }[
+          p.status as string
+        ] ?? p.status,
+      );
+      add('Motivo', p.reason);
+      break;
+    case 'order.items':
+      add('Pedido', p.number);
+      money_('Total antes', p.before_cents);
+      money_('Total después', p.after_cents);
+      break;
+    case 'order.settle':
+      add('Pedido', p.number);
+      money_('Total', p.total_cents);
+      add('Pago', p.payment === 'card' ? 'Tarjeta' : 'Efectivo');
+      add('Caja', p.register_number);
+      break;
+    case 'order.block':
+      add('Teléfono', p.phone);
+      add('Resultado', p.blocked ? 'Bloqueado' : 'Desbloqueado');
       break;
     case 'mcp.revoke':
       add('Aplicación', p.client);

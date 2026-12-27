@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { money, parseMoney } from '../../../packages/domain/index.js';
+import { lineCents, money, parseMoney, unitCents } from '../../../packages/domain/index.js';
 import { loadCatalog, type CatalogProduct } from './offline';
 import MobileSales from './MobileSales';
 import ProductList from './Products';
@@ -21,16 +21,9 @@ export type TurnSummary = { count: number; total: bigint; cash: bigint; card: bi
 
 export const pesos = (cents: number | bigint) => money(String(cents));
 const fold = (value: string) => value.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
-// Quantities are thousandths: 1000 is one piece or one kilo.
-export const lineTotal = (quantity: number, price: number) =>
-  Math.floor((quantity * price + 500) / 1000);
-// The price of each unit in a line: from the wholesale units on, the whole line is charged at that
-// price, as in SICAR. A wholesale price left above the normal one is never charged.
+export const lineTotal = lineCents;
 export const unitPrice = (product: CatalogProduct, quantity: number) =>
-  Math.min(
-    product.price,
-    product.wholesale.filter(([units]) => quantity >= units).at(-1)?.[1] ?? product.price,
-  );
+  unitCents(product, quantity);
 export const lineAmount = (line: { product: CatalogProduct; quantity: number }) =>
   lineTotal(line.quantity, unitPrice(line.product, line.quantity));
 export const wholesaleText = (product: Pick<CatalogProduct, 'wholesale' | 'bulk'>) =>
@@ -845,7 +838,12 @@ type Preview = {
     | 'uneven'
     | 'invalid',
     number
-  >;
+  > & {
+    stock?: number;
+    stock_available?: number;
+    stock_negative?: number;
+    stock_invalid?: number;
+  };
   invalid: { row: number; clave: string; description: string; message: string }[];
   uneven: { row: number; clave: string; description: string; message: string }[];
   wholesale_issues: { row: number; clave: string; description: string; message: string }[];
@@ -868,7 +866,8 @@ function CatalogImport({
     [preview, setPreview] = useState<Preview>(),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
-    [saved, setSaved] = useState<Preview['summary']>();
+    [saved, setSaved] = useState<Preview['summary']>(),
+    [withStock, setWithStock] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null),
     fileInput = useRef<HTMLInputElement>(null),
     operation = useRef(crypto.randomUUID()),
@@ -887,6 +886,7 @@ function CatalogImport({
   function reset() {
     setFile(undefined);
     setPreview(undefined);
+    setWithStock(false);
     setError('');
     if (fileInput.current) fileInput.current.value = '';
     operation.current = crypto.randomUUID();
@@ -908,6 +908,7 @@ function CatalogImport({
         mode,
         operation.current,
         preview?.preview_hash,
+        withStock,
       );
       if (!active.current) return;
       if (mode === 'preview') setPreview(result);
@@ -1005,6 +1006,26 @@ function CatalogImport({
             }}
           />
         </div>
+        <label className="import-stock">
+          <input
+            type="checkbox"
+            checked={withStock}
+            disabled={busy}
+            onChange={(e) => {
+              setWithStock(e.target.checked);
+              setPreview(undefined);
+              setSaved(undefined);
+              operation.current = crypto.randomUUID();
+            }}
+          />
+          <span>
+            <strong>Importar también existencias</strong>
+            <small>
+              Úsalo solo al dejar SICAR, con la tienda cerrada y sin ventas pendientes de enviar. La
+              columna EXIST. del archivo reemplaza la existencia de cada producto en Inventario.
+            </small>
+          </span>
+        </label>
         {error && (
           <div className="error" role="alert">
             {error}
@@ -1017,6 +1038,8 @@ function CatalogImport({
               {count(saved.total)} productos a la venta: {count(saved.new)} nuevos,{' '}
               {count(saved.changed)} actualizados y {count(saved.removed)} dados de baja. Cada caja
               lo descarga sola al actualizar su pantalla con conexión.
+              {saved.stock !== undefined &&
+                ` Se guardó la existencia de ${count(saved.stock)} productos.`}
             </p>
           </div>
         )}
@@ -1029,6 +1052,16 @@ function CatalogImport({
                 se venden a granel y {count(s.wholesale)} tienen precio de mayoreo.
               </p>
               <ul>
+                {s.stock !== undefined && (
+                  <li>
+                    Se reemplazará la existencia de <strong>{count(s.stock)}</strong> productos;{' '}
+                    {count(s.stock_available!)} tienen al menos una pieza o kilo parcial.
+                    {s.stock_negative! > 0 &&
+                      ` ${count(s.stock_negative!)} vienen en negativo y empezarán en 0.`}
+                    {s.stock_invalid! > 0 &&
+                      ` ${count(s.stock_invalid!)} no traen una existencia válida y se quedan como están.`}
+                  </li>
+                )}
                 {s.removed > 0 && (
                   <li>
                     <strong>{count(s.removed)}</strong> productos del catálogo actual ya no vienen
@@ -1247,6 +1280,7 @@ export function ProductsAdmin({
                   <summary>
                     <span>
                       {hour(sale.occurred_at)} · Caja {sale.register_number} · {sale.user_name}
+                      {sale.order_number && ` · Pedido #${sale.order_number}`}
                     </span>
                     <span>
                       {sale.payment === 'card' ? 'Tarjeta' : 'Efectivo'} ·{' '}
@@ -1277,6 +1311,9 @@ export function ProductsAdmin({
                       </tbody>
                     </table>
                   </div>
+                  {Number(sale.delivery_fee_cents) > 0 && (
+                    <p>Envío a domicilio {money(sale.delivery_fee_cents)}</p>
+                  )}
                   {sale.payment === 'cash' && (
                     <p>
                       Pagó con {money(sale.received_cents)} · Cambio {money(sale.change_cents)}

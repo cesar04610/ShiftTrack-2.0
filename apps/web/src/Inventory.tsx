@@ -16,7 +16,8 @@ type Stock = { stock_milli: string; counted_at: string | null; counted_by: strin
 type Saved = { product_id: string; change_milli: string; stock_milli: string };
 type Entry = {
   // count: someone counted the product; receipt: a supplier ticket captured product by product.
-  kind: 'count' | 'receipt';
+  // import: the stock of the whole catalog came from SICAR; change_milli says how many products.
+  kind: 'count' | 'receipt' | 'import';
   supplier: string | null;
   voided: boolean;
   occurred_at: string;
@@ -523,21 +524,31 @@ function Log({
         <p className="inv-hint">No hay movimientos de inventario en estas fechas.</p>
       ) : (
         <ul className="inv-log" aria-label="Movimientos de inventario">
-          {shown.map((e, i) => (
-            <li key={i}>
-              <p>
-                <strong>{e.user_name}</strong> {change(e.change_milli, e.bulk)} de{' '}
-                <strong>{e.description}</strong>
-              </p>
-              <small>
-                {when(e.occurred_at)} ·{' '}
-                {e.kind === 'receipt'
-                  ? `ticket de ${e.supplier}${e.voided ? ' (anulado: no cuenta)' : ''}`
-                  : `conteo de ${amount(e.previous_milli!, e.bulk)} a ${amount(e.counted_milli!, e.bulk)}`}{' '}
-                · clave {e.clave}
-              </small>
-            </li>
-          ))}
+          {shown.map((e, i) =>
+            e.kind === 'import' ? (
+              <li key={i}>
+                <p>
+                  <strong>{e.user_name}</strong> importó de SICAR la existencia de{' '}
+                  {Number(e.change_milli).toLocaleString('es-MX')} productos
+                </p>
+                <small>{when(e.occurred_at)}</small>
+              </li>
+            ) : (
+              <li key={i}>
+                <p>
+                  <strong>{e.user_name}</strong> {change(e.change_milli, e.bulk)} de{' '}
+                  <strong>{e.description}</strong>
+                </p>
+                <small>
+                  {when(e.occurred_at)} ·{' '}
+                  {e.kind === 'receipt'
+                    ? `ticket de ${e.supplier}${e.voided ? ' (anulado: no cuenta)' : ''}`
+                    : `conteo de ${amount(e.previous_milli!, e.bulk)} a ${amount(e.counted_milli!, e.bulk)}`}{' '}
+                  · clave {e.clave}
+                </small>
+              </li>
+            ),
+          )}
         </ul>
       )}
       {truncated && (

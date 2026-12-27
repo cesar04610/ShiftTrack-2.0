@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { assert } from '../../../packages/domain/index.js';
 import { identity } from './security.js';
-import { admin, context, transaction } from './db.js';
+import { admin, context, hasColumn, transaction } from './db.js';
 
 // Inventory of the products in the SICAR catalog. A count sets a product's stock to what was
 // counted at that moment; the sales registered after it subtract. A product never counted starts
@@ -166,6 +166,9 @@ inventory.get('/inventory/log', async (req, res) => {
   res.json(
     await transaction(branch.id, async (db) => {
       if (!(await inventoryReady(db))) return { entries: [], truncated: false };
+      // Importing SICAR's stock counts every product at once: the log tells it in a single line,
+      // unless one product is being followed.
+      const sourced = await hasColumn(db, 'inventory_counts', 'source');
       // Counts and supplier tickets captured product by product, newest first.
       const rows = (
         await db.query(
@@ -174,8 +177,17 @@ inventory.get('/inventory/log', async (req, res) => {
                     c.previous_milli::text,c.counted_milli::text,
                     (c.counted_milli-c.previous_milli)::text AS change_milli,NULL AS supplier,false AS voided
              FROM inventory_counts c JOIN users u ON u.id=c.user_id JOIN products p ON p.id=c.product_id
-             WHERE ($4::uuid IS NULL OR c.product_id=$4)
+             WHERE ($4::uuid IS NULL OR c.product_id=$4)${sourced ? " AND ($4::uuid IS NOT NULL OR c.source='count')" : ''}
              UNION ALL
+             ${
+               sourced
+                 ? `SELECT 'import',c.occurred_at,c.occurred_at::text,u.name,'','',false,
+                    NULL,NULL,count(*)::text,NULL,false
+             FROM inventory_counts c JOIN users u ON u.id=c.user_id
+             WHERE $4::uuid IS NULL AND c.source='sicar' GROUP BY c.occurred_at,u.name
+             UNION ALL`
+                 : ''
+             }
              SELECT 'receipt',c.occurred_at,c.ticket_id::text||':'||i.line,u.name,i.clave,i.description,p.bulk,
                     NULL,NULL,i.quantity_milli::text,s.company,t.voided
              FROM ticket_capture_items i

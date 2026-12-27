@@ -12,6 +12,7 @@ const { sales } = await import('../apps/api/src/sales.js');
 const { products } = await import('../apps/api/src/products.js');
 const { inventory } = await import('../apps/api/src/inventory.js');
 const { ticketCapture } = await import('../apps/api/src/ticket-capture.js');
+const { delivery, publicDelivery } = await import('../apps/api/src/delivery.js');
 const { oauth } = await import('../apps/api/src/oauth.js');
 const { commandSchema } = await import('../apps/api/src/commands.js');
 const paths: Record<string, any> = {};
@@ -29,7 +30,9 @@ function inspect(stack: any[], prefix: string) {
         '/devices/challenge',
         '/devices/session',
         '/health',
-      ].includes(bare) || /^\/(\.well-known|api\/oauth)\//.test(bare);
+      ].includes(bare) ||
+      bare.startsWith('/public/') ||
+      /^\/(\.well-known|api\/oauth)\//.test(bare);
     const devicePath =
       bare.startsWith('/devices/state') ||
       bare.startsWith('/devices/pause-ack') ||
@@ -77,6 +80,8 @@ inspect((sales as any).stack, '');
 inspect((products as any).stack, '');
 inspect((inventory as any).stack, '');
 inspect((ticketCapture as any).stack, '');
+inspect((delivery as any).stack, '');
+inspect((publicDelivery as any).stack, '/public');
 paths['/sync/push'].post.requestBody = {
   required: true,
   content: {
