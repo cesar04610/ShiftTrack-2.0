@@ -158,6 +158,7 @@ La API de Railway rechazó `volumeInstanceBackupScheduleUpdate` con «Not Author
 | 034       | Foto del producto (`products.photo_id`); el archivo está en el volumen, en `media/products/<sucursal>`.                                                                 |
 | 035       | Fotos de productos en Google Drive: resultado en cada respaldo (`backup_runs.photos_*`).                                                                                |
 | 036       | Fin de cada versión de cuenta (`user_auth_versions`, con disparador en `users`) para aceptar ventas anteriores al cambio, y avisos `price_changed` y `product_deleted`. |
+| 037       | Pedidos para recoger (`delivery_orders.pickup`) y actor `system` en su historial, para la cancelación automática.                                                       |
 
 **Permisos de tablas nuevas:** `provision.js` aplica `infra/runtime-role.sql` después de migrar, pero el pre-deploy automático (`migrate.js`) no lo hace. Una migración que cree tablas debe otorgar sus permisos a `shifttrack_app` con el bloque condicional de las migraciones 006, 010 y 014 (`IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='shifttrack_app')`). La 016 otorga además `DELETE` sobre `tasks`. Si la tabla necesita `DELETE`, agrégala también a `infra/runtime-role.sql` y a la lista local de `scripts/migrate.ts`.
 

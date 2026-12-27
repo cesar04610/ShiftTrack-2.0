@@ -41,6 +41,7 @@ export type Order = {
   number: number;
   status: string;
   needs_approval: boolean;
+  pickup: boolean;
   colony: string;
   street: string;
   house_number: string;

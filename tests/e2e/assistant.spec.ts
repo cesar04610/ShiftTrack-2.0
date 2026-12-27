@@ -122,6 +122,7 @@ test('asistente: platica por voz, llena el pedido y, si falla, queda la búsqued
                 'Listo: dos leches Zaragoza, un kilo de frijol y unas tortillas. Toca Ver mi pedido.',
               complete: true,
               pays_with: 1000,
+              pickup: true,
               seen: [],
               changes: [],
             },
@@ -148,6 +149,8 @@ test('asistente: platica por voz, llena el pedido y, si falla, queda la búsqued
 
   // El billete que dijo ya está en la casilla del cambio, y se puede corregir.
   await page.getByRole('button', { name: /Ver mi pedido/ }).click();
+  await expect(page.getByRole('radio', { name: 'Paso a recogerlo' })).toBeChecked();
+  await page.getByRole('radio', { name: 'A domicilio' }).check();
   const cash = page.getByLabel(/Con cuánto pagas/);
   await expect(cash).toHaveValue('1000');
   await cash.fill('500');

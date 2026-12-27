@@ -53,7 +53,7 @@ const { pool } = await import('../apps/api/src/db.js');
 const { spend, quantityOf } = await import('../apps/api/src/assistant.js');
 
 const say = (words: object): object => {
-  const answer = { pays_with: null, ...words };
+  const answer = { pays_with: null, pickup: null, ...words };
   return {
     type: 'message',
     id: 'msg_1',
@@ -228,7 +228,7 @@ test('conoce los datos de la tienda que ya están en su configuración', async (
   const set = (values: string) =>
     db.query(`UPDATE delivery_settings SET ${values} WHERE branch_id=$1`, [branch]);
   const first = await facts();
-  a.match(first, /Formas de pago: efectivo, al recibir.*transferencia/);
+  a.match(first, /Formas de pago a domicilio: efectivo, al recibir.*transferencia/);
   a.match(first, /de 00:00 a 23:59, todos los días/);
   a.match(first, /Centro .gratis./);
   a.match(first, /Pedido mínimo: no hay/);
@@ -236,7 +236,7 @@ test('conoce los datos de la tienda que ya están en su configuración', async (
   a.match(first, /no se da factura/);
   a.match(first, /ya enviado: tiene que llamar a la tienda/);
   a.doesNotMatch(first, /Comisión/);
-  a.match(first, /Cerveza y cigarros: no se venden a domicilio/);
+  a.match(first, /Cerveza y cigarros: no se venden en línea/);
   await set(
     `card=true,paused=true,min_order_cents=10000,weekdays='{1,6}',colonies='[{"name":"Norte","fee_cents":2500}]'`,
   );
@@ -261,6 +261,13 @@ test('anota el billete con que van a pagar y descarta lo que no puede ser', asyn
   ]) {
     steps = [() => say({ changes: [], reply: 'Anotado.', complete: false, pays_with: said })];
     a.equal((await talk('voy a pagar con un billete')).body.pays_with, kept);
+  }
+});
+
+test('marca si el cliente pasa por su pedido', async () => {
+  for (const pickup of [true, false, null]) {
+    steps = [() => say({ changes: [], reply: 'Listo.', complete: false, pickup })];
+    a.equal((await talk('yo paso por él')).body.pickup, pickup);
   }
 });
 

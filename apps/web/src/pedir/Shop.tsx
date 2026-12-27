@@ -142,6 +142,8 @@ export default function Shop({ slug }: { slug: string }) {
     [paysWith, setPaysWith] = useState(''),
     // Another number is another purchase: the conversation of the one before stops.
     [purchase, setPurchase] = useState(0),
+    // Comes for it, instead of having it delivered.
+    [pickup, setPickup] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
   const box = useId(),
@@ -152,7 +154,7 @@ export default function Shop({ slug }: { slug: string }) {
         setStore(s);
         setFailed(null);
         paintStore(s.name);
-        document.title = `${s.name} · Pedidos a domicilio`;
+        document.title = `${s.name} · Pedidos en línea`;
       })
       .catch(setFailed);
   }, [slug]);
@@ -207,6 +209,7 @@ export default function Shop({ slug }: { slug: string }) {
     setAsks(null);
     setTalk(newTalk);
     setPaysWith('');
+    setPickup(false);
     setByHand(false);
     setText('');
     setError('');
@@ -286,6 +289,8 @@ export default function Shop({ slug }: { slug: string }) {
         storageKey={key}
         paysWith={paysWith}
         setPaysWith={setPaysWith}
+        pickup={pickup}
+        setPickup={setPickup}
         onBack={() => setView('shop')}
         onSent={(token, order) => {
           setSent((list) => [
@@ -304,7 +309,7 @@ export default function Shop({ slug }: { slug: string }) {
   return (
     <>
       <header className="top">
-        <p>Pedidos a domicilio</p>
+        <p>Pedidos a domicilio o para recoger</p>
         <h1>{store.name}</h1>
         <span className={store.open ? 'state open' : 'state'}>
           {store.open
@@ -342,6 +347,7 @@ export default function Shop({ slug }: { slug: string }) {
               setTalk={setTalk}
               cart={cart}
               onChange={put}
+              onPickup={setPickup}
               onPaysWith={(pesos) => setPaysWith(pesos ? String(pesos) : '')}
               onFail={(words) => {
                 setByHand(true);
@@ -535,6 +541,8 @@ function Checkout({
   storageKey,
   paysWith,
   setPaysWith,
+  pickup,
+  setPickup,
   onBack,
   onSent,
   onCancel,
@@ -547,6 +555,8 @@ function Checkout({
   storageKey: (name: string) => string;
   paysWith: string;
   setPaysWith: (pesos: string) => void;
+  pickup: boolean;
+  setPickup: (pickup: boolean) => void;
   onBack: () => void;
   onSent: (token: string, order: Order) => void;
   onCancel: () => void;
@@ -568,9 +578,10 @@ function Checkout({
       .catch(() => {});
   }, [refresh]);
   const products = cart.reduce((sum, l) => sum + amountOf(l.offer, l.milli), 0),
-    colony = store.colonies.find((c) => c.name === profile.colony),
+    colony = store.colonies.find((c) => !pickup && c.name === profile.colony),
     total = products + (colony?.fee_cents ?? 0),
-    missing = store.min_order_cents - products,
+    // The minimum pays for the trip.
+    missing = pickup ? 0 : store.min_order_cents - products,
     weighed = cart.some((l) => l.offer.bulk);
   const field = (name: Exclude<keyof Profile, 'location'>) => ({
     id: `${form}-${name}`,
@@ -591,7 +602,7 @@ function Checkout({
     event.preventDefault();
     if (busy) return;
     const cash = paysWith.trim() ? Math.round(Number(paysWith.replace(/[$,\s]/g, '')) * 100) : null;
-    if (payment === 'cash' && cash !== null && !(cash >= total)) {
+    if (!pickup && payment === 'cash' && cash !== null && !(cash >= total)) {
       setError(`Escribe una cantidad que cubra ${pesos(total)}, o deja la casilla vacía.`);
       return;
     }
@@ -609,14 +620,18 @@ function Checkout({
         total_cents: total,
         customer_name: profile.name,
         phone: profile.phone,
-        colony: profile.colony,
-        street: profile.street,
-        house_number: profile.house,
-        reference: profile.reference,
-        location: profile.location,
         note,
-        payment,
-        pays_with_cents: payment === 'cash' ? cash : null,
+        ...(pickup
+          ? { pickup, payment: 'cash' }
+          : {
+              colony: profile.colony,
+              street: profile.street,
+              house_number: profile.house,
+              reference: profile.reference,
+              location: profile.location,
+              payment,
+              pays_with_cents: payment === 'cash' ? cash : null,
+            }),
       });
       write(storageKey('sending'), null);
       onSent(token, order);
@@ -627,7 +642,7 @@ function Checkout({
         code === 'NETWORK'
           ? 'No sabemos si tu pedido llegó. Revisa tu Internet y toca otra vez «Enviar»: no se duplicará.'
           : code === 'VALIDATION_ERROR'
-            ? 'Revisa tu nombre, teléfono y dirección.'
+            ? `Revisa tu nombre${pickup ? ' y teléfono' : ', teléfono y dirección'}.`
             : (e as Error).message,
       );
       if (['PRICE_CHANGED', 'NOT_AVAILABLE'].includes(code))
@@ -671,7 +686,28 @@ function Checkout({
                 </li>
               ))}
             </ul>
-            <h2>¿A dónde lo llevamos?</h2>
+            <h2>¿Cómo quieres recibirlo?</h2>
+            <div className="choice" role="radiogroup" aria-label="Cómo quieres recibirlo">
+              {[false, true].map((p) => (
+                <label key={String(p)} className={pickup === p ? 'on' : ''}>
+                  <input
+                    type="radio"
+                    name="pickup"
+                    checked={pickup === p}
+                    onChange={() => setPickup(p)}
+                  />
+                  {p ? 'Paso a recogerlo' : 'A domicilio'}
+                </label>
+              ))}
+            </div>
+            {pickup && (
+              <p className="note">
+                Lo preparamos en cuanto lo envíes. Pasa hoy mismo a <strong>{store.name}</strong>,
+                en el horario de la tienda ({store.opens} a {store.closes}). Si no pasas hoy, se
+                cancela solo.
+              </p>
+            )}
+            <h2>{pickup ? '¿Quién lo recoge?' : '¿A dónde lo llevamos?'}</h2>
             <div className="fields">
               <label htmlFor={`${form}-name`}>
                 Tu nombre
@@ -694,45 +730,49 @@ function Checkout({
                   autoComplete="tel-national"
                 />
               </label>
-              <label htmlFor={`${form}-colony`}>
-                Colonia
-                <select {...field('colony')} required>
-                  <option value="">Elige tu colonia</option>
-                  {store.colonies.map((c) => (
-                    <option key={c.name} value={c.name}>
-                      {c.name} · {c.fee_cents ? `envío ${pesos(c.fee_cents)}` : 'envío gratis'}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <div className="two">
-                <label htmlFor={`${form}-street`}>
-                  Calle
-                  <input
-                    {...field('street')}
-                    required
-                    minLength={2}
-                    maxLength={120}
-                    autoComplete="address-line1"
+              {!pickup && (
+                <>
+                  <label htmlFor={`${form}-colony`}>
+                    Colonia
+                    <select {...field('colony')} required>
+                      <option value="">Elige tu colonia</option>
+                      {store.colonies.map((c) => (
+                        <option key={c.name} value={c.name}>
+                          {c.name} · {c.fee_cents ? `envío ${pesos(c.fee_cents)}` : 'envío gratis'}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="two">
+                    <label htmlFor={`${form}-street`}>
+                      Calle
+                      <input
+                        {...field('street')}
+                        required
+                        minLength={2}
+                        maxLength={120}
+                        autoComplete="address-line1"
+                      />
+                    </label>
+                    <label htmlFor={`${form}-house`}>
+                      Número
+                      <input {...field('house')} required maxLength={20} />
+                    </label>
+                  </div>
+                  <label htmlFor={`${form}-reference`}>
+                    Cómo encontrar tu casa (opcional)
+                    <input
+                      {...field('reference')}
+                      maxLength={200}
+                      placeholder="Portón verde, entre 5a y 7a"
+                    />
+                  </label>
+                  <LocationField
+                    location={profile.location}
+                    onChange={(location) => setProfile((p) => ({ ...p, location }))}
                   />
-                </label>
-                <label htmlFor={`${form}-house`}>
-                  Número
-                  <input {...field('house')} required maxLength={20} />
-                </label>
-              </div>
-              <label htmlFor={`${form}-reference`}>
-                Cómo encontrar tu casa (opcional)
-                <input
-                  {...field('reference')}
-                  maxLength={200}
-                  placeholder="Portón verde, entre 5a y 7a"
-                />
-              </label>
-              <LocationField
-                location={profile.location}
-                onChange={(location) => setProfile((p) => ({ ...p, location }))}
-              />
+                </>
+              )}
               <label htmlFor={`${form}-note`}>
                 Nota para la tienda (opcional)
                 <input
@@ -744,8 +784,9 @@ function Checkout({
                 />
               </label>
             </div>
-            <h2>¿Cómo pagas al recibirlo?</h2>
-            {store.card && (
+            <h2>{pickup ? 'Pago' : '¿Cómo pagas al recibirlo?'}</h2>
+            {pickup && <p>Pagas en la tienda al recogerlo, en efectivo o con tarjeta.</p>}
+            {!pickup && store.card && (
               <div className="choice" role="radiogroup" aria-label="Forma de pago">
                 {(['cash', 'card'] as const).map((p) => (
                   <label key={p} className={payment === p ? 'on' : ''}>
@@ -760,7 +801,7 @@ function Checkout({
                 ))}
               </div>
             )}
-            {payment === 'cash' && (
+            {!pickup && payment === 'cash' && (
               <div className="fields">
                 <label htmlFor={`${form}-cash`}>
                   {store.card ? '' : 'En efectivo. '}¿Con cuánto pagas? (para llevarte cambio)
@@ -779,16 +820,18 @@ function Checkout({
                 <dt>Productos</dt>
                 <dd>{pesos(products)}</dd>
               </div>
-              <div>
-                <dt>Envío</dt>
-                <dd>
-                  {!colony
-                    ? 'Elige tu colonia'
-                    : colony.fee_cents
-                      ? pesos(colony.fee_cents)
-                      : 'Gratis'}
-                </dd>
-              </div>
+              {!pickup && (
+                <div>
+                  <dt>Envío</dt>
+                  <dd>
+                    {!colony
+                      ? 'Elige tu colonia'
+                      : colony.fee_cents
+                        ? pesos(colony.fee_cents)
+                        : 'Gratis'}
+                  </dd>
+                </div>
+              )}
               <div className="sum">
                 <dt>Total{weighed ? ' aproximado' : ''}</dt>
                 <dd>{pesos(total)}</dd>

@@ -14,6 +14,7 @@ if (
 process.env.NODE_ENV = 'test';
 const { app } = await import('../apps/api/src/server.js');
 const { pool } = await import('../apps/api/src/db.js');
+const { expirePickups } = await import('../apps/api/src/delivery.js');
 const { issueSession, digest } = await import('../apps/api/src/security.js');
 const db = new pg.Client({ connectionString: process.env.MIGRATION_DATABASE_URL });
 const branch = randomUUID(),
@@ -474,6 +475,95 @@ test('rechazar pide motivo; bloqueo y límite por teléfono; otra sucursal no ve
   a.equal((await shop('/order', undefined, last.token)).status, 200);
   a.equal((await staff(`/snapshot?branch_id=${branch}`)).body.delivery_enabled, true);
   await setup();
+});
+
+test('recoger en tienda: sin dirección ni envío, se cobra al entregarlo y no sale a la calle', async () => {
+  const milk = await stock('milk'),
+    paste = await stock('paste');
+  // El mínimo es para llevarlo; recogido se puede pedir una sola cosa.
+  const body = order({ paste: 1 }, 4200, { pickup: true, pays_with_cents: 1000 });
+  const sent = await shop('/orders', body);
+  a.equal(sent.status, 201);
+  const o = sent.body;
+  // La dirección que mande el teléfono no se guarda.
+  a.deepEqual(
+    [o.pickup, o.colony, o.street, o.house_number, o.reference, o.location, o.pays_with_cents],
+    [true, '', '', '', '', null, null],
+  );
+  a.deepEqual([o.fee_cents, o.total_cents], [0, 4200]);
+  const { colony: _c, street: _s, house_number: _h, ...bare } = order({ tortilla: 2 }, 5200);
+  a.equal((await shop('/orders', bare)).body.code, 'VALIDATION_ERROR');
+  const short = await shop('/orders', { ...bare, pickup: true });
+  a.equal(short.status, 201);
+  a.equal((await move(short.body.id, 'new', 'rejected', 'Prueba')).status, 200);
+
+  await move(o.id, 'new', 'preparing');
+  a.equal((await move(o.id, 'preparing', 'ready')).status, 200);
+  a.equal((await seen(o.id)).pickup, true);
+  a.equal((await seen(o.id)).courier_token, null);
+  const token = (await db.query('SELECT courier_token FROM delivery_orders WHERE id=$1', [o.id]))
+    .rows[0].courier_token;
+  a.equal((await call(`/public/${slug}/delivery`, undefined, `Courier ${token}`)).status, 404);
+  a.equal((await move(o.id, 'ready', 'on_way')).status, 409);
+  a.equal((await move(o.id, 'ready', 'delivered')).status, 409);
+  const settle = () =>
+    staff(`/orders/${o.id}/settle`, { branch_id: branch, payment: 'card', total_cents: 4200 });
+  a.equal((await settle()).status, 200);
+  a.equal((await settle()).status, 200);
+  const done = (await shop('/order', undefined, body.token)).body;
+  a.equal(done.status, 'delivered');
+  a.deepEqual(
+    done.events.map((e: any) => e.kind),
+    ['new', 'preparing', 'ready', 'delivered', 'settled'],
+  );
+  const sale = await db.query(
+    'SELECT s.payment,s.delivery_fee_cents::int AS fee FROM sales s JOIN delivery_orders o ON o.sale_id=s.id WHERE o.id=$1',
+    [o.id],
+  );
+  a.deepEqual(sale.rows, [{ payment: 'card', fee: 0 }]);
+  a.deepEqual([await stock('milk'), await stock('paste')], [milk, paste - 1]);
+});
+
+test('lo que nadie recogió ni pagó se cancela solo al terminar el día; lo de a domicilio no', async () => {
+  const pick = order({ cookies: 1 }, 1800, { pickup: true }),
+    late = order({ cookies: 1 }, 1800, { pickup: true }),
+    paid = order({ cookies: 1 }, 1800, { pickup: true }),
+    home = order({ tortilla: 2 }, 5200);
+  const ids: string[] = [];
+  for (const o of [pick, late, paid, home]) ids.push((await shop('/orders', o)).body.id);
+  await move(ids[2], 'new', 'preparing');
+  await move(ids[2], 'preparing', 'ready');
+  a.equal(
+    (
+      await staff(`/orders/${ids[2]}/settle`, {
+        branch_id: branch,
+        payment: 'cash',
+        total_cents: 1800,
+      })
+    ).status,
+    200,
+  );
+  // Chihuahua, UTC-6: pedidos el 10 de marzo a las 8 p. m. y el 11 a las 12:30 a. m.
+  const at = (id: string, when: string) =>
+    db.query('UPDATE delivery_orders SET created_at=$2 WHERE id=$1', [id, when]);
+  await db.query("UPDATE branches SET timezone='America/Chihuahua' WHERE id=$1", [branch]);
+  for (const i of [0, 2, 3]) await at(ids[i], '2026-03-11T02:00:00Z');
+  await at(ids[1], '2026-03-11T06:30:00Z');
+  const now = async () => {
+    const list = (
+      await db.query('SELECT id,status FROM delivery_orders WHERE id=ANY($1::uuid[])', [ids])
+    ).rows;
+    return ids.map((id) => list.find((r) => r.id === id).status);
+  };
+  await expirePickups(new Date('2026-03-11T10:59:00Z'));
+  a.deepEqual(await now(), ['new', 'new', 'delivered', 'new']);
+  await expirePickups(new Date('2026-03-11T11:00:00Z'));
+  a.deepEqual(await now(), ['cancelled', 'new', 'delivered', 'new']);
+  await expirePickups(new Date('2026-03-12T11:00:00Z'));
+  a.deepEqual(await now(), ['cancelled', 'cancelled', 'delivered', 'new']);
+  const view = (await shop('/order', undefined, pick.token)).body;
+  a.match(view.events.at(-1).note, /nadie pasó a recogerlo/);
+  a.equal((await seen(ids[0])).events.at(-1).actor, 'system');
 });
 
 test('dos clientes a la vez no se llevan la misma pieza', async () => {

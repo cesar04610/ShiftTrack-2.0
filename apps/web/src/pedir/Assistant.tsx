@@ -22,6 +22,7 @@ export default function Assistant({
   cart,
   onChange,
   onPaysWith,
+  onPickup,
   onFail,
 }: {
   slug: string;
@@ -31,6 +32,8 @@ export default function Assistant({
   onChange: (offer: Offer, milli: number) => void;
   // The bill the customer said they will pay with, in pesos; 0 when they took it back.
   onPaysWith: (pesos: number) => void;
+  // Comes for it (true) or wants it delivered (false).
+  onPickup: (pickup: boolean) => void;
   // The assistant could not answer: the words go to the search of always.
   onFail: (words: string) => void;
 }) {
@@ -45,8 +48,8 @@ export default function Assistant({
     // Each conversation by voice has a number: what arrives from one already stopped is ignored.
     round = useRef(0),
     // What the loop reads while the page keeps changing.
-    now = useRef({ talk, cart, muted, onChange, onPaysWith });
-  now.current = { talk, cart, muted, onChange, onPaysWith };
+    now = useRef({ talk, cart, muted, onChange, onPaysWith, onPickup });
+  now.current = { talk, cart, muted, onChange, onPaysWith, onPickup };
   useEffect(() => {
     const leave = () => document.hidden && stop();
     document.addEventListener('visibilitychange', leave);
@@ -88,6 +91,7 @@ export default function Assistant({
       if (id !== round.current) return null;
       for (const c of r.changes) now.current.onChange(c.offer, c.quantity_milli);
       if (typeof r.pays_with === 'number') now.current.onPaysWith(r.pays_with);
+      if (typeof r.pickup === 'boolean') now.current.onPickup(r.pickup);
       setTalk({
         turns: [...turns, { role: 'assistant', text: r.reply }],
         seen: r.seen,
