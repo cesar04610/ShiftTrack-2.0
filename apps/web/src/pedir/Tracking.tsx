@@ -11,6 +11,11 @@ const steps = [
   ['on_way', 'Va en camino'],
   ['outside', 'Afuera de tu casa'],
 ] as const;
+const pickupSteps = [
+  ['new', 'Enviado a la tienda'],
+  ['preparing', 'En proceso'],
+  ['ready', 'Listo para recoger'],
+] as const;
 const titles: Record<string, [string, string]> = {
   new: ['Recibimos tu pedido', 'En un momento la tienda lo revisa y empieza a prepararlo.'],
   preparing: ['Tu pedido está en proceso', 'Estamos juntando tus productos.'],
@@ -21,6 +26,10 @@ const titles: Record<string, [string, string]> = {
   rejected: ['La tienda no pudo tomar tu pedido', ''],
   cancelled: ['Pedido cancelado', ''],
   failed: ['No pudimos entregar tu pedido', ''],
+};
+const pickupTitles: typeof titles = {
+  ...titles,
+  ready: ['Tu pedido está listo para recoger', 'Pasa hoy por él, en el horario de la tienda.'],
 };
 // A store that has not opened the order after this long may be without Internet.
 const UNSEEN_MINUTES = 5;
@@ -51,7 +60,7 @@ export default function Tracking({
     const mark = `${next.status}${next.needs_approval}`;
     if (before.current && before.current !== mark) navigator.vibrate?.([200, 100, 200]);
     before.current = mark;
-    document.title = `${next.needs_approval ? 'Revisa tu pedido' : titles[next.status][0]} · ${store.name}`;
+    document.title = `${next.needs_approval ? 'Revisa tu pedido' : (next.pickup ? pickupTitles : titles)[next.status][0]} · ${store.name}`;
     setOrder(next);
     setOffline(false);
   }, []);
@@ -95,13 +104,14 @@ export default function Tracking({
         <p>{offline ? 'Sin conexión. Volviendo a intentar…' : 'Buscando tu pedido…'}</p>
       </main>
     );
-  const at = steps.findIndex(([s]) => s === order.status),
+  const path = order.pickup ? pickupSteps : steps,
+    at = path.findIndex(([s]) => s === order.status),
     when = (kind: string) => order.events.filter((e) => e.kind === kind).at(-1)?.occurred_at,
     reason = order.events.filter((e) => e.kind === order.status).at(-1)?.note,
     unseen =
       order.status === 'new' && Date.now() - Date.parse(order.created_at) > UNSEEN_MINUTES * 60_000,
     canCancel = order.status === 'new' || (order.needs_approval && order.status === 'preparing');
-  const [title, detail] = titles[order.status];
+  const [title, detail] = (order.pickup ? pickupTitles : titles)[order.status];
   return (
     <>
       <header className="bar">
@@ -131,7 +141,8 @@ export default function Tracking({
             <h2 id="approval-title">La tienda cambió tu pedido</h2>
             <p>
               Revisa los productos marcados y el nuevo total:{' '}
-              <strong>{pesos(order.total_cents)}</strong>. No lo enviaremos hasta que lo aceptes.
+              <strong>{pesos(order.total_cents)}</strong>.{' '}
+              {order.pickup ? 'No lo terminamos' : 'No lo enviaremos'} hasta que lo aceptes.
             </p>
             <button
               className="main"
@@ -149,7 +160,7 @@ export default function Tracking({
         )}
         {at >= 0 && (
           <ol className="steps" aria-label="Avance del pedido">
-            {steps.map(([status, label], i) => (
+            {path.map(([status, label], i) => (
               <li
                 key={status}
                 className={i < at ? 'done' : i === at ? 'now' : ''}
@@ -192,24 +203,35 @@ export default function Tracking({
           })}
         </ul>
         <dl className="totals">
-          <div>
-            <dt>Envío</dt>
-            <dd>{order.fee_cents ? pesos(order.fee_cents) : 'Gratis'}</dd>
-          </div>
+          {!order.pickup && (
+            <div>
+              <dt>Envío</dt>
+              <dd>{order.fee_cents ? pesos(order.fee_cents) : 'Gratis'}</dd>
+            </div>
+          )}
           <div className="sum">
             <dt>Total</dt>
             <dd>{pesos(order.total_cents)}</dd>
           </div>
         </dl>
-        <p className="hint">
-          {order.payment === 'card'
-            ? 'Pagas con tarjeta al recibirlo.'
-            : order.pays_with_cents
-              ? `Pagas en efectivo con ${pesos(order.pays_with_cents)}.`
-              : 'Pagas en efectivo al recibirlo.'}{' '}
-          Lo llevamos a {order.street} {order.house_number}, {order.colony}
-          {order.location && ', con la ubicación que compartiste'}.
-        </p>
+        {order.pickup ? (
+          closed ? null : (
+            <p className="hint">
+              Pasas a recogerlo a {store.name} y pagas ahí, en efectivo o con tarjeta. Si no pasas
+              el día que lo pediste, se cancela solo.
+            </p>
+          )
+        ) : (
+          <p className="hint">
+            {order.payment === 'card'
+              ? 'Pagas con tarjeta al recibirlo.'
+              : order.pays_with_cents
+                ? `Pagas en efectivo con ${pesos(order.pays_with_cents)}.`
+                : 'Pagas en efectivo al recibirlo.'}{' '}
+            Lo llevamos a {order.street} {order.house_number}, {order.colony}
+            {order.location && ', con la ubicación que compartiste'}.
+          </p>
+        )}
         {canCancel &&
           (asking ? (
             <div className="confirm">

@@ -1728,7 +1728,8 @@ export default function App() {
       ? 'Alta y cambios de productos, catálogo de SICAR y ventas registradas en Mostrador.'
       : 'Da de alta, modifica o elimina productos de la sucursal.',
     Inventario: 'Escanea o busca un producto, revisa su existencia y captura lo que contaste.',
-    Pedidos: 'Pedidos a domicilio de los clientes, desde que llegan hasta que se cobran.',
+    Pedidos:
+      'Pedidos de los clientes, a domicilio o para recoger, desde que llegan hasta que se cobran.',
     'Mi corte': 'Registra el efectivo de ventas de este turno.',
     'Caja general': 'Efectivo y banco, con movimientos trazables.',
     Faltantes: 'Productos que hacen falta en la sucursal.',

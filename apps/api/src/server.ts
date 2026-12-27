@@ -31,7 +31,7 @@ import {
   shiftBusinessDate,
   type User,
 } from '../../../packages/domain/index.js';
-import { delivery, deliveryReady, publicDelivery } from './delivery.js';
+import { delivery, deliveryReady, expirePickups, publicDelivery } from './delivery.js';
 import { reports } from './reports.js';
 import { oauth } from './oauth.js';
 import { mcp } from './mcp.js';
@@ -1438,6 +1438,12 @@ if (process.env.NODE_ENV !== 'test') {
       .catch(() => console.error({ status: 'CLOCK_SWEEP_FAILED' }));
   void closeClocks();
   setInterval(closeClocks, 5 * 60_000).unref();
+  const closePickups = () =>
+    expirePickups()
+      .then((n) => n && console.log({ status: 'PICKUPS_EXPIRED', cancelled: n }))
+      .catch((e) => console.error({ status: 'PICKUP_SWEEP_FAILED', code: e.code }));
+  void closePickups();
+  setInterval(closePickups, 5 * 60_000).unref();
   // Solo hace algo cuando el dueño conectó Google Drive y ya toca un respaldo.
   const backup = () =>
     backupTick().catch((e) => console.error({ status: 'BACKUP_TICK_FAILED', code: e.code }));

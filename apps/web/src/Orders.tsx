@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { Bike, MapPin, Phone, Plus, Settings, Trash2 } from 'lucide-react';
+import { Bike, MapPin, Phone, Plus, Settings, ShoppingBag, Trash2 } from 'lucide-react';
 import { mapLink, parseMoney } from '../../../packages/domain/index.js';
 import { ApiError, request } from './api';
 import { parseKilos, pesos, useCatalog } from './Sales';
 
-// Home delivery orders: what the customers sent from the store's public page.
+// Online orders, to deliver or to be picked up: what the customers sent from the store's public page.
 export type OrderStatus =
   | 'new'
   | 'preparing'
@@ -30,6 +30,7 @@ export type Order = {
   id: string;
   number: number;
   status: OrderStatus;
+  pickup: boolean;
   needs_approval: boolean;
   customer_name: string;
   phone: string;
@@ -149,15 +150,15 @@ export function NewOrderBanner({ waiting, onOpen }: { waiting: Order[]; onOpen: 
   const first = waiting[0];
   return (
     <div className="order-banner" role="status">
-      <Bike size={22} />
+      {waiting.every((o) => o.pickup) ? <ShoppingBag size={22} /> : <Bike size={22} />}
       <span>
         {waiting.length === 1 ? (
           <>
-            Nuevo pedido <strong>#{first.number}</strong> de {first.customer_name} ·{' '}
-            {pesos(first.total_cents)}
+            Nuevo pedido <strong>#{first.number}</strong> de {first.customer_name}
+            {first.pickup && ', para recoger'} · {pesos(first.total_cents)}
           </>
         ) : (
-          <strong>{waiting.length} pedidos nuevos a domicilio</strong>
+          <strong>{waiting.length} pedidos nuevos en línea</strong>
         )}
       </span>
       <button type="button" onClick={onOpen}>
@@ -208,7 +209,7 @@ export default function OrdersScreen({
   if (!online)
     return (
       <p className="error" role="alert">
-        Sin conexión. Los pedidos a domicilio necesitan Internet: los clientes verán que la tienda
+        Sin conexión. Los pedidos en línea necesitan Internet: los clientes verán que la tienda
         todavía no los abre.
       </p>
     );
@@ -244,7 +245,7 @@ export default function OrdersScreen({
           <strong>#{o.number}</strong> {o.customer_name}
         </span>
         <span>
-          {o.colony} · {time(o.created_at)}
+          {o.pickup ? <b className="badge">Recoge en tienda</b> : o.colony} · {time(o.created_at)}
         </span>
         <span>
           {o.items.filter((i) => i.quantity_milli).length} productos ·{' '}
@@ -290,10 +291,10 @@ export default function OrdersScreen({
         isAdmin ? (
           <section className="card">
             <div className="card-title">
-              <h2>Pedidos a domicilio</h2>
+              <h2>Pedidos en línea</h2>
               <p>
-                Los clientes piden desde su teléfono y pagan al recibir. Están apagados en esta
-                sucursal: configúralos para empezar.
+                Los clientes piden desde su teléfono, a domicilio o para recoger, y pagan al
+                recibir. Están apagados en esta sucursal: configúralos para empezar.
               </p>
             </div>
           </section>
@@ -379,6 +380,15 @@ const actions: Partial<
   },
   delivered: { back: ['on_way', 'No se ha entregado: regresar a En camino'] },
 };
+// Somebody comes for it: from ready it is charged and handed over in one step.
+const pickupActions: typeof actions = {
+  ...actions,
+  ready: {
+    ends: ['cancelled', 'Cancelar pedido'],
+    back: ['preparing', 'Regresar a En proceso'],
+  },
+  delivered: {},
+};
 function OrderDetail({
   order,
   slug,
@@ -433,7 +443,8 @@ function OrderDetail({
   }
   const move = (status: OrderStatus, why = '') =>
     act(`${order.id}/status`, { from: order.status, status, reason: why });
-  const steps = actions[order.status],
+  const steps = (order.pickup ? pickupActions : actions)[order.status],
+    charge = order.pickup ? order.status === 'ready' : owed(order),
     editable = order.status === 'new' || order.status === 'preparing';
   return (
     <dialog
@@ -456,15 +467,21 @@ function OrderDetail({
       <div className="order-who">
         <div>
           <strong>{order.customer_name}</strong>
-          <p>
-            {order.street} {order.house_number}, {order.colony}
-            {order.reference && (
-              <>
-                <br />
-                {order.reference}
-              </>
-            )}
-          </p>
+          {order.pickup ? (
+            <p>
+              <b className="badge">Recoge en tienda</b>
+            </p>
+          ) : (
+            <p>
+              {order.street} {order.house_number}, {order.colony}
+              {order.reference && (
+                <>
+                  <br />
+                  {order.reference}
+                </>
+              )}
+            </p>
+          )}
           {order.location && (
             <a
               className="order-phone"
@@ -543,22 +560,26 @@ function OrderDetail({
                     <td>{pesos(i.total_cents)}</td>
                   </tr>
                 ))}
-                <tr>
-                  <td />
-                  <td>Envío</td>
-                  <td>{pesos(order.fee_cents)}</td>
-                </tr>
+                {!order.pickup && (
+                  <tr>
+                    <td />
+                    <td>Envío</td>
+                    <td>{pesos(order.fee_cents)}</td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
           <p className="order-total">
             Total <strong>{pesos(order.total_cents)}</strong>
             <span>
-              {order.payment === 'card'
-                ? 'Paga con tarjeta: lleva la terminal.'
-                : order.pays_with_cents && order.pays_with_cents > order.total_cents
-                  ? `Paga con ${pesos(order.pays_with_cents)}: lleva ${pesos(order.pays_with_cents - order.total_cents)} de cambio.`
-                  : 'Paga en efectivo, exacto.'}
+              {order.pickup
+                ? 'Paga en la caja al recogerlo.'
+                : order.payment === 'card'
+                  ? 'Paga con tarjeta: lleva la terminal.'
+                  : order.pays_with_cents && order.pays_with_cents > order.total_cents
+                    ? `Paga con ${pesos(order.pays_with_cents)}: lleva ${pesos(order.pays_with_cents - order.total_cents)} de cambio.`
+                    : 'Paga en efectivo, exacto.'}
             </span>
           </p>
           {editable && (
@@ -574,18 +595,21 @@ function OrderDetail({
           {error}
         </p>
       )}
-      {!editing && owed(order) && (
+      {!editing && charge && (
         <section className="order-settle">
-          <h3>Recibir el dinero</h3>
+          <h3>{order.pickup ? 'Entregar y cobrar' : 'Recibir el dinero'}</h3>
           <p>
-            Cuando tengas el pago, regístralo: queda como venta de tu turno por{' '}
-            <strong>{pesos(order.total_cents)}</strong> y descuenta el inventario.
+            {order.pickup
+              ? 'Cuando pase por él y te pague, regístralo:'
+              : 'Cuando tengas el pago, regístralo:'}{' '}
+            queda como venta de tu turno por <strong>{pesos(order.total_cents)}</strong> y descuenta
+            el inventario.
           </p>
           {registerNumber == null ? (
             <p className="notice">Selecciona tu caja para recibir el dinero.</p>
           ) : (
             <div className="import-actions">
-              {(card || order.payment === 'card'
+              {(card || order.pickup || order.payment === 'card'
                 ? (['cash', 'card'] as const)
                 : (['cash'] as const)
               ).map((payment) => (
@@ -678,7 +702,9 @@ function OrderDetail({
                 ? ` · ${e.user_name}`
                 : e.actor === 'courier'
                   ? ' · repartidor'
-                  : ' · cliente'}
+                  : e.actor === 'system'
+                    ? ' · automático'
+                    : ' · cliente'}
               {e.note && ` · ${e.note}`}
             </li>
           ))}
@@ -986,7 +1012,7 @@ function OrderSettings({
   return (
     <form className="card order-settings" onSubmit={save}>
       <div className="card-title">
-        <h2>Configurar pedidos a domicilio</h2>
+        <h2>Configurar pedidos en línea</h2>
         <p>Solo para esta sucursal.</p>
       </div>
       <label className="order-check">
@@ -1047,7 +1073,7 @@ function OrderSettings({
           />
         </div>
         <div className="field">
-          <label htmlFor={`${id}-minimum`}>Pedido mínimo ($)</label>
+          <label htmlFor={`${id}-minimum`}>Pedido mínimo a domicilio ($)</label>
           <input
             id={`${id}-minimum`}
             inputMode="decimal"

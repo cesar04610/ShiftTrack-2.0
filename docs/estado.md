@@ -26,6 +26,8 @@ Los pedidos a domicilio y la importación de existencias de SICAR (migraciones 0
 
 Las fotos de productos (migración 034) se probaron en Chromium con teléfono emulado y con 16 fotos reales de productos mexicanos y extranjeros de Open Food Facts: 11 se recortaron solas y 5, de productos incompletos u oscuros, quedaron con fondo como se espera. Quitar el fondo tardó unos 2 segundos por foto en una computadora; falta medirlo en teléfonos sencillos y en iPhone, donde se calcula que tardará más. Si el equipo no puede hacerlo en 90 segundos, la foto se guarda con su fondo. El modelo es U²-Netp (Apache 2.0) con ONNX Runtime Web (MIT); ambas licencias permiten uso comercial. Las fotos están en el volumen y se copian a Google Drive con cada respaldo (migración 035).
 
+Recoger en la tienda (migración 037) está construido y probado en el servidor y en Chromium, sin publicar. El asistente de voz todavía no lo ofrece.
+
 El asistente de voz de los pedidos está construido y apagado hasta configurar `OPENAI_API_KEY`. Se probó con respuestas simuladas de la IA y con un micrófono simulado en Chromium; falta probarlo con el servicio real, voces de clientes, ruido y teléfonos reales (Android y iPhone).
 
 Los respaldos en Google Drive (migración 033) están construidos y apagados hasta configurar el permiso de Google (ver [Railway](railway.md#respaldos)). Se probaron contra un Google simulado y con una restauración completa en una base local vacía, comparada tabla por tabla; falta probarlos con una cuenta real de Google y ensayar la recuperación de un respaldo de producción. Incluyen las fotos de productos (migración 035); no las de tareas ni tickets.

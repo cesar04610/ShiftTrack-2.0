@@ -20,7 +20,7 @@ test('pedido a domicilio: configurar, pedir, sustituir, entregar con QR y cobrar
   page,
   browser,
 }) => {
-  test.setTimeout(100_000);
+  test.setTimeout(150_000);
   const suffix = randomUUID().slice(0, 8);
   const login = await page.request.post(`${api}/api/v1/auth/login`, {
     data: { username: 'cesar', password },
@@ -86,7 +86,7 @@ test('pedido a domicilio: configurar, pedir, sustituir, entregar con QR y cobrar
   const slug = `tienda-${suffix}`;
   await page.getByLabel('Dirección para los clientes').fill(slug);
   await page.getByLabel('Teléfono de la tienda').fill('614 123 4567');
-  await page.getByLabel('Pedido mínimo ($)').fill('30');
+  await page.getByLabel('Pedido mínimo a domicilio ($)').fill('30');
   await page.getByLabel('Recibe pedidos desde').fill('00:00');
   await page.getByLabel('Hasta', { exact: true }).fill('23:59');
   await page.getByLabel('Colonia 1', { exact: true }).fill('Centro');
@@ -227,6 +227,37 @@ test('pedido a domicilio: configurar, pedir, sustituir, entregar con QR y cobrar
   await expect(home.getByText('Ubicación agregada')).toBeVisible();
   await home.getByLabel('Calle').fill('Calle 9a');
   await expect(home.getByText('Ubicación agregada')).toHaveCount(0);
+  // Esta vez pasa a recogerlo: sin dirección, sin envío y sin el pedido mínimo.
+  await home.getByRole('button', { name: 'Menos' }).first().click();
+  await expect(home.getByText('El pedido mínimo es de')).toBeVisible();
+  await home.getByRole('radio', { name: 'Paso a recogerlo' }).check();
+  await expect(home.getByLabel('Calle')).toHaveCount(0);
+  await expect(home.getByLabel('Con cuánto pagas')).toHaveCount(0);
+  await expect(home.getByText('El pedido mínimo es de')).toHaveCount(0);
+  await shot(home, '13-cliente-recoger');
+  await home.getByRole('button', { name: 'Enviar pedido a la tienda' }).click();
+  await expect(home.getByRole('heading', { name: 'Recibimos tu pedido' })).toBeVisible();
+  await store
+    .getByRole('button', { name: /#2 María Pérez.*Recoge en tienda/ })
+    .click({ timeout: 25_000 });
+  const pickup = store.getByRole('dialog', { name: /Pedido #2/ });
+  await expect(pickup.getByText('Recoge en tienda')).toBeVisible();
+  await pickup.getByRole('button', { name: 'Aceptar y preparar' }).click();
+  await pickup.getByRole('button', { name: 'Ya está listo' }).click();
+  await expect(pickup.getByRole('heading', { name: 'Entregar y cobrar' })).toBeVisible();
+  await expect(pickup.getByRole('img', { name: 'Código QR para el repartidor' })).toHaveCount(0);
+  await expect(pickup.getByRole('button', { name: 'Ya va en camino' })).toHaveCount(0);
+  await shot(store, '14-tienda-recoger');
+  await expect(
+    home.getByRole('heading', { name: 'Tu pedido está listo para recoger' }),
+  ).toBeVisible({ timeout: 20_000 });
+  await shot(home, '15-cliente-listo');
+  await pickup.getByRole('button', { name: 'Se pagó con tarjeta' }).click();
+  await expect(pickup).toHaveCount(0);
+  await expect(home.getByRole('heading', { name: 'Pedido entregado' })).toBeVisible({
+    timeout: 20_000,
+  });
+  await home.getByRole('button', { name: 'Volver a la tienda' }).click();
   // La página pública no guarda la sesión ni la aplicación del personal.
   await expect(home.locator('link[rel=manifest]')).toHaveCount(0);
   expect((await home.goto('/pedir/no-existe'))!.status()).toBe(200);

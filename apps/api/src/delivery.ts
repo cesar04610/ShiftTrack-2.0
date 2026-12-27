@@ -29,7 +29,7 @@ import {
   type Indexed,
 } from './order-text.js';
 
-// Home delivery. The customer orders from a public page of the store, without an account: the phone
+// Online orders, delivered or picked up at the store. The customer orders from a public page of the store, without an account: the phone
 // keeps a random token per order and only that token reads it. The cashiers prepare it, whoever
 // delivers it follows a QR code, and the sale is registered when the money reaches a register.
 export type OrderStatus =
@@ -59,6 +59,14 @@ const storeMoves: Record<OrderStatus, OrderStatus[]> = {
   rejected: [],
   cancelled: [],
   failed: [],
+};
+// Picked up at the store: nobody takes it anywhere, and it is handed over when it is charged.
+const pickupMoves: Record<OrderStatus, OrderStatus[]> = {
+  ...storeMoves,
+  ready: ['cancelled', 'preparing'],
+  on_way: [],
+  outside: [],
+  delivered: [],
 };
 const courierMoves: Partial<Record<OrderStatus, OrderStatus[]>> = {
   ready: ['on_way'],
@@ -192,7 +200,7 @@ async function offers(db: pg.PoolClient, products: Indexed[]): Promise<Map<strin
   );
 }
 
-const orderColumns = `o.id,o.number,o.status,o.needs_approval,o.customer_name,o.phone,o.colony,o.street,o.house_number,
+const orderColumns = `o.id,o.number,o.status,o.pickup,o.needs_approval,o.customer_name,o.phone,o.colony,o.street,o.house_number,
   o.reference,o.note,o.payment,o.pays_with_cents::int AS pays_with_cents,o.fee_cents::int AS fee_cents,
   o.total_cents::int AS total_cents,o.sale_id,o.created_at,o.updated_at,
   CASE WHEN o.latitude IS NULL THEN NULL
@@ -227,7 +235,7 @@ const event = (
   branch: string,
   order: string,
   kind: string,
-  actor: 'customer' | 'store' | 'courier',
+  actor: 'customer' | 'store' | 'courier' | 'system',
   note = '',
   user: string | null = null,
 ) =>
@@ -500,9 +508,11 @@ publicDelivery.post('/:slug/orders', limited(60, 30), async (req, res) => {
       total_cents: z.number().int().positive(),
       customer_name: line(80).pipe(z.string().min(2)),
       phone: z.string().max(30),
-      colony: line(80).pipe(z.string().min(1)),
-      street: line(120).pipe(z.string().min(2)),
-      house_number: line(20).pipe(z.string().min(1)),
+      // The customer comes for it: there is no address, no fee and nothing to pay at a door.
+      pickup: z.boolean().default(false),
+      colony: line(80).default(''),
+      street: line(120).default(''),
+      house_number: line(20).default(''),
       reference: line(200).default(''),
       location: locationSchema.nullable().default(null),
       note: line(300).default(''),
@@ -510,6 +520,7 @@ publicDelivery.post('/:slug/orders', limited(60, 30), async (req, res) => {
       pays_with_cents: z.number().int().positive().max(100_000_000).nullable().default(null),
     })
     .strict()
+    .refine((o) => o.pickup || (o.colony && o.street.length >= 2 && o.house_number))
     .parse(req.body);
   const phone = phoneSchema.safeParse(p.phone);
   assert(phone.success, 'INVALID_PHONE', 'Escribe tu teléfono a 10 dígitos.', 400);
@@ -527,9 +538,20 @@ publicDelivery.post('/:slug/orders', limited(60, 30), async (req, res) => {
     if (sent) return customerView(db, sent.id);
     assert(!s.paused, 'STORE_CLOSED', 'La tienda pausó los pedidos por un momento.', 409);
     assert(isOpen(s), 'STORE_CLOSED', `Recibimos pedidos de ${s.opens} a ${s.closes}.`, 409);
-    const colony = s.colonies.find((c) => c.name === p.colony);
-    assert(colony, 'INVALID_COLONY', 'Todavía no llegamos a esa colonia.', 400);
-    assert(p.payment === 'cash' || s.card, 'INVALID_PAYMENT', 'El pago es en efectivo.', 400);
+    const colony = p.pickup ? null : s.colonies.find((c) => c.name === p.colony);
+    assert(
+      colony !== undefined,
+      'INVALID_COLONY',
+      'Lo sentimos, no podemos enviar a esa colonia.',
+      400,
+    );
+    const fee = colony?.fee_cents ?? 0;
+    assert(
+      p.pickup || p.payment === 'cash' || s.card,
+      'INVALID_PAYMENT',
+      'El pago es en efectivo.',
+      400,
+    );
     assert(
       !(
         await db.query('SELECT 1 FROM delivery_blocked_phones WHERE phone=$1 AND blocked', [
@@ -549,7 +571,7 @@ publicDelivery.post('/:slug/orders', limited(60, 30), async (req, res) => {
     assert(
       open < MAX_OPEN_PER_PHONE,
       'TOO_MANY_ORDERS',
-      'Ya tienes varios pedidos en camino. Espera a recibir uno para hacer otro.',
+      'Ya tienes varios pedidos abiertos. Espera a recibir uno para hacer otro.',
       409,
     );
     const catalog = await catalogOf(db, s),
@@ -581,12 +603,12 @@ publicDelivery.post('/:slug/orders', limited(60, 30), async (req, res) => {
       return { product, quantity: i.quantity_milli, unit, amount };
     });
     assert(
-      total >= s.min_order_cents,
+      p.pickup || total >= s.min_order_cents,
       'MINIMUM',
       `El pedido mínimo es de $${(s.min_order_cents / 100).toFixed(2)}, sin contar el envío.`,
       400,
     );
-    total += colony.fee_cents;
+    total += fee;
     assert(
       total === p.total_cents,
       'PRICE_CHANGED',
@@ -594,18 +616,19 @@ publicDelivery.post('/:slug/orders', limited(60, 30), async (req, res) => {
       409,
     );
     assert(
-      p.payment === 'card' || p.pays_with_cents === null || p.pays_with_cents >= total,
+      p.pickup || p.payment === 'card' || p.pays_with_cents === null || p.pays_with_cents >= total,
       'INVALID_PAYMENT',
       'La cantidad con la que pagas no cubre el total.',
       400,
     );
-    const id = randomUUID();
+    const id = randomUUID(),
+      location = p.pickup ? null : p.location;
     await db.query('UPDATE delivery_settings SET next_number=next_number+1 WHERE branch_id=$1', [
       s.branch_id,
     ]);
     await db.query(
-      `INSERT INTO delivery_orders(branch_id,id,number,token_hash,courier_token,customer_name,phone,colony,street,house_number,reference,note,payment,pays_with_cents,fee_cents,total_cents,latitude,longitude,location_accuracy_m)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+      `INSERT INTO delivery_orders(branch_id,id,number,token_hash,courier_token,customer_name,phone,colony,street,house_number,reference,note,payment,pays_with_cents,fee_cents,total_cents,latitude,longitude,location_accuracy_m,pickup)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
       [
         s.branch_id,
         id,
@@ -614,18 +637,19 @@ publicDelivery.post('/:slug/orders', limited(60, 30), async (req, res) => {
         randomBytes(32).toString('base64url'),
         p.customer_name,
         phone.data,
-        colony.name,
-        p.street,
-        p.house_number,
-        p.reference,
+        colony?.name ?? '',
+        p.pickup ? '' : p.street,
+        p.pickup ? '' : p.house_number,
+        p.pickup ? '' : p.reference,
         p.note,
         p.payment,
-        p.payment === 'cash' ? p.pays_with_cents : null,
-        colony.fee_cents,
+        p.payment === 'cash' && !p.pickup ? p.pays_with_cents : null,
+        fee,
         total,
-        p.location?.latitude ?? null,
-        p.location?.longitude ?? null,
-        p.location?.accuracy_m ?? null,
+        location?.latitude ?? null,
+        location?.longitude ?? null,
+        location?.accuracy_m ?? null,
+        p.pickup,
       ],
     );
     await saveLines(db, s.branch_id, id, lines);
@@ -768,7 +792,7 @@ async function courierView(db: pg.PoolClient, s: Settings, id: string) {
 }
 async function courierOrder(db: pg.PoolClient, req: express.Request, lock = '') {
   const order = (
-    await db.query(`SELECT * FROM delivery_orders WHERE courier_token=$1 ${lock}`, [
+    await db.query(`SELECT * FROM delivery_orders WHERE courier_token=$1 AND NOT pickup ${lock}`, [
       bearer(req, 'Courier'),
     ])
   ).rows[0];
@@ -802,6 +826,42 @@ publicDelivery.post('/:slug/delivery/status', async (req, res) => {
     }),
   );
 });
+
+// ───────────── Nobody came for it ─────────────
+// An order to pick up waits until its day ends in the store, at 5 a.m. like the working day. The
+// ones that nobody has paid are then cancelled, and what they were holding is offered again.
+export async function expirePickups(at = new Date()) {
+  if (!(await deliveryReady(pool))) return 0;
+  const branches = (
+    await pool.query(
+      'SELECT b.id,b.timezone FROM branches b JOIN delivery_settings s ON s.branch_id=b.id',
+    )
+  ).rows;
+  let expired = 0;
+  for (const branch of branches)
+    await transaction(branch.id, async (db) => {
+      const orders = (
+        await db.query(
+          `UPDATE delivery_orders SET status='cancelled',needs_approval=false,updated_at=now()
+           WHERE pickup AND sale_id IS NULL AND status IN ('new','preparing','ready')
+             AND $1::timestamptz>=((created_at AT TIME ZONE $2)::date+1+time '05:00') AT TIME ZONE $2
+           RETURNING id`,
+          [at, branch.timezone],
+        )
+      ).rows;
+      for (const { id } of orders)
+        await event(
+          db,
+          branch.id,
+          id,
+          'cancelled',
+          'system',
+          'Se canceló solo: terminó el día y nadie pasó a recogerlo.',
+        );
+      expired += orders.length;
+    });
+  return expired;
+}
 
 // ───────────── The store ─────────────
 export const delivery = express.Router();
@@ -842,7 +902,7 @@ delivery.get('/orders', async (req, res) => {
         orders: orders.map(({ courier_token, ...o }) => ({
           ...o,
           // Only while there is something to deliver.
-          courier_token: courierMoves[o.status as OrderStatus] ? courier_token : null,
+          courier_token: !o.pickup && courierMoves[o.status as OrderStatus] ? courier_token : null,
           items: items.get(o.id),
           events: events.get(o.id),
         })),
@@ -873,7 +933,7 @@ delivery.post('/orders/:id/status', async (req, res) => {
     const order = await storeOrder(db, id);
     if (order.status === p.status) return;
     assert(order.status === p.from, 'VERSION_CONFLICT', CHANGED, 409);
-    await move(db, order, p.status, storeMoves[p.from], p.reason);
+    await move(db, order, p.status, (order.pickup ? pickupMoves : storeMoves)[p.from], p.reason);
     await event(db, branch.id, id, p.status, 'store', p.reason, user.id);
     if (NEEDS_REASON.includes(p.status))
       await writeAudit(db, branch.id, user.id, 'order.status', {
@@ -1006,7 +1066,7 @@ delivery.post('/orders/:id/items', async (req, res) => {
   res.json(result);
 });
 // The money reached a register: the order becomes a sale of that cashier's shift, which is also
-// what takes the products out of the inventory.
+// what takes the products out of the inventory. One picked up is handed over in the same step.
 delivery.post('/orders/:id/settle', async (req, res) => {
   const user = await identity(req.headers.authorization),
     p = branchBody
@@ -1019,7 +1079,8 @@ delivery.post('/orders/:id/settle', async (req, res) => {
     const order = await storeOrder(db, id);
     if (order.sale_id) return;
     assert(
-      order.status === 'delivered' && Number(order.total_cents) === p.total_cents,
+      order.status === (order.pickup ? 'ready' : 'delivered') &&
+        Number(order.total_cents) === p.total_cents,
       'VERSION_CONFLICT',
       CHANGED,
       409,
@@ -1053,9 +1114,10 @@ delivery.post('/orders/:id/settle', async (req, res) => {
       BigInt(order.fee_cents),
     );
     await db.query(
-      'UPDATE delivery_orders SET sale_id=$2,payment=$3,updated_at=now() WHERE id=$1',
+      "UPDATE delivery_orders SET status='delivered',sale_id=$2,payment=$3,updated_at=now() WHERE id=$1",
       [id, sale, p.payment],
     );
+    if (order.pickup) await event(db, branch.id, id, 'delivered', 'store', '', user.id);
     await event(db, branch.id, id, 'settled', 'store', '', user.id);
     await writeAudit(db, branch.id, user.id, 'order.settle', {
       number: order.number,
