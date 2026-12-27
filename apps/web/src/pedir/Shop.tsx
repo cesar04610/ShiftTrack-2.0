@@ -138,6 +138,8 @@ export default function Shop({ slug }: { slug: string }) {
     [asks, setAsks] = useState<Ask[] | null>(null),
     [talk, setTalk] = useState<Talk>(newTalk),
     [byHand, setByHand] = useState(false),
+    // Said to the assistant or written with the address: what to bring change for.
+    [paysWith, setPaysWith] = useState(''),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
   const box = useId(),
@@ -259,6 +261,8 @@ export default function Shop({ slug }: { slug: string }) {
         put={put}
         refresh={refresh}
         storageKey={key}
+        paysWith={paysWith}
+        setPaysWith={setPaysWith}
         onBack={() => setView('shop')}
         onSent={(token, order) => {
           setSent((list) => [
@@ -269,6 +273,7 @@ export default function Shop({ slug }: { slug: string }) {
           setCart([]);
           setAsks(null);
           setTalk(newTalk);
+          setPaysWith('');
           setByHand(false);
           setText('');
           setView({ token });
@@ -317,6 +322,7 @@ export default function Shop({ slug }: { slug: string }) {
               setTalk={setTalk}
               cart={cart}
               onChange={put}
+              onPaysWith={(pesos) => setPaysWith(pesos ? String(pesos) : '')}
               onFail={(words) => {
                 setByHand(true);
                 setText(words);
@@ -482,6 +488,8 @@ function Checkout({
   put,
   refresh,
   storageKey,
+  paysWith,
+  setPaysWith,
   onBack,
   onSent,
 }: {
@@ -491,6 +499,8 @@ function Checkout({
   put: (offer: Offer, milli: number) => void;
   refresh: () => Promise<string>;
   storageKey: (name: string) => string;
+  paysWith: string;
+  setPaysWith: (pesos: string) => void;
   onBack: () => void;
   onSent: (token: string, order: Order) => void;
 }) {
@@ -501,7 +511,6 @@ function Checkout({
     [remembered] = useState(profile.location),
     [note, setNote] = useState(''),
     [payment, setPayment] = useState<'cash' | 'card'>('cash'),
-    [paysWith, setPaysWith] = useState(''),
     [busy, setBusy] = useState(false),
     [notice, setNotice] = useState(''),
     [error, setError] = useState('');

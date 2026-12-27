@@ -108,6 +108,7 @@ const DAY_NAMES = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'vierne
 // What the assistant may answer about the store. It comes from the same settings that the order
 // is checked against, so that it never promises what the page would then refuse.
 function storeFacts(s: Settings) {
+  const call = s.phone ? `llamar a la tienda al ${s.phone}` : 'llamar a la tienda';
   const pesos = (cents: number) => `$${(cents / 100).toFixed(2)}`;
   const days =
     s.weekdays.length === 7 ? 'todos los días' : s.weekdays.map((d) => DAY_NAMES[d]).join(', ');
@@ -125,6 +126,13 @@ function storeFacts(s: Settings) {
       ? `Pedido mínimo: ${pesos(s.min_order_cents)} en productos, sin contar el envío.`
       : 'Pedido mínimo: no hay.',
     ...(s.phone ? [`Teléfono de la tienda: ${s.phone}.`] : []),
+    // What the owner answered; it is the same in every store.
+    `Tiempo de entrega: aproximadamente 20 minutos. Si tarda más, el cliente puede ${call} para preguntar por su pedido.`,
+    'Cambio: si paga en efectivo con un billete grande, se anota en el pedido y le llevan cambio.',
+    'Factura: por el momento no se da factura.',
+    'Si falta un producto del pedido: la tienda le llama al teléfono que dejó en sus datos para avisarle y preguntarle si quiere otro.',
+    `Si el pedido llega mal o equivocado: puede ${call} y una persona irá a corregirlo.`,
+    'Cerveza y cigarros: no se venden a domicilio. Solo se compran en la tienda, y ahí se pide identificación.',
   ];
 }
 

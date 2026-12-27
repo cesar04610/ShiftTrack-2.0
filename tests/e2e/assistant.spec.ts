@@ -121,6 +121,7 @@ test('asistente: platica por voz, llena el pedido y, si falla, queda la búsqued
               reply:
                 'Listo: dos leches Zaragoza, un kilo de frijol y unas tortillas. Toca Ver mi pedido.',
               complete: true,
+              pays_with: 1000,
               seen: [],
               changes: [],
             },
@@ -144,6 +145,16 @@ test('asistente: platica por voz, llena el pedido y, si falla, queda la búsqued
   expect(bodies[1].turns.map((t: any) => t.role)).toEqual(['user', 'assistant', 'user']);
   expect(await page.evaluate(() => (window as any).said.filter(Boolean).length)).toBe(2);
   await expect(page.getByRole('button', { name: /Ver mi pedido \(3 productos\)/ })).toBeVisible();
+
+  // El billete que dijo ya está en la casilla del cambio, y se puede corregir.
+  await page.getByRole('button', { name: /Ver mi pedido/ }).click();
+  const cash = page.getByLabel(/Con cuánto pagas/);
+  await expect(cash).toHaveValue('1000');
+  await cash.fill('500');
+  await page.getByRole('button', { name: 'Seguir comprando' }).click();
+  await page.getByRole('button', { name: /Ver mi pedido/ }).click();
+  await expect(cash).toHaveValue('500');
+  await page.getByRole('button', { name: 'Seguir comprando' }).click();
 
   down = true;
   await page.getByLabel('Escribe tu pedido').fill('queso');

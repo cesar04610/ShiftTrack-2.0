@@ -21,6 +21,7 @@ export default function Assistant({
   setTalk,
   cart,
   onChange,
+  onPaysWith,
   onFail,
 }: {
   slug: string;
@@ -28,6 +29,8 @@ export default function Assistant({
   setTalk: (talk: Talk) => void;
   cart: { offer: Offer; milli: number }[];
   onChange: (offer: Offer, milli: number) => void;
+  // The bill the customer said they will pay with, in pesos; 0 when they took it back.
+  onPaysWith: (pesos: number) => void;
   // The assistant could not answer: the words go to the search of always.
   onFail: (words: string) => void;
 }) {
@@ -42,8 +45,8 @@ export default function Assistant({
     // Each conversation by voice has a number: what arrives from one already stopped is ignored.
     round = useRef(0),
     // What the loop reads while the page keeps changing.
-    now = useRef({ talk, cart, muted, onChange });
-  now.current = { talk, cart, muted, onChange };
+    now = useRef({ talk, cart, muted, onChange, onPaysWith });
+  now.current = { talk, cart, muted, onChange, onPaysWith };
   useEffect(() => {
     const leave = () => document.hidden && stop();
     document.addEventListener('visibilitychange', leave);
@@ -84,6 +87,7 @@ export default function Assistant({
       });
       if (id !== round.current) return null;
       for (const c of r.changes) now.current.onChange(c.offer, c.quantity_milli);
+      if (typeof r.pays_with === 'number') now.current.onPaysWith(r.pays_with);
       setTalk({
         turns: [...turns, { role: 'assistant', text: r.reply }],
         seen: r.seen,

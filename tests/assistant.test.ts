@@ -47,18 +47,21 @@ const fake = createServer(async (req, res) => {
 await new Promise<void>((r) => fake.listen(0, '127.0.0.1', r));
 process.env.OPENAI_API_KEY = 'clave-de-prueba';
 process.env.OPENAI_BASE_URL = `http://127.0.0.1:${(fake.address() as any).port}/v1`;
-process.env.ASSISTANT_DAILY_LIMIT = '12';
+process.env.ASSISTANT_DAILY_LIMIT = '20';
 const { app } = await import('../apps/api/src/server.js');
 const { pool } = await import('../apps/api/src/db.js');
 const { spend, quantityOf } = await import('../apps/api/src/assistant.js');
 
-const say = (answer: object): object => ({
-  type: 'message',
-  id: 'msg_1',
-  role: 'assistant',
-  status: 'completed',
-  content: [{ type: 'output_text', text: JSON.stringify(answer), annotations: [] }],
-});
+const say = (words: object): object => {
+  const answer = { pays_with: null, ...words };
+  return {
+    type: 'message',
+    id: 'msg_1',
+    role: 'assistant',
+    status: 'completed',
+    content: [{ type: 'output_text', text: JSON.stringify(answer), annotations: [] }],
+  };
+};
 // La clave que el servidor le puso a un producto en lo último que le mandó al modelo.
 const ref = (body: any, name: string) =>
   JSON.stringify(body.input).match(new RegExp(`(p\\d+) \\| ${name}`))![1];
@@ -229,7 +232,9 @@ test('conoce los datos de la tienda que ya están en su configuración', async (
   a.match(first, /de 00:00 a 23:59, todos los días/);
   a.match(first, /Centro .gratis./);
   a.match(first, /Pedido mínimo: no hay/);
-  a.match(first, /6141234567/);
+  a.match(first, /Tiempo de entrega: aproximadamente 20 minutos.*llamar a la tienda al 6141234567/);
+  a.match(first, /no se da factura/);
+  a.match(first, /Cerveza y cigarros: no se venden a domicilio/);
   await set(
     `card=true,paused=true,min_order_cents=10000,weekdays='{1,6}',colonies='[{"name":"Norte","fee_cents":2500}]'`,
   );
@@ -241,6 +246,19 @@ test('conoce los datos de la tienda que ya están en su configuración', async (
   a.match(changed, /lunes, sábado. En este momento los pedidos están en pausa/);
   a.ok(changed.includes('Norte ($25.00)'));
   a.ok(changed.includes('$100.00 en productos'));
+});
+
+test('anota el billete con que van a pagar y descarta lo que no puede ser', async () => {
+  for (const [said, kept] of [
+    [1000, 1000],
+    [0, 0],
+    [null, null],
+    [-5, null],
+    [99_999, null],
+  ]) {
+    steps = [() => say({ changes: [], reply: 'Anotado.', complete: false, pays_with: said })];
+    a.equal((await talk('voy a pagar con un billete')).body.pays_with, kept);
+  }
 });
 
 test('cantidades: por pieza, por kilo, por dinero y sin pasar de lo que hay', () => {
@@ -276,7 +294,7 @@ test('si la IA falla o se llega al límite del día, la búsqueda de siempre sig
   a.deepEqual([failed.status, failed.body.code], [503, 'ASSISTANT_UNAVAILABLE']);
   const day = new Date('2026-12-26T12:00:00Z'),
     other = randomUUID();
-  for (let i = 0; i < 12; i++) spend(other, 'reply', day);
+  for (let i = 0; i < 20; i++) spend(other, 'reply', day);
   a.throws(() => spend(other, 'reply', day), /asistente/);
   spend(other, 'voice', day);
   spend(other, 'reply', new Date('2026-12-27T12:00:00Z'));
