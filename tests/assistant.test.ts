@@ -30,7 +30,8 @@ const fake = createServer(async (req, res) => {
   const body = JSON.parse(raw.toString());
   asked.push(body);
   const step = steps.shift();
-  if (!step) {
+  // El servicio real rechaza los campos que el SDK agrega al interpretar una respuesta.
+  if (!step || /"parsed(_arguments)?":/.test(JSON.stringify(body.input))) {
     res.statusCode = 400;
     return res.end(JSON.stringify({ error: { message: 'sin respuesta' } }));
   }

@@ -194,7 +194,7 @@ export async function converse({
   ];
   try {
     for (let round = 1; round <= MAX_ROUNDS; round++) {
-      const response = await openai().responses.parse({
+      const response = await openai().responses.create({
         model: ASSISTANT_MODEL,
         instructions: SYSTEM,
         input,
@@ -208,6 +208,7 @@ export async function converse({
         include: ['reasoning.encrypted_content'],
       });
       if (response.status !== 'completed') break;
+      // Exactly as it came: the service rejects the fields that the SDK's parse() adds.
       input.push(...(response.output as OpenAI.Responses.ResponseInputItem[]));
       const calls = response.output.filter((o) => o.type === 'function_call');
       if (calls.length) {
@@ -226,7 +227,7 @@ export async function converse({
         }
         continue;
       }
-      const parsed = answerSchema.safeParse(response.output_parsed);
+      const parsed = answerSchema.safeParse(JSON.parse(response.output_text));
       if (!parsed.success || !parsed.data.reply.trim()) break;
       const answer = parsed.data;
       const changes = new Map<string, Change>(),
