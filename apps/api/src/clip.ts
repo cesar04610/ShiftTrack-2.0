@@ -3,7 +3,18 @@ import { AppError } from '../../../packages/domain/index.js';
 // Clip's hosted checkout: the customer types their card on Clip's page, never here. Both stores
 // charge to the same Clip account, whose keys only live in the server's variables.
 const base = () => (process.env.CLIP_API_URL || 'https://api.payclip.com').replace(/\/+$/, '');
-export const clipOn = () => !!(process.env.CLIP_API_KEY && process.env.CLIP_API_SECRET);
+// With test keys Clip says «paid» without charging anything, so a real store never works with them.
+export function clipOn() {
+  const {
+    CLIP_API_KEY: key,
+    CLIP_API_SECRET: secret,
+    NODE_ENV,
+    RAILWAY_ENVIRONMENT_NAME,
+  } = process.env;
+  if (!key || !secret) return false;
+  const pretend = [key, secret].some((k) => /^\s*test_/i.test(k));
+  return !pretend || NODE_ENV !== 'production' || RAILWAY_ENVIRONMENT_NAME === 'pruebas';
+}
 
 async function ask(path: string, body?: object) {
   let status = 0;

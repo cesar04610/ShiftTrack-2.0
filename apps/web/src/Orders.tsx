@@ -1245,7 +1245,12 @@ function OrderSettings({
         />
         También se puede pagar en línea con tarjeta (Clip)
       </label>
-      {!clip && <p>Para cobrar en línea falta conectar la cuenta de Clip en el servidor.</p>}
+      {!clip && (
+        <p>
+          Para cobrar en línea falta conectar la cuenta de Clip en el servidor, con sus claves
+          reales.
+        </p>
+      )}
       <div className="field">
         <label htmlFor={`${id}-words`}>No ofrecer productos que digan</label>
         <textarea

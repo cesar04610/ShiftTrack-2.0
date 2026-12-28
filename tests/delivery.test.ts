@@ -51,6 +51,7 @@ process.env.CLIP_API_URL = `http://127.0.0.1:${(fakeClip.address() as any).port}
 const { app } = await import('../apps/api/src/server.js');
 const { pool } = await import('../apps/api/src/db.js');
 const { expirePickups, sweepPayments } = await import('../apps/api/src/delivery.js');
+const { clipOn } = await import('../apps/api/src/clip.js');
 const { issueSession, digest } = await import('../apps/api/src/security.js');
 const db = new pg.Client({ connectionString: process.env.MIGRATION_DATABASE_URL });
 const branch = randomUUID(),
@@ -601,6 +602,27 @@ test('lo que nadie recogió ni pagó se cancela solo al terminar el día; lo de 
   const view = (await shop('/order', undefined, pick.token)).body;
   a.match(view.events.at(-1).note, /nadie pasó a recogerlo/);
   a.equal((await seen(ids[0])).events.at(-1).actor, 'system');
+});
+
+test('claves de prueba de Clip: no sirven en la tienda real, solo en el entorno de pruebas', () => {
+  const on = (key: string, environment?: string, node = 'production') => {
+    const before = { ...process.env };
+    Object.assign(process.env, { CLIP_API_KEY: key, CLIP_API_SECRET: 'x', NODE_ENV: node });
+    if (environment) process.env.RAILWAY_ENVIRONMENT_NAME = environment;
+    try {
+      return clipOn();
+    } finally {
+      for (const k of ['CLIP_API_KEY', 'CLIP_API_SECRET', 'NODE_ENV', 'RAILWAY_ENVIRONMENT_NAME'])
+        if (before[k] === undefined) delete process.env[k];
+        else process.env[k] = before[k];
+    }
+  };
+  a.equal(on('test_abc', 'production'), false);
+  a.equal(on('test_abc'), false);
+  a.equal(on('test_abc', 'pruebas'), true);
+  a.equal(on('abc', 'production'), true);
+  a.equal(on('', 'production'), false);
+  a.equal(clipOn(), false);
 });
 
 test('pago en línea: solo lo que Clip confirma cuenta como pagado, y no se cobra otra vez', async () => {
