@@ -18,6 +18,7 @@ import {
   BarChart3,
   Bike,
   TrendingUp,
+  Tv,
   ShoppingBag,
   Receipt,
   Wallet,
@@ -75,6 +76,7 @@ import ProductList from './Products';
 import { shrink, TicketExtras, WithTicketExtras, type TicketInfo } from './SupplierTickets';
 import UserBoard from './UserBoard';
 import ErrorBoundary from './ErrorBoundary';
+import Promotions from './Promotions';
 import { holdUpdates, updateWhenIdle } from './update';
 import TaskBoard, { setupLabel } from './TaskBoard';
 import ScheduleBoard, { addDays, monday } from './ScheduleBoard';
@@ -1144,6 +1146,7 @@ const adminNav = [
   ['Productos', Package],
   ['Inventario', Boxes],
   ['Pedidos', Bike],
+  ['Promociones', Tv],
   ['Cortes', Receipt],
   ['Caja general', Wallet],
   ['Configuración', Settings],
@@ -3170,6 +3173,17 @@ export default function App() {
                   summary={turnSales(data, user.id)}
                   onSell={sell}
                   onOpenCut={() => setPage('Mi corte')}
+                />
+              )}
+              {page === 'Promociones' && isAdmin && (
+                <Promotions
+                  key={branchId}
+                  branchId={branchId}
+                  branchName={b.name}
+                  timezone={b.timezone}
+                  online={online}
+                  onError={notify}
+                  onMessage={setMessage}
                 />
               )}
               {page === 'Pedidos' && (

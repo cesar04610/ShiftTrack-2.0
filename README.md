@@ -145,6 +145,14 @@ Los clientes piden desde su teléfono, eligen que se lo lleven o pasar por él, 
 
 Rechazos, cancelaciones y entregas fallidas que marca la tienda, cambios de productos, cobros, pausas, bloqueos y configuración quedan en Auditoría, sin la dirección del cliente. El historial completo de cada pedido, con quién y a qué hora, se ve en el propio pedido.
 
+## Pantalla de promociones (diciembre 2026)
+
+**Promociones** (menú de administración) controla las imágenes que pasan en las televisiones de la sucursal. El administrador agrega una o varias (JPG, PNG o WebP; hasta 40), las ordena con las flechas, elige cuántos segundos dura cada una y las elimina. Se ven mejor en horizontal, de 1920 × 1080; las de otra forma se muestran completas, con bordes negros. Cada cambio queda en Auditoría. Los empleados no ven esta sección.
+
+**Vincular una televisión.** En el navegador de la televisión, o en un Fire TV Stick o Chromecast con una aplicación de quiosco como Fully Kiosk Browser, se abre `/tv` en la dirección de Mostrador. Aparece un código de seis números, válido 15 minutos y para una sola televisión, que el administrador escribe en **Promociones › Televisiones**. La televisión lo recuerda al apagarse y **Desvincular** la deja otra vez con un código. La lista indica si cada una está encendida.
+
+**Cambios y conexión.** La televisión pregunta cada 30 segundos y toma los cambios sola. Si se va Internet sigue pasando las imágenes que ya descargó, pero para encenderla necesita conexión. La página no usa cuenta ni contraseña: su llave solo permite leer las promociones de esa sucursal. Las imágenes tienen una dirección aleatoria que se puede abrir sin cuenta, como las fotos de productos; no conviene subir nada privado. No se incluyen en los respaldos de Google Drive.
+
 ## Inventario (diciembre 2026)
 
 **Inventario** muestra y corrige la existencia de los productos del catálogo de SICAR de la sucursal. Está en el menú de operación de los empleados con caja seleccionada y en el menú de administración. Se usa sobre todo en el teléfono (botones grandes y la cámara como escáner), y funciona igual en la computadora, donde también sirve el escáner USB o escribir la clave y Enter.

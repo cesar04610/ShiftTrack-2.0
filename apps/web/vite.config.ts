@@ -9,6 +9,8 @@ import type { Connect, Plugin } from 'vite';
 // them in production.
 const publicPages: Connect.NextHandleFunction = (req, _res, next) => {
   if (/^\/(pedir|entrega)\//.test(req.url || '')) req.url = '/pedir.html';
+  // The page of the televisions with the promotions.
+  if (/^\/tv\/?(\?|$)/.test(req.url || '')) req.url = '/tv.html';
   next();
 };
 const pedir: Plugin = {
@@ -20,7 +22,9 @@ const pedir: Plugin = {
   transformIndexHtml: {
     order: 'post',
     handler: (html, context) =>
-      context.path.endsWith('pedir.html') ? html.replace(/<link rel="manifest"[^>]*>/, '') : html,
+      /(pedir|tv)\.html$/.test(context.path)
+        ? html.replace(/<link rel="manifest"[^>]*>/, '')
+        : html,
   },
 };
 // The runtime and the model that remove the background of a photo weigh 19 MB, and 8 compressed. The
@@ -54,10 +58,11 @@ export default defineConfig({
       workbox: {
         clientsClaim: true,
         globPatterns: ['**/*.{js,css,html,svg,woff2}'],
-        globIgnores: ['pedir.html', 'assets/pedir-*'],
+        globIgnores: ['pedir.html', 'assets/pedir-*', 'tv.html', 'assets/tv-*'],
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [
           /^\/(pedir|entrega)\//,
+          /^\/tv\/?$/,
           /^\/api\//,
           /^\/mcp$/,
           /^\/\.well-known\//,
@@ -74,6 +79,7 @@ export default defineConfig({
       input: [
         resolve(import.meta.dirname, 'index.html'),
         resolve(import.meta.dirname, 'pedir.html'),
+        resolve(import.meta.dirname, 'tv.html'),
       ],
     },
   },

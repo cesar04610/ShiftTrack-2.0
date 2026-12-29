@@ -10,6 +10,7 @@ const { metrics } = await import('../apps/api/src/metrics.js');
 const { supplierImport } = await import('../apps/api/src/supplier-import.js');
 const { sales } = await import('../apps/api/src/sales.js');
 const { productPhotos } = await import('../apps/api/src/product-photos.js');
+const { promotions, promotionScreens } = await import('../apps/api/src/promotions.js');
 const { products } = await import('../apps/api/src/products.js');
 const { inventory } = await import('../apps/api/src/inventory.js');
 const { ticketCapture } = await import('../apps/api/src/ticket-capture.js');
@@ -36,6 +37,8 @@ function inspect(stack: any[], prefix: string) {
       ].includes(bare) ||
       bare.startsWith('/public/') ||
       bare.startsWith('/product-photos/') ||
+      bare.startsWith('/promotion-images/') ||
+      bare.startsWith('/screen/') ||
       /^\/(\.well-known|api\/oauth)\//.test(bare);
     const devicePath =
       bare.startsWith('/devices/state') ||
@@ -82,6 +85,8 @@ inspect((metrics as any).stack, '');
 inspect((supplierImport as any).stack, '/suppliers/import');
 inspect((sales as any).stack, '');
 inspect((productPhotos as any).stack, '');
+inspect((promotionScreens as any).stack, '/screen');
+inspect((promotions as any).stack, '');
 inspect((products as any).stack, '');
 inspect((inventory as any).stack, '');
 inspect((ticketCapture as any).stack, '');

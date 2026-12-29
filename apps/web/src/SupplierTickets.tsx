@@ -66,16 +66,20 @@ export function useTicketExtras(branchId: string, ids: string[], online: boolean
 }
 
 // Phone photos are large: they travel as JPEG of at most 1600 pixels on the long side.
-export async function shrink(file: File): Promise<Blob> {
+export async function shrink(file: File, side = 1600, quality = 0.82): Promise<Blob> {
   try {
     const bitmap = await createImageBitmap(file);
-    const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height)),
+    const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height)),
       canvas = document.createElement('canvas');
     canvas.width = Math.round(bitmap.width * scale);
     canvas.height = Math.round(bitmap.height * scale);
-    canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const paint = canvas.getContext('2d')!;
+    // JPEG has no transparency: without this it would turn black.
+    paint.fillStyle = '#fff';
+    paint.fillRect(0, 0, canvas.width, canvas.height);
+    paint.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, 'image/jpeg', 0.82),
+      canvas.toBlob(resolve, 'image/jpeg', quality),
     );
     return blob || file;
   } catch {

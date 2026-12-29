@@ -328,6 +328,7 @@ test('un respaldo se restaura completo en una base vacía, con todas las sucursa
             'backup_settings',
             'backup_runs',
             'backup_oauth_states',
+            'promotion_pairings',
           ],
         ],
       )

@@ -48,6 +48,7 @@ import { supplierImport } from './supplier-import.js';
 import { sales, salesSnapshot } from './sales.js';
 import { products } from './products.js';
 import { productPhotos } from './product-photos.js';
+import { promotions, promotionScreens } from './promotions.js';
 import { inventory } from './inventory.js';
 import { ticketCapture } from './ticket-capture.js';
 import { media, purgeExpiredMedia } from './media.js';
@@ -1344,6 +1345,9 @@ app.use('/api/v1', delivery);
 app.use('/api/v1/suppliers/import', supplierImport);
 app.use('/api/v1', sales);
 app.use('/api/v1', productPhotos);
+// Lo que pide la televisión de promociones, sin cuenta: solo ve las imágenes de su sucursal.
+app.use('/api/v1/screen', promotionScreens);
+app.use('/api/v1', promotions);
 app.use('/api/v1', products);
 app.use('/api/v1', inventory);
 app.use('/api/v1', ticketCapture);
@@ -1391,6 +1395,10 @@ if (process.env.WEB_DIST_DIR) {
   app.get(['/pedir/{*path}', '/entrega/{*path}'], (_req, res) => {
     res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(resolve(webDir, 'pedir.html'));
+  });
+  app.get('/tv', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile(resolve(webDir, 'tv.html'));
   });
   app.get('/{*path}', (_req, res) => res.sendFile(resolve(webDir, 'index.html')));
 }

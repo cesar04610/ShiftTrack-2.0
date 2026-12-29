@@ -238,20 +238,30 @@ export const uploadTicketPhoto = (branchId: string, ticketId: string, photo: Blo
   uploadPhoto(`/supplier-tickets/${ticketId}/photo`, branchId, photo);
 export const uploadProductPhoto = (branchId: string, productId: string, photo: Blob) =>
   uploadPhoto(`/products/${productId}/photo`, branchId, photo);
+export const uploadPromotion = (branchId: string, name: string, image: Blob) =>
+  uploadPhoto('/promotions/image', branchId, image, { name });
 // Sent as the image itself.
-async function uploadPhoto(path: string, branchId: string, photo: Blob) {
+async function uploadPhoto(
+  path: string,
+  branchId: string,
+  photo: Blob,
+  more: Record<string, string> = {},
+) {
   if (!accessToken) throw new Error('Inicia sesión con conexión para guardar la foto.');
   let response: Response;
   try {
-    response = await fetch(`/api/v1${path}?branch_id=${encodeURIComponent(branchId)}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': photo.type || 'image/jpeg',
+    response = await fetch(
+      `/api/v1${path}?${new URLSearchParams({ branch_id: branchId, ...more })}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': photo.type || 'image/jpeg',
+        },
+        body: photo,
+        signal: AbortSignal.timeout(60_000),
       },
-      body: photo,
-      signal: AbortSignal.timeout(60_000),
-    });
+    );
   } catch {
     throw new ApiError(
       'NETWORK',
@@ -263,7 +273,7 @@ async function uploadPhoto(path: string, branchId: string, photo: Blob) {
     throw new ApiError(
       result.code || 'HTTP',
       response.status === 413
-        ? 'La foto supera 5 MB.'
+        ? 'La imagen es demasiado grande.'
         : result.message || 'No se pudo guardar la foto.',
     );
   return result;

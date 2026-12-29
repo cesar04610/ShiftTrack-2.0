@@ -29,6 +29,7 @@ const SKIPPED = [
   'backup_settings',
   'backup_runs',
   'backup_oauth_states',
+  'promotion_pairings',
 ];
 
 type Line =

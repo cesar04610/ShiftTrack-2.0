@@ -232,6 +232,19 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
       add('Producto', `${p.clave} · ${p.description}`);
       add('Reemplazó a otra foto', p.replaced ? 'Sí' : undefined);
       break;
+    case 'promotion.create':
+    case 'promotion.delete':
+    case 'promotion.update':
+      add('Promoción', p.name);
+      add('Duración', p.seconds ? `${p.seconds} segundos` : undefined);
+      break;
+    case 'promotion.order':
+      add('Orden nuevo', p.names);
+      break;
+    case 'promotion.screen.link':
+    case 'promotion.screen.unlink':
+      add('Televisión', p.name);
+      break;
     case 'product.update': {
       const old = p.before as any,
         now = p.after as any;
