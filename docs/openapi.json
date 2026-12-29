@@ -2603,6 +2603,79 @@
         }
       }
     },
+    "/promotions/video": {
+      "post": {
+        "operationId": "post__promotions_video",
+        "summary": "POST /promotions/video",
+        "security": [
+          {
+            "sessionToken": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Operación confirmada o datos autorizados"
+          },
+          "400": {
+            "description": "Validación"
+          },
+          "401": {
+            "description": "Identidad requerida"
+          },
+          "403": {
+            "description": "Permiso denegado"
+          },
+          "409": {
+            "description": "Conflicto: conservar captura local"
+          },
+          "500": {
+            "description": "Error del servicio"
+          }
+        }
+      }
+    },
+    "/promotions/{id}/poster": {
+      "post": {
+        "operationId": "post__promotions__id__poster",
+        "summary": "POST /promotions/{id}/poster",
+        "security": [
+          {
+            "sessionToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Operación confirmada o datos autorizados"
+          },
+          "400": {
+            "description": "Validación"
+          },
+          "401": {
+            "description": "Identidad requerida"
+          },
+          "403": {
+            "description": "Permiso denegado"
+          },
+          "409": {
+            "description": "Conflicto: conservar captura local"
+          },
+          "500": {
+            "description": "Error del servicio"
+          }
+        }
+      }
+    },
     "/promotions/order": {
       "post": {
         "operationId": "post__promotions_order",
@@ -2831,10 +2904,10 @@
         }
       }
     },
-    "/promotion-images/{branch}/{id},/promotion-images/{branch}/{id}/small": {
+    "/promotion-images/{branch}/{id},/promotion-images/{branch}/{id}/{part}": {
       "get": {
-        "operationId": "get__promotion_images__branch___id___promotion_images__branch___id__small",
-        "summary": "GET /promotion-images/{branch}/{id},/promotion-images/{branch}/{id}/small",
+        "operationId": "get__promotion_images__branch___id___promotion_images__branch___id___part_",
+        "summary": "GET /promotion-images/{branch}/{id},/promotion-images/{branch}/{id}/{part}",
         "security": [],
         "parameters": [
           {
@@ -2863,6 +2936,14 @@
           },
           {
             "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "part",
             "in": "path",
             "required": true,
             "schema": {

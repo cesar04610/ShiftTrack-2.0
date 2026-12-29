@@ -1,9 +1,11 @@
--- Imágenes de promociones que pasan en las televisiones de cada sucursal. El archivo está en el
+-- Imágenes y videos de promociones que pasan en las televisiones de cada sucursal. El archivo está en el
 -- volumen, en media/promotions/<sucursal>.
 CREATE TABLE promotions(
  branch_id uuid NOT NULL REFERENCES branches(id),
  id uuid NOT NULL,
  name text NOT NULL,
+ kind text NOT NULL DEFAULT 'image' CHECK(kind IN ('image','video')),
+ -- En un video, lo que dura.
  seconds integer NOT NULL DEFAULT 10 CHECK(seconds BETWEEN 3 AND 300),
  position integer NOT NULL,
  created_by uuid NOT NULL REFERENCES users(id),

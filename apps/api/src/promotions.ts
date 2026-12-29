@@ -11,17 +11,21 @@ import { admin, context, pool, transaction } from './db.js';
 import { digest, identity } from './security.js';
 import { mediaDir } from './storage.js';
 
-// Promotions shown on the televisions of a branch. The administrator uploads and orders the images;
+// Promotions shown on the televisions of a branch. The administrator uploads and orders images and videos;
 // each television opens /tv, is linked once with a code and then asks for the list by itself.
 const MOST = 40;
+// Videos are the heavy ones: 10 of 15 MB are at most 150 MB of the volume for each branch.
+const MOST_VIDEOS = 10;
 const PAIRING_MINUTES = 15;
 const folder = (branch: string) => `${mediaDir}/promotions/${branch}`;
 const files = (branch: string, id: string) => [
   `${folder(branch)}/${id}.webp`,
   `${folder(branch)}/${id}-small.webp`,
+  `${folder(branch)}/${id}.mp4`,
 ];
 const remove = (branch: string, id: string) =>
   Promise.all(files(branch, id).map((file) => unlink(file).catch(() => {})));
+// /small is the one for the list in Mostrador, also for a video.
 const imagePath = (branch: string, id: string) => `/api/v1/promotion-images/${branch}/${id}`;
 
 async function manager(req: express.Request, requested: unknown, readOnly = false) {
@@ -34,8 +38,60 @@ const lockBranch = (db: pg.PoolClient, id: string) =>
   db.query('SELECT id FROM branches WHERE id=$1 FOR UPDATE', [id]);
 const list = async (db: pg.PoolClient, branch: string) =>
   (
-    await db.query('SELECT id,name,seconds FROM promotions ORDER BY position,created_at,id')
+    await db.query('SELECT id,name,kind,seconds FROM promotions ORDER BY position,created_at,id')
   ).rows.map((p) => ({ ...p, image: imagePath(branch, p.id) }));
+
+// Adds it at the end of the list, together with its files.
+async function add(
+  branch: string,
+  user: string,
+  p: { id: string; name: string; kind: 'image' | 'video'; seconds: number },
+  contents: [string, Buffer][],
+) {
+  try {
+    await transaction(branch, async (db) => {
+      await lockBranch(db, branch);
+      const { n, videos, last } = (
+        await db.query(
+          `SELECT count(*)::int AS n,count(*) FILTER(WHERE kind='video')::int AS videos,
+             coalesce(max(position),0) AS last FROM promotions`,
+        )
+      ).rows[0];
+      assert(
+        n < MOST,
+        'TOO_MANY',
+        `Ya hay ${MOST} promociones. Elimina alguna para agregar otra.`,
+        409,
+      );
+      assert(
+        p.kind === 'image' || videos < MOST_VIDEOS,
+        'TOO_MANY',
+        `Ya hay ${MOST_VIDEOS} videos. Elimina alguno para agregar otro.`,
+        409,
+      );
+      await mkdir(folder(branch), { recursive: true, mode: 0o700 });
+      for (const [file, content] of contents)
+        await writeFile(file, content, { flag: 'wx', mode: 0o600 });
+      await db.query(
+        'INSERT INTO promotions(branch_id,id,name,kind,seconds,position,created_by) VALUES($1,$2,$3,$4,$5,$6,$7)',
+        [branch, p.id, p.name, p.kind, p.seconds, last + 1, user],
+      );
+      await writeAudit(db, branch, user, 'promotion.create', { name: p.name, kind: p.kind });
+    });
+  } catch (e) {
+    await remove(branch, p.id);
+    throw e;
+  }
+}
+const title = (value: unknown) => z.string().trim().min(1).max(80).catch('Promoción').parse(value);
+const fitted = (file: Buffer, width: number, height: number, quality: number) =>
+  sharp(file, { limitInputPixels: 40_000_000 })
+    .rotate()
+    .resize({ width, height, fit: 'inside', withoutEnlargement: true })
+    .flatten({ background: '#fff' })
+    .webp({ quality })
+    .toBuffer();
+const reduced = (file: Buffer) => fitted(file, 480, 270, 72);
 
 export const promotions = express.Router();
 promotions.get('/promotions', async (req, res) => {
@@ -57,53 +113,70 @@ promotions.post(
   express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '12mb' }),
   async (req, res) => {
     const { user, branch } = await manager(req, req.query.branch_id);
-    const name = z.string().trim().min(1).max(80).catch('Promoción').parse(req.query.name);
     let large: Buffer, small: Buffer;
     try {
       const { format } = await sharp(req.body, { limitInputPixels: 40_000_000 }).metadata();
       if (!['jpeg', 'png', 'webp'].includes(format || '')) throw Error();
-      const fitted = (file: Buffer, width: number, height: number, quality: number) =>
-        sharp(file, { limitInputPixels: 40_000_000 })
-          .rotate()
-          .resize({ width, height, fit: 'inside', withoutEnlargement: true })
-          .flatten({ background: '#fff' })
-          .webp({ quality })
-          .toBuffer();
       large = await fitted(req.body, 1920, 1080, 85);
-      small = await fitted(large, 480, 270, 72);
+      small = await reduced(large);
     } catch {
       throw new AppError('INVALID_IMAGE', 'Imagen inválida. Usa JPG, PNG o WebP.', 400);
     }
     const id = randomUUID(),
       [largeFile, smallFile] = files(branch.id, id);
-    try {
-      await transaction(branch.id, async (db) => {
-        await lockBranch(db, branch.id);
-        const { n, last } = (
-          await db.query(
-            'SELECT count(*)::int AS n,coalesce(max(position),0) AS last FROM promotions',
-          )
-        ).rows[0];
-        assert(
-          n < MOST,
-          'TOO_MANY',
-          `Ya hay ${MOST} promociones. Elimina alguna para agregar otra.`,
-          409,
-        );
-        await mkdir(folder(branch.id), { recursive: true, mode: 0o700 });
-        await writeFile(largeFile, large, { flag: 'wx', mode: 0o600 });
-        await writeFile(smallFile, small, { flag: 'wx', mode: 0o600 });
-        await db.query(
-          'INSERT INTO promotions(branch_id,id,name,position,created_by) VALUES($1,$2,$3,$4,$5)',
-          [branch.id, id, name, last + 1, user.id],
-        );
-        await writeAudit(db, branch.id, user.id, 'promotion.create', { name });
-      });
-    } catch (e) {
-      await remove(branch.id, id);
-      throw e;
-    }
+    await add(branch.id, user.id, { id, name: title(req.query.name), kind: 'image', seconds: 10 }, [
+      [largeFile, large],
+      [smallFile, small],
+    ]);
     res.status(201).json({ id });
+  },
+);
+// Kept exactly as it arrives: converting it here would cost more than everything else. So it has to
+// be one that any television plays, MP4 with H.264, as Canva and CapCut give it.
+promotions.post(
+  '/promotions/video',
+  express.raw({ type: ['video/mp4'], limit: '15mb' }),
+  async (req, res) => {
+    const { user, branch } = await manager(req, req.query.branch_id);
+    const seconds = z.coerce.number().int().min(1).max(60).parse(req.query.seconds),
+      video = req.body;
+    assert(
+      Buffer.isBuffer(video) &&
+        video.toString('latin1', 4, 8) === 'ftyp' &&
+        (video.includes('avc1') || video.includes('avc3')),
+      'INVALID_VIDEO',
+      'Video inválido. Usa un MP4 en formato H.264, como los que descargan Canva y CapCut.',
+      400,
+    );
+    const id = randomUUID();
+    await add(
+      branch.id,
+      user.id,
+      { id, name: title(req.query.name), kind: 'video', seconds: Math.max(3, seconds) },
+      [[files(branch.id, id)[2], video]],
+    );
+    res.status(201).json({ id });
+  },
+);
+// The picture of a video for the list, taken by the browser that uploaded it.
+promotions.post(
+  '/promotions/:id/poster',
+  express.raw({ type: ['image/jpeg'], limit: '1mb' }),
+  async (req, res) => {
+    const { branch } = await manager(req, req.query.branch_id),
+      id = z.uuid().parse(req.params.id);
+    const small = await reduced(req.body).catch(() => {
+      throw new AppError('INVALID_IMAGE', 'Imagen inválida.', 400);
+    });
+    await transaction(branch.id, async (db) => {
+      const found = await db.query(
+        "SELECT 1 FROM promotions WHERE id=$1 AND kind='video' FOR UPDATE",
+        [id],
+      );
+      assert(found.rowCount, 'NOT_FOUND', 'Esa promoción ya no existe.', 404);
+      await writeFile(files(branch.id, id)[1], small, { mode: 0o600 });
+    });
+    res.json({ ok: true });
   },
 );
 promotions.post('/promotions/order', async (req, res) => {
@@ -222,10 +295,10 @@ promotions.post('/promotions/:id', async (req, res) => {
   const { user, branch } = await manager(req, input.branch_id);
   await transaction(branch.id, async (db) => {
     const row = (
-      await db.query('UPDATE promotions SET seconds=$2 WHERE id=$1 RETURNING name', [
-        z.uuid().parse(req.params.id),
-        input.seconds,
-      ])
+      await db.query(
+        "UPDATE promotions SET seconds=$2 WHERE id=$1 AND kind='image' RETURNING name",
+        [z.uuid().parse(req.params.id), input.seconds],
+      )
     ).rows[0];
     assert(row, 'NOT_FOUND', 'Esa promoción ya no existe.', 404);
     await writeAudit(db, branch.id, user.id, 'promotion.update', {
@@ -247,17 +320,19 @@ promotions.post('/promotions/:id/delete', async (req, res) => {
   await remove(branch.id, id);
   res.json({ ok: true });
 });
-// Its name is random and never changes content, so the television downloads each image once.
+// Its name is random and never changes content, so the television downloads each one once.
 promotions.get(
-  ['/promotion-images/:branch/:id', '/promotion-images/:branch/:id/small'],
+  ['/promotion-images/:branch/:id', '/promotion-images/:branch/:id/:part'],
   async (req, res) => {
-    const { branch, id } = z.object({ branch: z.uuid(), id: z.uuid() }).parse(req.params);
-    const [large, small] = files(branch, id);
-    const file = await readFile(req.path.endsWith('/small') ? small : large).catch((e) => {
-      if (e.code === 'ENOENT') throw new AppError('NOT_FOUND', 'Imagen no encontrada.', 404);
+    const { branch, id, part } = z
+      .object({ branch: z.uuid(), id: z.uuid(), part: z.enum(['small', 'video']).optional() })
+      .parse(req.params);
+    const [large, small, video] = files(branch, id);
+    const file = await readFile(part === 'video' ? video : part ? small : large).catch((e) => {
+      if (e.code === 'ENOENT') throw new AppError('NOT_FOUND', 'Archivo no encontrado.', 404);
       throw e;
     });
-    res.setHeader('Content-Type', 'image/webp');
+    res.setHeader('Content-Type', part === 'video' ? 'video/mp4' : 'image/webp');
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     res.send(file);
   },

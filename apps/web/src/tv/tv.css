@@ -8,7 +8,8 @@ body {
   cursor: none;
   font-family: system-ui, sans-serif;
 }
-#slides img {
+#slides img,
+#slides video {
   position: fixed;
   top: 0;
   left: 0;
@@ -18,7 +19,7 @@ body {
   opacity: 0;
   transition: opacity 0.8s;
 }
-#slides img.shown {
+#slides .shown {
   opacity: 1;
 }
 #notice {

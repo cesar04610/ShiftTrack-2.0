@@ -240,12 +240,30 @@ export const uploadProductPhoto = (branchId: string, productId: string, photo: B
   uploadPhoto(`/products/${productId}/photo`, branchId, photo);
 export const uploadPromotion = (branchId: string, name: string, image: Blob) =>
   uploadPhoto('/promotions/image', branchId, image, { name });
+export const uploadPromotionVideo = async (
+  branchId: string,
+  name: string,
+  seconds: number,
+  video: Blob,
+  poster: Blob | null,
+) => {
+  const { id } = await uploadPhoto(
+    '/promotions/video',
+    branchId,
+    video,
+    { name, seconds: String(seconds) },
+    300_000,
+  );
+  // Without its picture the video works the same.
+  if (poster) await uploadPhoto(`/promotions/${id}/poster`, branchId, poster).catch(() => {});
+};
 // Sent as the image itself.
 async function uploadPhoto(
   path: string,
   branchId: string,
   photo: Blob,
   more: Record<string, string> = {},
+  timeout = 60_000,
 ) {
   if (!accessToken) throw new Error('Inicia sesión con conexión para guardar la foto.');
   let response: Response;
@@ -259,7 +277,7 @@ async function uploadPhoto(
           'Content-Type': photo.type || 'image/jpeg',
         },
         body: photo,
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.timeout(timeout),
       },
     );
   } catch {
@@ -273,7 +291,7 @@ async function uploadPhoto(
     throw new ApiError(
       result.code || 'HTTP',
       response.status === 413
-        ? 'La imagen es demasiado grande.'
+        ? 'El archivo es demasiado grande.'
         : result.message || 'No se pudo guardar la foto.',
     );
   return result;

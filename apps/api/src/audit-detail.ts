@@ -236,6 +236,7 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
     case 'promotion.delete':
     case 'promotion.update':
       add('Promoción', p.name);
+      add('Tipo', p.kind === 'video' ? 'Video' : undefined);
       add('Duración', p.seconds ? `${p.seconds} segundos` : undefined);
       break;
     case 'promotion.order':

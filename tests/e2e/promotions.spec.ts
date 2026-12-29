@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 const password = 'ShiftTrack-demo-2026!';
@@ -125,7 +126,7 @@ test('promociones: vincular la televisión, pasar las imágenes y cambiarlas des
   await expect(tv.locator('#notice')).toContainText('Todavía no hay promociones');
 
   await page
-    .getByLabel('Elegir imágenes de promociones')
+    .getByLabel('Elegir promociones')
     .setInputFiles([
       await poster('Refrescos', '2 x 1 REFRESCOS', '#b91c1c'),
       await poster('Botanas', 'BOTANAS $20', '#1d4ed8'),
@@ -237,5 +238,128 @@ test('promociones: vincular la televisión, pasar las imágenes y cambiarlas des
   );
   await page.waitForTimeout(process.env.SHOTS ? 600 : 0);
   await shot(page, 'admin-telefono');
+  await context.close();
+});
+
+test('un video se descarga una sola vez y se reproduce guardado, también al volver a encender', async ({
+  page,
+  browser,
+}) => {
+  // It plays in real time, several times.
+  test.setTimeout(120_000);
+  const login = await page.request.post(`${api}/api/v1/auth/login`, {
+    data: { username: 'cesar', password },
+  });
+  const headers = { Authorization: `Bearer ${(await login.json()).access_token}` };
+  const post = async (path: string, data: object) => {
+    const r = await page.request.post(`${api}/api/v1${path}`, { headers, data });
+    expect(r.ok(), await r.text()).toBeTruthy();
+    return r.json();
+  };
+  const suffix = randomUUID().slice(0, 8),
+    username = `video-${suffix}`;
+  const branch = await post('/branches', {
+    name: `Video ${suffix}`,
+    register_count: 1,
+    supplier_register: 1,
+  });
+  await post('/users', { username, name: 'Jefa', role: 'admin', branch_id: branch.id, password });
+  await page.goto('/');
+  await page.getByLabel('Usuario', { exact: true }).fill(username);
+  await page.getByLabel('Contraseña', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Iniciar sesión', exact: true }).click();
+  await page.getByRole('button', { name: 'Promociones', exact: true }).click();
+  const picker = page.getByLabel('Elegir promociones');
+  await picker.setInputFiles({
+    name: 'Pesado.mp4',
+    mimeType: 'video/mp4',
+    buffer: Buffer.alloc(16 * 1024 * 1024),
+  });
+  await expect(page.getByText('el máximo es 15 MB')).toBeVisible();
+  await picker.setInputFiles({
+    name: 'Roto.mp4',
+    mimeType: 'video/mp4',
+    buffer: Buffer.from('no es un video'),
+  });
+  await expect(page.getByText('No se pudo abrir «Roto.mp4»')).toBeVisible();
+  await picker.setInputFiles([
+    {
+      name: 'promocion.mp4',
+      mimeType: 'video/mp4',
+      buffer: await readFile('tests/e2e/promocion.mp4'),
+    },
+    await poster('Botanas', 'BOTANAS $20', '#1d4ed8'),
+  ]);
+  const items = page.locator('.promotion-list li');
+  await expect(items).toHaveCount(2);
+  await expect(items.first()).toContainText('Video · 3 segundos');
+  await expect
+    .poll(() =>
+      items
+        .first()
+        .locator('img')
+        .evaluate((i: HTMLImageElement) => i.naturalWidth),
+    )
+    .toBe(480);
+  await shot(page, 'admin-video');
+  await items.nth(1).getByLabel('Duración').selectOption('5');
+
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  const tv = await context.newPage();
+  let downloads = 0;
+  tv.on('request', (r) => r.url().endsWith('/video') && downloads++);
+  await tv.goto('/tv');
+  const code = tv.locator('#notice strong');
+  await expect(code).toHaveText(/^\d{3} \d{3}$/);
+  await post('/promotions/screens', {
+    branch_id: branch.id,
+    code: await code.textContent(),
+    name: 'Entrada',
+  });
+  const video = tv.locator('#slides video.shown'),
+    still = tv.locator('#slides img.shown');
+  const moving = async () => {
+    await expect(video).toHaveCount(1, { timeout: 15_000 });
+    const time = () => video.evaluate((v: HTMLVideoElement) => v.currentTime);
+    const before = await time();
+    await expect.poll(time).toBeGreaterThan(before);
+  };
+  // In real time: the video to its end, the image, and the video again.
+  await moving();
+  await expect(video).toHaveCSS('opacity', '1');
+  await shot(tv, 'tv-video');
+  await expect(still).toHaveCount(1, { timeout: 8000 });
+  await moving();
+  expect(downloads).toBe(1);
+  await tv.reload();
+  await moving();
+  expect(downloads).toBe(1);
+  // Alone in the list it starts over.
+  const alone = tv.waitForResponse(
+    async (r) => r.url().includes('/screen/promotions') && (await r.json()).promotions.length === 1,
+  );
+  await page.getByRole('button', { name: 'Eliminar Botanas' }).click();
+  await page.getByRole('button', { name: 'Eliminar', exact: true }).click();
+  await expect(items).toHaveCount(1);
+  await alone;
+  await expect(still).toHaveCount(0, { timeout: 15_000 });
+  const ended = await video.evaluate(
+    (v: HTMLVideoElement) =>
+      new Promise((done) =>
+        v.addEventListener('ended', () => setTimeout(() => done(v.paused), 500)),
+      ),
+  );
+  expect(ended).toBe(false);
+  // Out of the list, it is deleted from the television.
+  await page.getByRole('button', { name: 'Eliminar promocion' }).click();
+  await page.getByRole('button', { name: 'Eliminar', exact: true }).click();
+  await expect(tv.locator('#notice')).toContainText('Todavía no hay promociones', {
+    timeout: 15_000,
+  });
+  await expect
+    .poll(() =>
+      tv.evaluate(async () => (await (await caches.open('mostrador-promociones')).keys()).length),
+    )
+    .toBe(0);
   await context.close();
 });

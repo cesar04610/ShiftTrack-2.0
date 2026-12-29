@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowDown, ArrowUp, BellRing, ImagePlus, Trash2, Tv, Unplug } from 'lucide-react';
-import { request, uploadPromotion } from './api';
+import { ArrowDown, ArrowUp, BellRing, Film, ImagePlus, Trash2, Tv, Unplug } from 'lucide-react';
+import { request, uploadPromotion, uploadPromotionVideo } from './api';
 import { shrink } from './SupplierTickets';
 
-type Promotion = { id: string; name: string; seconds: number; image: string };
+type Promotion = {
+  id: string;
+  name: string;
+  kind: 'image' | 'video';
+  seconds: number;
+  image: string;
+};
 type Screen = {
   id: string;
   name: string;
@@ -12,6 +18,48 @@ type Screen = {
   online: boolean;
 };
 const durations = [5, 8, 10, 15, 20, 30, 60];
+const VIDEO_MB = 15;
+// Opens the video here before sending it: how long it is, and one frame for the list.
+async function readVideo(file: File) {
+  if (file.size > VIDEO_MB * 1024 * 1024)
+    throw new Error(
+      `«${file.name}» pesa ${Math.ceil(file.size / 1024 / 1024)} MB y el máximo es ${VIDEO_MB} MB. Descárgalo más corto o en 1080p.`,
+    );
+  const video = document.createElement('video'),
+    url = URL.createObjectURL(file);
+  const until = (event: string) =>
+    new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(reject, 20_000);
+      video.addEventListener(event, () => (clearTimeout(timer), resolve()), { once: true });
+      video.addEventListener('error', () => (clearTimeout(timer), reject()), { once: true });
+    });
+  try {
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    const opened = until('loadeddata');
+    video.src = url;
+    await opened.catch(() => {
+      throw new Error(`No se pudo abrir «${file.name}». Descárgalo como video MP4.`);
+    });
+    if (video.duration > 60.5)
+      throw new Error(`«${file.name}» dura más de un minuto. Usa un video más corto.`);
+    const poster = await (async () => {
+      const moved = until('seeked');
+      video.currentTime = video.duration / 2;
+      await moved;
+      const canvas = document.createElement('canvas');
+      canvas.width = 480;
+      canvas.height = Math.round((480 * video.videoHeight) / video.videoWidth);
+      canvas.getContext('2d')!.drawImage(video, 0, 0, canvas.width, canvas.height);
+      return new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.8));
+    })().catch(() => null);
+    return { seconds: Math.min(60, Math.max(1, Math.round(video.duration))), poster };
+  } finally {
+    video.removeAttribute('src');
+    URL.revokeObjectURL(url);
+  }
+}
 
 // Promociones: the images that the televisions of this branch show, and which televisions those are.
 export default function Promotions({
@@ -71,11 +119,11 @@ export default function Promotions({
       async () => {
         for (const [i, file] of files.entries()) {
           setBusy(files.length > 1 ? `Subiendo ${i + 1} de ${files.length}…` : 'Subiendo…');
-          await uploadPromotion(
-            branchId,
-            file.name.replace(/\.[^.]+$/, '').slice(0, 80),
-            await shrink(file, 1920, 0.92),
-          );
+          const name = file.name.replace(/\.[^.]+$/, '').slice(0, 80);
+          if (file.type.startsWith('video/')) {
+            const { seconds, poster } = await readVideo(file);
+            await uploadPromotionVideo(branchId, name, seconds, file, poster);
+          } else await uploadPromotion(branchId, name, await shrink(file, 1920, 0.92));
         }
       },
       files.length > 1 ? `Se agregaron ${files.length} promociones.` : 'Promoción agregada.',
@@ -126,31 +174,40 @@ export default function Promotions({
       <section className="card promotions">
         <div className="card-title promotions-title">
           <div>
-            <h2>Imágenes de {branchName}</h2>
+            <h2>Promociones de {branchName}</h2>
             <p>
               Pasan en este orden en las televisiones de la sucursal. Se ven mejor en horizontal, de
-              1920 × 1080. Los cambios llegan solos en menos de un minuto.
+              1920 × 1080. También puedes agregar videos MP4 de hasta {VIDEO_MB} MB y un minuto;
+              pasan sin sonido. Los cambios llegan solos.
             </p>
           </div>
           <input
             ref={picker}
             type="file"
-            accept="image/*"
+            accept="image/*,video/mp4"
             multiple
             hidden
-            aria-label="Elegir imágenes de promociones"
+            aria-label="Elegir promociones"
             onChange={(e) => add(e.currentTarget)}
           />
           <button className="primary" disabled={!!busy} onClick={() => picker.current?.click()}>
             <ImagePlus size={17} />
-            {busy.startsWith('Subiendo') ? busy : 'Agregar imágenes'}
+            {busy.startsWith('Subiendo') ? busy : 'Agregar promociones'}
           </button>
         </div>
         {promotions.length ? (
           <ol className="promotion-list">
             {promotions.map((p, i) => (
               <li key={p.id} aria-label={p.name}>
-                <img src={`${p.image}/small`} alt="" loading="lazy" />
+                <span className="promotion-picture">
+                  {p.kind === 'video' && <Film size={22} />}
+                  <img
+                    src={`${p.image}/small`}
+                    alt=""
+                    loading="lazy"
+                    onError={(e) => (e.currentTarget.hidden = true)}
+                  />
+                </span>
                 <strong>
                   {i + 1}. {p.name}
                 </strong>
@@ -164,27 +221,31 @@ export default function Promotions({
                   )
                 ) : (
                   <div className="promotion-actions">
-                    <label>
-                      Duración
-                      <select
-                        value={p.seconds}
-                        disabled={!!busy}
-                        onChange={(e) => {
-                          const seconds = Number(e.target.value);
-                          void act(() =>
-                            request(`/promotions/${p.id}`, { branch_id: branchId, seconds }),
-                          );
-                        }}
-                      >
-                        {[...new Set([...durations, p.seconds])]
-                          .sort((a, b) => a - b)
-                          .map((s) => (
-                            <option key={s} value={s}>
-                              {s} segundos
-                            </option>
-                          ))}
-                      </select>
-                    </label>
+                    {p.kind === 'video' ? (
+                      <small>Video · {p.seconds} segundos</small>
+                    ) : (
+                      <label>
+                        Duración
+                        <select
+                          value={p.seconds}
+                          disabled={!!busy}
+                          onChange={(e) => {
+                            const seconds = Number(e.target.value);
+                            void act(() =>
+                              request(`/promotions/${p.id}`, { branch_id: branchId, seconds }),
+                            );
+                          }}
+                        >
+                          {[...new Set([...durations, p.seconds])]
+                            .sort((a, b) => a - b)
+                            .map((s) => (
+                              <option key={s} value={s}>
+                                {s} segundos
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                    )}
                     <button
                       className="icon-button"
                       aria-label={`Subir ${p.name}`}

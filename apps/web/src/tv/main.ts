@@ -3,7 +3,7 @@ import './tv.css';
 // The page a television keeps open all day. Small and without React, because it also runs on the
 // slow browsers of televisions. It never needs a keyboard: it shows a code, the administrator types
 // it in Mostrador and from then on the images change by themselves.
-type Slide = { id: string; image: string; seconds: number };
+type Slide = { id: string; kind: 'image' | 'video'; image: string; seconds: number };
 type Link = { branch: string; token: string };
 const KEY = 'mostrador-tv',
   CHECK = 10_000,
@@ -65,43 +65,142 @@ function keep(next: Link | null) {
   }
 }
 
-// Two images take turns: the next one is loaded behind and appears when it is complete.
-const layers = [0, 1].map(() => slides.appendChild(document.createElement('img')));
+// Videos weigh megabytes: each is downloaded once, whole, and kept in the television. It is played
+// from there every time, also after turning it off, and deleted when it leaves the list.
+const STORE = 'mostrador-promociones',
+  RETRY = 120_000;
+const videos = new Map<string, Blob>(),
+  failed = new Map<string, number>();
+const address = (s: Slide) => `${s.image}/video`;
+const ready = (s: Slide) => s.kind === 'image' || videos.has(s.id);
+let downloading = false;
+async function download() {
+  if (downloading) return;
+  downloading = true;
+  try {
+    // Without storage (or with it full) they stay in memory until it is turned off.
+    const store = 'caches' in window ? await caches.open(STORE).catch(() => null) : null;
+    const wanted = playing.filter((s) => s.kind === 'video');
+    for (const id of Array.from(videos.keys()))
+      if (!wanted.some((s) => s.id === id)) videos.delete(id);
+    if (store)
+      for (const kept of await store.keys())
+        if (!wanted.some((s) => new URL(kept.url).pathname === address(s)))
+          await store.delete(kept);
+    for (const s of wanted) {
+      if (ready(s) || Date.now() - (failed.get(s.id) || -RETRY) < RETRY) continue;
+      try {
+        let answer = store && (await store.match(address(s)));
+        if (!answer) {
+          answer = await fetch(address(s));
+          if (!answer.ok) throw Error();
+          const copy = answer.clone();
+          if (store) store.put(address(s), copy).catch(() => {});
+        }
+        videos.set(s.id, await answer.blob());
+        failed.delete(s.id);
+        if (!shown) advance();
+      } catch {
+        // Not insisted on every few seconds: each attempt may spend megabytes.
+        failed.set(s.id, Date.now());
+      }
+    }
+  } catch {
+    /* The images go on; it is tried again with the next check. */
+  } finally {
+    downloading = false;
+  }
+}
+
+// The next one is prepared behind and appears when it is complete.
 let playing: Slide[] = [],
   shown = '',
   last = '',
-  front = 0,
-  timer: ReturnType<typeof setTimeout> | undefined,
-  turn = 0;
+  front: HTMLElement | null = null,
+  coming: { id: string; element: HTMLElement } | null = null,
+  timer: ReturnType<typeof setTimeout> | undefined;
+function discard(element: HTMLElement) {
+  if (element instanceof HTMLVideoElement) {
+    element.pause();
+    URL.revokeObjectURL(element.src);
+    // Gives the video decoder back: televisions have only one or two.
+    element.removeAttribute('src');
+    element.load();
+  }
+  element.remove();
+}
+function clear() {
+  if (coming) discard(coming.element);
+  if (front) discard(front);
+  coming = front = null;
+  shown = '';
+}
 function advance() {
   clearTimeout(timer);
-  const mine = ++turn;
-  if (!playing.length) {
-    shown = last = '';
-    layers.forEach((l) => l.classList.remove('shown'));
+  if (coming) discard(coming.element);
+  coming = null;
+  const from = playing.findIndex((s) => s.id === last);
+  let next: Slide | undefined;
+  for (let i = 1; i <= playing.length && !next; i++) {
+    const s = playing[(from + i) % playing.length];
+    if (ready(s)) next = s;
+  }
+  if (!next) {
+    clear();
+    last = '';
+    if (playing.length) say('Pantalla de promociones', 'Descargando las promociones…');
     return;
   }
-  const next = playing[(playing.findIndex((s) => s.id === last) + 1) % playing.length],
-    then = (ms: number) => {
-      last = next.id;
-      timer = setTimeout(advance, ms);
-    };
-  if (next.id === shown) return then(next.seconds * 1000);
-  const back = layers[1 - front];
-  back.onload = () => {
-    if (mine !== turn) return;
-    back.classList.add('shown');
-    layers[front].classList.remove('shown');
-    front = 1 - front;
-    shown = next.id;
+  const slide = next;
+  last = slide.id;
+  // A video goes on by itself when it ends; the timer is only in case it freezes.
+  const stay = () =>
+    (timer = setTimeout(advance, (slide.seconds + (slide.kind === 'video' ? 10 : 0)) * 1000));
+  if (slide.id === shown) {
+    if (front instanceof HTMLVideoElement) {
+      front.currentTime = 0;
+      front.play().catch(() => {});
+    }
+    return void stay();
+  }
+  const element = document.createElement(slide.kind === 'video' ? 'video' : 'img'),
+    mine = (coming = { id: slide.id, element });
+  const appear = () => {
+    if (coming !== mine) return;
+    coming = null;
+    const old = front;
+    front = element;
+    shown = slide.id;
+    element.classList.add('shown');
+    if (old) {
+      old.classList.remove('shown');
+      if (old instanceof HTMLVideoElement) old.pause();
+      setTimeout(() => discard(old), 1000);
+    }
     say();
-    then(next.seconds * 1000);
+    stay();
   };
-  // Not downloaded (no Internet): what is on stays, and the one after it is tried.
-  back.onerror = () => {
-    if (mine === turn) then(3000);
+  // Not downloaded (no Internet) or damaged: what is on stays, and the one after it is tried.
+  element.onerror = () => {
+    if (coming === mine) timer = setTimeout(advance, 3000);
   };
-  back.src = next.image;
+  if (element instanceof HTMLVideoElement) {
+    element.muted = true;
+    element.playsInline = true;
+    element.onplaying = appear;
+    element.onended = () => {
+      if (front === element) advance();
+    };
+    element.src = URL.createObjectURL(videos.get(slide.id)!);
+    slides.appendChild(element);
+    element.play().catch(() => {});
+    // One that never starts must not stop the rest.
+    timer = setTimeout(advance, 15_000);
+  } else {
+    (element as HTMLImageElement).onload = appear;
+    (element as HTMLImageElement).src = slide.image;
+    slides.appendChild(element);
+  }
 }
 
 // New online orders, over the promotions and with a sound. The key is the number of the order, or
@@ -208,7 +307,8 @@ async function update({ branch, token }: Link) {
   if (!playing.length)
     say(answer.branch, 'Todavía no hay promociones. Agrégalas en Mostrador, en Promociones.');
   // The one on screen finishes its time; if it was removed, the next one enters now.
-  if (!playing.some((s) => s.id === shown)) advance();
+  if (!playing.some((s) => s.id === shown || (coming && s.id === coming.id))) advance();
+  void download();
   // Open for weeks: it takes the new versions of this page by itself, only when there is Internet.
   if (Date.now() - started > RELOAD) window.location.reload();
 }

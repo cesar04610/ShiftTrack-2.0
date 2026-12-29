@@ -73,6 +73,8 @@ app.use(
         scriptSrc: ["'self'", "'wasm-unsafe-eval'"],
         frameSrc: ["'none'"],
         imgSrc: ["'self'", 'data:', 'blob:'],
+        // Promotion videos are played from the copy the television keeps.
+        mediaSrc: ["'self'", 'blob:'],
       },
     },
   }),

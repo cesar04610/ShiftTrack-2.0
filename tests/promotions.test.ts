@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import { strict as a } from 'node:assert';
-import { access } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import sharp from 'sharp';
@@ -151,6 +151,46 @@ test('el administrador sube, ordena, cambia la duración y elimina; un empleado 
     'promotion.order',
     'promotion.update',
   ]);
+});
+
+test('los videos se guardan como llegan, solo MP4 con H.264', async () => {
+  const video = await readFile(new URL('./e2e/promocion.mp4', import.meta.url));
+  const send = async (path: string, file: Buffer, type: string, who = admin) => {
+    const r = await fetch(`${base}/api/v1/promotions/${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': type, Authorization: who },
+      body: new Uint8Array(file),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+  const target = 'video?name=Oferta&seconds=3';
+  a.equal((await send(target, video, 'video/mp4', employee)).status, 403);
+  const other = Buffer.from(video.toString('latin1').replaceAll('avc1', 'hvc1'), 'latin1');
+  a.equal((await send(target, other, 'video/mp4')).body.code, 'INVALID_VIDEO');
+  a.equal((await send(target, await image(9, 9), 'video/mp4')).body.code, 'INVALID_VIDEO');
+  a.equal((await send(target, video, 'video/quicktime')).body.code, 'INVALID_VIDEO');
+  a.equal((await send('video?name=Largo&seconds=61', video, 'video/mp4')).status, 400);
+  a.equal((await send(target, Buffer.alloc(16 * 1024 * 1024), 'video/mp4')).status, 413);
+  const { id } = (await send(target, video, 'video/mp4')).body;
+  const saved = (await mine()).promotions.find((p: any) => p.id === id);
+  a.deepEqual([saved.kind, saved.seconds], ['video', 3]);
+  const played = await fetch(`${base}${saved.image}/video`);
+  a.equal(played.headers.get('content-type'), 'video/mp4');
+  a.match(played.headers.get('cache-control')!, /immutable/);
+  a.match(played.headers.get('content-security-policy')!, /media-src 'self' blob:/);
+  a.ok(video.equals(Buffer.from(await played.arrayBuffer())));
+  a.equal((await fetch(`${base}${saved.image}/small`)).status, 404);
+  a.equal((await send(`${id}/poster`, await image(480, 270), 'image/jpeg', stranger)).status, 404);
+  a.equal((await send(`${id}/poster`, await image(480, 270), 'image/jpeg')).status, 200);
+  a.equal((await fetch(`${base}${saved.image}/small`)).status, 200);
+  // How long it lasts is not a choice.
+  a.equal((await call(`/promotions/${id}`, admin, { seconds: 30 })).status, 404);
+  for (let i = 1; i < 10; i++) a.equal((await send(target, video, 'video/mp4')).status, 201);
+  a.equal((await send(target, video, 'video/mp4')).body.code, 'TOO_MANY');
+  for (const p of (await mine()).promotions)
+    if (p.kind === 'video')
+      a.equal((await call(`/promotions/${p.id}/delete`, admin, {})).status, 200);
+  await a.rejects(access(`${mediaDir}/promotions/${branch}/${id}.mp4`));
 });
 
 test('la televisión se vincula con su código y solo ve su sucursal', async () => {

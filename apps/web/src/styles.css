@@ -5896,12 +5896,29 @@ html.m-pos-page body {
 .promotion-list li:last-child {
   border-bottom: 0;
 }
-.promotion-list img {
+.promotion-picture {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 144px;
   height: 81px;
-  object-fit: contain;
+  overflow: hidden;
   background: #000;
+  color: #fff;
   border-radius: 8px;
+}
+.promotion-picture img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.promotion-actions small {
+  align-self: center;
+  margin-right: 8px;
+  color: var(--muted);
 }
 .promotion-list strong {
   flex: 1 1 140px;
