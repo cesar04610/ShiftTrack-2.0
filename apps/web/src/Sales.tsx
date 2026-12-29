@@ -868,6 +868,8 @@ type Preview = {
     | 'removed'
     | 'kept'
     | 'bulk'
+    | 'unit_fixed'
+    | 'unit_doubtful'
     | 'wholesale'
     | 'unpriced'
     | 'uneven'
@@ -882,6 +884,8 @@ type Preview = {
   invalid: { row: number; clave: string; description: string; message: string }[];
   uneven: { row: number; clave: string; description: string; message: string }[];
   wholesale_issues: { row: number; clave: string; description: string; message: string }[];
+  unit_fixes: { row: number; clave: string; description: string; message: string }[];
+  unit_doubts: { row: number; clave: string; description: string; message: string }[];
   sample: { clave: string; description: string; price_cents: string; bulk: boolean }[];
 };
 const count = (n: number) => n.toLocaleString('es-MX');
@@ -1109,6 +1113,19 @@ function CatalogImport({
                     así.
                   </li>
                 )}
+                {s.unit_fixed > 0 && (
+                  <li>
+                    <strong>{count(s.unit_fixed)}</strong> tienen en SICAR una marca de granel que
+                    no corresponde con el producto y se corregirán al guardar.
+                  </li>
+                )}
+                {s.unit_doubtful > 0 && (
+                  <li>
+                    <strong>{count(s.unit_doubtful)}</strong> vienen a granel y no se pudo saber si
+                    van por pieza: se quedan a granel. Si alguno va por pieza, cámbialo en Productos
+                    (Unidad de venta: PZA); las siguientes importaciones lo respetan.
+                  </li>
+                )}
                 {s.unpriced > 0 && (
                   <li>
                     <strong>{count(s.unpriced)}</strong> no tienen precio: aparecerán en la
@@ -1131,6 +1148,8 @@ function CatalogImport({
             {issues('Filas que se omitirán', preview.invalid, true)}
             {issues('Precios con centavos poco comunes', preview.uneven)}
             {issues('Precios de mayoreo que no se aplicarán', preview.wholesale_issues, true)}
+            {issues('Pieza o granel corregido', preview.unit_fixes)}
+            {issues('A granel por revisar', preview.unit_doubts)}
             <details className="import-issues">
               <summary>Muestra de cómo quedan los primeros productos</summary>
               <div className="table-wrap import-preview">

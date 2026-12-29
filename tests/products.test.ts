@@ -376,6 +376,43 @@ test('importar de SICAR conserva lo hecho a mano y actualiza lo demás', async (
   a.equal(now.byClave.get('900')![4], 1500);
 });
 
+test('importar de SICAR respeta la pieza o granel elegido a mano y sigue actualizando el precio', async () => {
+  const row = (price: string) => [
+    sicarRow('1810', '', 'Tortillas Mazorquin', price, { bulk: true }),
+  ];
+  const stored = async () =>
+    (
+      await db.query(
+        "SELECT id,bulk,bulk_choice,kept_claves,price_cents::int AS price FROM products WHERE branch_id=$1 AND clave='1810'",
+        [branch],
+      )
+    ).rows[0];
+  a.equal((await importFile(row('27.000000'))).unit_doubtful, 1);
+  const { id, ...first } = await stored();
+  a.deepEqual(first, { bulk: true, bulk_choice: null, kept_claves: null, price: 2700 });
+  const {
+    id: _,
+    active,
+    version,
+    ...product
+  } = (await call(`/products/${id}?branch_id=${branch}`, adminToken)).body;
+  const saved = await call(`/products/${id}`, adminToken, {
+    branch_id: branch,
+    version,
+    product: { ...product, bulk: false },
+  });
+  a.equal(saved.status, 200);
+  const summary = await importFile(row('29.000000'));
+  a.deepEqual([summary.unit_fixed, summary.unit_doubtful, summary.kept], [1, 0, 0]);
+  a.deepEqual(await stored(), {
+    id,
+    bulk: false,
+    bulk_choice: false,
+    kept_claves: null,
+    price: 2900,
+  });
+});
+
 test('importar de SICAR trae la categoría solo a los productos que no tienen', async () => {
   const rows = (category: string) => [
     sicarRow('7501', '750100', 'Kermato litro', '31.000000', {
@@ -407,7 +444,7 @@ test('auditoría: alta, cambio y baja con su detalle', async () => {
   const count = (action: string) => events.filter((e) => e.action === action).length;
   a.deepEqual(
     [count('product.create'), count('product.update'), count('product.delete')],
-    [5, 8, 5],
+    [5, 9, 5],
   );
   const changed = events
     .filter((e) => e.action === 'product.update')

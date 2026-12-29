@@ -214,6 +214,7 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
       add('Dados de baja', p.removed);
       add('Conservados por cambios hechos en Mostrador', p.kept);
       add('Productos con existencia tomada de SICAR', p.stock);
+      add('Pieza o granel distinto a SICAR', p.unit_fixed);
       add('Filas omitidas por error', p.invalid);
       break;
     case 'product.create':

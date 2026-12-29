@@ -233,6 +233,56 @@ test('catálogo SICAR: solo se toman clave, clave alterna, descripción, precio 
   );
 });
 
+test('catálogo SICAR: la marca de granel se corrige con la descripción y el código de barras', () => {
+  const rows: [string, string, string, boolean, boolean][] = [
+    // clave, alterna, descripción, marcado en SICAR, a granel en Mostrador
+    ['7501055302451', '053', 'Coca-cola pet 1L', true, false],
+    ['7501055361540', '', 'Coca cola lata 355ml', true, false],
+    ['75068738', '75022259', 'Marlboro Blanco 20s Dura', true, false],
+    ['127', '7503002945117', 'Hojas De Color', true, false],
+    ['012388003078', '', 'Jabón  Util 1kg', true, false],
+    ['7501040007613', '', 'salchicha viena 1.2 kg', true, false],
+    ['427', '', 'Chile Colorado Negro 100gms', true, false],
+    ['0004', '', 'Lechuga pz', true, false],
+    ['35', '', 'Cigarro Suelto Benson', true, false],
+    ['1000', '', 'Aguacate kg', true, true],
+    ['1', '', 'Platano K', true, true],
+    ['mmc', '', 'Mantequilla Menonita cienes x kilo', true, true],
+    ['7501077509517', '', 'queso franja gounda  barra gde kg', true, true],
+    ['7503015205024', '459', 'queso laurel', true, true],
+    ['1995', '', 'CROQUETAS BALU ADULTO 20 KG.', true, true],
+    ['181', '', 'Tortillas Mazorquin', true, true],
+    ['9900175400005', '72', 'Agua de garrafon Ciel', true, true],
+    ['454', '', 'Granada Kg', false, true],
+    ['7506306203044', '', 'AXE KILO 150ml', false, false],
+    ['7501055302925', '', 'Coca cola pet 2L', false, false],
+  ];
+  const file = sicarFile(
+    rows.map(([c, alt, d, bulk]) => sicarRow(c, alt, d, '10.000000', { bulk })),
+  );
+  const parsed = parseCatalog(file);
+  a.deepEqual(
+    parsed.products.map((p) => [p.description, p.bulk]),
+    rows.map((r) => [r[2].replace(/\s+/g, ' '), r[4]]),
+  );
+  a.equal(parsed.unitFixes.length, 10);
+  a.deepEqual(
+    parsed.unitDoubts.map((i) => i.clave),
+    ['1995', '181', '9900175400005'],
+  );
+  // What was chosen by hand in Mostrador wins, and is no longer listed for review.
+  const chosen = parseCatalog(
+    file,
+    new Map([
+      ['181', false],
+      ['7501055302451', true],
+    ]),
+  );
+  a.equal(chosen.products.find((p) => p.clave === '181')!.bulk, false);
+  a.equal(chosen.products.find((p) => p.clave === '7501055302451')!.bulk, true);
+  a.equal(chosen.unitDoubts.length, 2);
+});
+
 test('catálogo SICAR: precios de mayoreo con impuestos, y se descartan los que no tienen sentido', () => {
   const tiers = (rows: string[], price = '20.000000', flags = {}) => {
     const parsed = parseCatalog(
@@ -276,6 +326,8 @@ test('importación: vista previa sin guardar, permisos, confirmación idempotent
     removed: 0,
     kept: 0,
     bulk: 1,
+    unit_fixed: 0,
+    unit_doubtful: 0,
     wholesale: 0,
     unpriced: 1,
     uneven: 0,

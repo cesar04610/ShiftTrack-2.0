@@ -7,6 +7,7 @@ import { identity } from './security.js';
 import { writeAudit } from './audit-detail.js';
 import { admin, context, hasColumn, transaction } from './db.js';
 import { stockOf } from './inventory.js';
+import { sicarUnit } from './sicar-unit.js';
 import { readXls, type XlsCell } from './xls.js';
 
 // Backup sales: the catalog exported from SICAR and the sales captured while SICAR is down.
@@ -125,7 +126,8 @@ export function publicPrice(base: bigint, vat: boolean, ieps: boolean) {
   return { cents: rounded, uneven: rounded % 50n !== 0n };
 }
 
-export function parseCatalog(file: Buffer) {
+// `choices` has the products whose piece or bulk was chosen by hand in Mostrador, by lower case clave.
+export function parseCatalog(file: Buffer, choices: ReadonlyMap<string, boolean> = new Map()) {
   const rows = readXls(file);
   const found: Partial<Record<Column, number>> = {};
   (rows[0] || []).forEach((cell, index) => {
@@ -149,6 +151,8 @@ export function parseCatalog(file: Buffer) {
     invalid: Issue[] = [],
     uneven: Issue[] = [],
     wholesaleIssues: Issue[] = [],
+    unitFixes: Issue[] = [],
+    unitDoubts: Issue[] = [],
     seen = new Set<string>();
   let unpriced = 0;
   const cell = (row: XlsCell[], key: Column) =>
@@ -188,8 +192,17 @@ export function parseCatalog(file: Buffer) {
           const value = text(cell(row, key));
           return /^sin definir$/i.test(value) ? '' : value.slice(0, 60);
         },
-        bulk = yes(cell(row, 'bulk')),
+        marked = yes(cell(row, 'bulk')),
+        choice = choices.get(clave.toLowerCase()),
+        unit = sicarUnit(marked, description, [clave, alternate]),
+        bulk = choice ?? unit.bulk,
         tiers: Wholesale = [];
+      const unitIssue = (message: string) => ({ row: index + 1, clave, description, message });
+      if (bulk !== marked)
+        unitFixes.push(unitIssue(bulk ? 'Quedará a granel' : 'Quedará por pieza'));
+      // A product without a price cannot be sold, so its unit does not matter yet.
+      else if (choice === undefined && unit.doubtful && price.cents > 0n)
+        unitDoubts.push(unitIssue('Quedará a granel'));
       for (const n of [2, 3, 4] as const) {
         const units = Number((micro(cell(row, `units${n}`)) ?? 0n) / 1000n),
           cents = Number(publicPrice(micro(cell(row, `price${n}`)) ?? 0n, vat, ieps).cents);
@@ -242,6 +255,8 @@ export function parseCatalog(file: Buffer) {
     invalid,
     uneven,
     wholesaleIssues,
+    unitFixes,
+    unitDoubts,
     unpriced,
     hasStock: found.stock !== undefined,
   };
@@ -310,7 +325,18 @@ sales.post(
     const withStock = input.stock === '1';
     assert(Buffer.isBuffer(req.body), 'INVALID_EXCEL', 'Selecciona el archivo .xls de SICAR.', 400);
     const hash = createHash('sha256').update(req.body).digest('hex');
-    const parsed = parseCatalog(req.body);
+    const choices = await transaction(
+      branch.id,
+      async (db) =>
+        new Map<string, boolean>(
+          (
+            await db.query(
+              'SELECT lower(clave) AS clave,bulk_choice FROM products WHERE bulk_choice IS NOT NULL',
+            )
+          ).rows.map((r) => [r.clave, r.bulk_choice]),
+        ),
+    );
+    const parsed = parseCatalog(req.body, choices);
     assert(
       !withStock || parsed.hasStock,
       'INVALID_HEADERS',
@@ -384,6 +410,8 @@ sales.post(
         kept,
         removed,
         bulk: parsed.products.filter((p) => p.bulk).length,
+        unit_fixed: parsed.unitFixes.length,
+        unit_doubtful: parsed.unitDoubts.length,
         wholesale: parsed.products.filter((p) => p.wholesale.length).length,
         unpriced: parsed.unpriced,
         uneven: parsed.uneven.length,
@@ -403,6 +431,9 @@ sales.post(
           invalid: parsed.invalid.slice(0, 100),
           uneven: parsed.uneven.slice(0, 100),
           wholesale_issues: parsed.wholesaleIssues.slice(0, 100),
+          // Longer than the others: a store has several hundred.
+          unit_fixes: parsed.unitFixes.slice(0, 2000),
+          unit_doubts: parsed.unitDoubts.slice(0, 2000),
           sample: parsed.products.slice(0, 8),
           preview_hash: hash,
         };

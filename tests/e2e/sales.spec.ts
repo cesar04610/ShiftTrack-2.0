@@ -42,7 +42,7 @@ test('ventas de respaldo: catálogo de SICAR, venta con teclado, cobro, venta si
     name: 'articulosExportados.xls',
     mimeType: 'application/vnd.ms-excel',
     buffer: sicarFile([
-      sicarRow('7501055302925', '', 'Coca cola pet 2L', '43.000000'),
+      sicarRow('7501055302925', '', 'Coca cola pet 2L', '43.000000', { bulk: true }),
       sicarRow('dt', '608890030475', 'Tamix Picositas', '3.703700', { ieps: true }),
       sicarRow('1000', '', 'Aguacate kg', '58.000000', { bulk: true }),
       sicarRow('500', '', 'Bolsa sin precio', '0.000000'),
@@ -52,6 +52,11 @@ test('ventas de respaldo: catálogo de SICAR, venta con teclado, cobro, venta si
   await dialog.getByRole('button', { name: 'Revisar archivo' }).click();
   await expect(dialog).toContainText('4 productos en el archivo: 4 nuevos');
   await expect(dialog).toContainText('1 no tienen precio');
+  // SICAR marks the soft drink as bulk; it is sold by piece.
+  await expect(dialog).toContainText('1 tienen en SICAR una marca de granel');
+  await dialog.getByText('Pieza o granel corregido').click();
+  await expect(dialog).toContainText('Quedará por pieza');
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
   await expect(dialog).toContainText('1 filas tienen errores y se omitirán');
   await dialog.getByRole('button', { name: 'Guardar catálogo de 4 productos' }).click();
   await expect(dialog.getByText('Catálogo guardado correctamente.')).toBeVisible();

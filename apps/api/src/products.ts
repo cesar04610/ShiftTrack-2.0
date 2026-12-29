@@ -271,16 +271,17 @@ products.post('/products/:id', async (req, res) => {
         `La clave ${p.clave} fue de «${withdrawn?.description}», un producto eliminado. Usa otra clave o da de alta esa.`,
         409,
       );
-      // SICAR keeps updating a product whose only change here is its category or department.
+      // SICAR keeps updating a product whose only change here is its category, its department or
+      // whether it is sold by piece or by weight, which is remembered apart (bulk_choice).
       const byHand = names.some(
         (name) =>
-          name !== 'category' && name !== 'department' && plain(old[name]) !== plain(p[name]),
+          !['category', 'department', 'bulk'].includes(name) && plain(old[name]) !== plain(p[name]),
       );
       const saved = (
         await db.query(
           `UPDATE products SET ${names.map((name, i) => `${name}=$${i + 2}`).join(',')},
              kept_claves=${byHand ? 'ARRAY(SELECT DISTINCT unnest(kept_claves||ARRAY[lower(clave),lower($2::text)]))' : 'kept_claves'},
-             updated_at=now()
+             ${old.bulk !== p.bulk ? `bulk_choice=${p.bulk},` : ''}updated_at=now()
            WHERE id=$1 RETURNING ${columns}`,
           [id, ...valuesOf(p)],
         )
