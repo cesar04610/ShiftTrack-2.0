@@ -182,6 +182,42 @@ test('la televisión se vincula con su código y solo ve su sucursal', async () 
   a.equal((await watch(`Screen ${token}`)).body.code, 'SCREEN_UNLINKED');
 });
 
+test('avisa de los pedidos nuevos solo con su número, hasta que se atienden', async () => {
+  const tv = await television();
+  const [{ id }] = (await mine()).screens;
+  let number = 0;
+  const order = async (at = branch, minutes = 0) =>
+    (
+      await db.query(
+        `INSERT INTO delivery_orders(branch_id,id,number,token_hash,courier_token,customer_name,phone,colony,street,house_number,payment,fee_cents,total_cents,created_at)
+         VALUES($1,$2,$3,$4,$5,'María Pérez','6140001000','Centro','Calle 5a','12','cash',0,1000,now()-make_interval(mins => $6)) RETURNING id`,
+        [at, randomUUID(), ++number, randomUUID(), randomUUID(), minutes],
+      )
+    ).rows[0].id;
+  const attended = await order();
+  await order();
+  await order(other);
+  await order(branch, 11);
+  const seen = async () => (await watch(tv.authorization)).body;
+  const first = await seen();
+  a.deepEqual(first.orders, [1, 2]);
+  a.doesNotMatch(JSON.stringify(first), /María|614000|Calle/);
+  await db.query("UPDATE delivery_orders SET status='preparing' WHERE id=$1", [attended]);
+  a.deepEqual((await seen()).orders, [2]);
+
+  const change = (body: object, who = admin) => call(`/promotions/screens/${id}`, who, body);
+  a.equal((await change({ orders: false }, employee)).status, 403);
+  a.equal((await change({ orders: false }, stranger)).status, 404);
+  a.equal((await change({ orders: false })).status, 200);
+  a.deepEqual((await seen()).orders, []);
+  a.equal((await seen()).test, null);
+  // The test works with the notices off and does not turn them on.
+  a.equal((await change({ test: true })).status, 200);
+  a.ok((await seen()).test);
+  a.deepEqual((await seen()).orders, []);
+  a.equal((await mine()).screens[0].orders, false);
+});
+
 test('un código vencido no vincula, y una sucursal eliminada apaga sus pantallas', async () => {
   const { code, token } = (await call('/screen/start', undefined, {})).body;
   await db.query(

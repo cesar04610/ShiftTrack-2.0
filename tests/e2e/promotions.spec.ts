@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 const password = 'ShiftTrack-demo-2026!';
 const api = process.env.E2E_API_URL || 'http://127.0.0.1:8080';
@@ -40,10 +40,71 @@ test('promociones: vincular la televisión, pasar las imágenes y cambiarlas des
   });
   await post('/users', { username, name: 'Jefa', role: 'admin', branch_id: branch.id, password });
 
+  const slug = `promos-${suffix}`;
+  const product = await post('/products', {
+    branch_id: branch.id,
+    operation_id: randomUUID(),
+    product: {
+      clave: '7501',
+      description: 'Cola lata',
+      price_cents: 1800,
+      cost_mills: 0,
+      bulk: false,
+      vat: false,
+      ieps: false,
+      pack_pieces: 1,
+      cost_per_pack: false,
+    },
+  });
+  await post('/orders/settings', {
+    branch_id: branch.id,
+    enabled: true,
+    slug,
+    phone: '6141234567',
+    colonies: [{ name: 'Centro', fee_cents: 0 }],
+    min_order_cents: 0,
+    opens: '00:00',
+    closes: '23:59',
+    weekdays: [0, 1, 2, 3, 4, 5, 6],
+    card: false,
+    excluded_words: '',
+    privacy_notice: 'Solo para entregar tu pedido.',
+  });
+  // What a customer sends from the store's page.
+  let customers = 0;
+  const place = async (customer_name: string) => {
+    await post(`/public/${slug}/orders`, {
+      token: randomBytes(32).toString('base64url'),
+      items: [{ product_id: product.id, quantity_milli: 1000 }],
+      total_cents: 1800,
+      customer_name,
+      phone: `614000${2000 + customers++}`,
+      colony: 'Centro',
+      street: 'Calle 5a',
+      house_number: '12',
+      reference: '',
+      note: '',
+      payment: 'cash',
+      pays_with_cents: null,
+    });
+    const { orders } = await (
+      await page.request.get(`${api}/api/v1/orders?branch_id=${branch.id}`, { headers })
+    ).json();
+    return orders.at(-1);
+  };
+
   // The television: its own browser, with a clock that runs faster than waiting for real.
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   const tv = await context.newPage();
   await tv.clock.install();
+  await tv.addInitScript(() => {
+    (window as any).notes = 0;
+    const start = OscillatorNode.prototype.start;
+    OscillatorNode.prototype.start = function (when) {
+      (window as any).notes++;
+      start.call(this, when);
+    };
+  });
   const failures: string[] = [];
   tv.on('pageerror', (e) => failures.push(e.message));
   await tv.goto('/tv');
@@ -86,12 +147,19 @@ test('promociones: vincular la televisión, pasar las imágenes y cambiarlas des
   const [snacks, soda] = list.promotions;
   expect([snacks.name, snacks.seconds, soda.name]).toEqual(['Botanas', 5, 'Refrescos']);
   const onScreen = tv.locator('#slides img.shown');
+  // Second by second: images load in real time, so a long jump could go past one.
+  const reach = async (image: string, seconds: number) => {
+    for (let i = 0; i < seconds; i++) {
+      if ((await onScreen.count()) && (await onScreen.getAttribute('src')) === image) return;
+      await tv.clock.runFor(1000);
+      await tv.waitForTimeout(60);
+    }
+    await expect(onScreen).toHaveAttribute('src', image);
+  };
   // It finds out by itself, without touching it.
-  await tv.clock.runFor(31_000);
-  await expect(onScreen).toHaveAttribute('src', snacks.image);
+  await reach(snacks.image, 15);
   await expect(tv.locator('#notice')).toBeEmpty();
-  await tv.clock.runFor(5100);
-  await expect(onScreen).toHaveAttribute('src', soda.image);
+  await reach(soda.image, 15);
   // What is painted, not only what is loaded: the red of the soda poster.
   await expect(onScreen).toHaveCSS('opacity', '1');
   const [red, green, blue] = await sharp(
@@ -102,23 +170,56 @@ test('promociones: vincular la televisión, pasar las imágenes y cambiarlas des
     .toBuffer();
   expect(red > 150 && green < 60 && blue < 60).toBe(true);
   await shot(tv, 'tv-promocion');
-  await tv.clock.runFor(10_100);
-  await expect(onScreen).toHaveAttribute('src', snacks.image);
+  await reach(snacks.image, 15);
   // Without Internet it goes on with what it has.
   await context.setOffline(true);
-  await tv.clock.runFor(5100);
-  await expect(onScreen).toHaveAttribute('src', soda.image);
+  await reach(soda.image, 15);
   await context.setOffline(false);
 
   await page.getByRole('button', { name: 'Eliminar Refrescos' }).click();
   await page.getByRole('button', { name: 'Eliminar', exact: true }).click();
   await expect(items).toHaveCount(1);
-  await tv.clock.runFor(36_000);
-  await expect(onScreen).toHaveAttribute('src', snacks.image);
+  await reach(snacks.image, 15);
   // Turned off and on: it does not ask for the code again.
   await tv.reload();
   await expect(onScreen).toHaveAttribute('src', snacks.image);
   await expect(page.locator('.ai-list li')).toContainText('Encendida');
+
+  // An online order: seen and heard over the promotion, only with its number.
+  const notice = tv.locator('#order'),
+    notes = () => tv.evaluate(() => (window as any).notes as number);
+  await page.getByRole('button', { name: 'Probar aviso' }).click();
+  await expect(page.getByText('El aviso de prueba aparece')).toBeVisible();
+  await tv.clock.runFor(11_000);
+  await expect(notice).toContainText('Aviso de prueba');
+  await tv.keyboard.press('Enter');
+  await expect(notice).not.toContainText('Sin sonido');
+  await expect.poll(notes).toBeGreaterThan(0);
+  await tv.clock.runFor(16_000);
+  await expect(notice).toBeEmpty();
+  const order = await place('María Pérez');
+  const quiet = await notes();
+  await tv.clock.runFor(11_000);
+  await expect(notice).toContainText('Pedido nuevo');
+  await expect(notice).toContainText(`#${order.number}`);
+  await expect(notice).not.toContainText('María');
+  await expect.poll(notes).toBeGreaterThan(quiet);
+  await expect(onScreen).toHaveAttribute('src', snacks.image);
+  await shot(tv, 'tv-pedido');
+  // Accepted in the store: it goes away.
+  await post(`/orders/${order.id}/status`, {
+    branch_id: branch.id,
+    from: 'new',
+    status: 'preparing',
+  });
+  await tv.clock.runFor(11_000);
+  await expect(notice).toBeEmpty();
+  // Nobody attends this one: it leaves by itself after a minute.
+  await place('Juan López');
+  await tv.clock.runFor(11_000);
+  await expect(notice).toContainText('Pedido nuevo');
+  await tv.clock.runFor(61_000);
+  await expect(notice).toBeEmpty();
 
   await page.getByRole('button', { name: 'Desvincular' }).click();
   await page

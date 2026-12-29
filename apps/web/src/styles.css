@@ -5931,3 +5931,24 @@ html.m-pos-page body {
 .screen-form label {
   flex: 1 1 180px;
 }
+.promotions .ai-list li {
+  flex-wrap: wrap;
+}
+.promotions .ai-list li > div:first-of-type {
+  flex: 1 1 140px;
+}
+.promotions .ai-list li > .screen-actions {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.screen-actions label {
+  flex-direction: row;
+  align-items: center;
+}
+.screen-actions input {
+  width: 18px;
+  height: 18px;
+}

@@ -1,10 +1,16 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowDown, ArrowUp, ImagePlus, Trash2, Tv, Unplug } from 'lucide-react';
+import { ArrowDown, ArrowUp, BellRing, ImagePlus, Trash2, Tv, Unplug } from 'lucide-react';
 import { request, uploadPromotion } from './api';
 import { shrink } from './SupplierTickets';
 
 type Promotion = { id: string; name: string; seconds: number; image: string };
-type Screen = { id: string; name: string; last_seen_at: string | null; online: boolean };
+type Screen = {
+  id: string;
+  name: string;
+  orders: boolean;
+  last_seen_at: string | null;
+  online: boolean;
+};
 const durations = [5, 8, 10, 15, 20, 30, 60];
 
 // Promociones: the images that the televisions of this branch show, and which televisions those are.
@@ -220,7 +226,9 @@ export default function Promotions({
           <h2>Televisiones</h2>
           <p>
             En la televisión abre <strong>{window.location.origin}/tv</strong> y escribe aquí el
-            código que muestra. Solo se hace una vez por televisión.
+            código que muestra. Solo se hace una vez por televisión. Con los avisos encendidos, cada
+            pedido en línea nuevo aparece con sonido y solo con su número, hasta que alguien lo
+            acepta o pasa un minuto.
           </p>
         </div>
         <form className="screen-form" onSubmit={(e) => void link(e)}>
@@ -262,13 +270,45 @@ export default function Promotions({
                     'Televisión desvinculada.',
                   )
                 ) : (
-                  <button
-                    className="secondary"
-                    disabled={!!busy}
-                    onClick={() => setConfirming(s.id)}
-                  >
-                    <Unplug size={15} /> Desvincular
-                  </button>
+                  <div className="screen-actions">
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={s.orders}
+                        disabled={!!busy}
+                        onChange={(e) => {
+                          const orders = e.target.checked;
+                          void act(() =>
+                            request(`/promotions/screens/${s.id}`, { branch_id: branchId, orders }),
+                          );
+                        }}
+                      />
+                      Avisos de pedidos
+                    </label>
+                    <button
+                      className="secondary"
+                      disabled={!!busy || !s.online}
+                      onClick={() =>
+                        void act(
+                          () =>
+                            request(`/promotions/screens/${s.id}`, {
+                              branch_id: branchId,
+                              test: true,
+                            }),
+                          'El aviso de prueba aparece en la televisión en unos segundos.',
+                        )
+                      }
+                    >
+                      <BellRing size={15} /> Probar aviso
+                    </button>
+                    <button
+                      className="secondary"
+                      disabled={!!busy}
+                      onClick={() => setConfirming(s.id)}
+                    >
+                      <Unplug size={15} /> Desvincular
+                    </button>
+                  </div>
                 )}
               </li>
             ))}

@@ -19,6 +19,9 @@ CREATE TABLE promotion_screens(
  created_by uuid NOT NULL REFERENCES users(id),
  created_at timestamptz NOT NULL DEFAULT now(),
  last_seen_at timestamptz,
+ -- Si avisa de los pedidos en línea nuevos, y cuándo se pidió probar el aviso.
+ orders boolean NOT NULL DEFAULT true,
+ test_at timestamptz,
  PRIMARY KEY(branch_id,id),
  UNIQUE(branch_id,token_hash)
 );

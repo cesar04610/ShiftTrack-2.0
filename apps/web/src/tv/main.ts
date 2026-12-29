@@ -6,10 +6,14 @@ import './tv.css';
 type Slide = { id: string; image: string; seconds: number };
 type Link = { branch: string; token: string };
 const KEY = 'mostrador-tv',
-  CHECK = 30_000,
+  CHECK = 10_000,
+  // How long the notice of an order stays if nobody attends it, and how often it sounds.
+  NOTICE = 60_000,
+  SOUND = 10_000,
   RELOAD = 12 * 3600_000;
 const slides = document.getElementById('slides')!,
-  notice = document.getElementById('notice')!;
+  notice = document.getElementById('notice')!,
+  order = document.getElementById('order')!;
 const started = Date.now();
 
 function say(title = '', text = '', code = '') {
@@ -100,6 +104,83 @@ function advance() {
   back.src = next.image;
 }
 
+// New online orders, over the promotions and with a sound. The key is the number of the order, or
+// the moment of a test asked from Mostrador.
+let waiting: string[] = [],
+  sounded = 0;
+const until = new Map<string, number>();
+let audio: AudioContext | undefined;
+// Browsers keep a page silent until someone touches it. A kiosk application can allow it (in Fully
+// Kiosk, «Autoplay Audio»); otherwise one press of the remote control is enough.
+const canSound = () => !!audio && audio.state === 'running';
+function openAudio() {
+  try {
+    if (!audio) audio = new AudioContext();
+    if (!canSound()) audio.resume().then(showOrders, () => {});
+  } catch {
+    /* Without sound the notice is still seen. */
+  }
+}
+for (const type of ['keydown', 'pointerdown']) window.addEventListener(type, openAudio);
+function chime() {
+  openAudio();
+  if (!canSound()) return;
+  sounded = Date.now();
+  // Three notes, twice: longer than the one of the registers, to be heard from afar.
+  [659, 880, 1175, 659, 880, 1175].forEach((pitch, i) => {
+    const at = audio!.currentTime + i * 0.25 + (i > 2 ? 0.35 : 0),
+      tone = audio!.createOscillator(),
+      volume = audio!.createGain();
+    tone.type = 'triangle';
+    tone.frequency.value = pitch;
+    volume.gain.setValueAtTime(0.0001, at);
+    volume.gain.exponentialRampToValueAtTime(0.8, at + 0.02);
+    volume.gain.exponentialRampToValueAtTime(0.0001, at + 0.6);
+    tone.connect(volume).connect(audio!.destination);
+    tone.start(at);
+    tone.stop(at + 0.62);
+  });
+}
+function setWaiting(numbers: number[], test: string | null) {
+  const before = waiting;
+  waiting = numbers.map((n) => `#${n}`).concat(test || []);
+  until.forEach((_, key) => {
+    if (!waiting.includes(key)) until.delete(key);
+  });
+  for (const key of waiting)
+    if (!until.has(key)) until.set(key, Date.now() + (key === test ? 15_000 : NOTICE));
+  // A new one sounds at once.
+  if (waiting.some((key) => !before.includes(key))) sounded = 0;
+  showOrders();
+}
+let drawn = '';
+function showOrders() {
+  const active = waiting.filter((key) => until.get(key)! > Date.now()),
+    numbers = active.filter((key) => key[0] === '#');
+  if (active.length && Date.now() - sounded >= SOUND) chime();
+  const next = active.length ? `${active.join(' ')}|${canSound()}` : '';
+  if (next === drawn) return;
+  drawn = next;
+  order.textContent = '';
+  if (!active.length) return;
+  const card = order.appendChild(document.createElement('div'));
+  const add = (tag: string, text: string) => {
+    const e = card.appendChild(document.createElement(tag));
+    e.textContent = text;
+    return e;
+  };
+  add(
+    'h1',
+    !numbers.length ? 'Aviso de prueba' : numbers.length > 1 ? 'Pedidos nuevos' : 'Pedido nuevo',
+  );
+  if (numbers.length > 6) add('strong', String(numbers.length));
+  else if (numbers.length)
+    add('strong', numbers.join('  ')).className = numbers.length > 1 ? 'many' : '';
+  if (!canSound()) add('p', 'Sin sonido: presiona OK en el control de la televisión.');
+}
+openAudio();
+setInterval(showOrders, 1000);
+
 async function pair() {
   say('Pantalla de promociones', 'Conectando…');
   const { code, token } = await ask('/start', {});
@@ -123,6 +204,7 @@ async function pair() {
 async function update({ branch, token }: Link) {
   const answer = await ask(`/promotions?branch_id=${branch}`, undefined, token);
   playing = answer.promotions;
+  setWaiting(answer.orders, answer.test);
   if (!playing.length)
     say(answer.branch, 'Todavía no hay promociones. Agrégalas en Mostrador, en Promociones.');
   // The one on screen finishes its time; if it was removed, the next one enters now.
@@ -142,6 +224,7 @@ async function run() {
       if (e instanceof Refused) {
         keep(null);
         playing = [];
+        setWaiting([], null);
         advance();
         continue;
       }

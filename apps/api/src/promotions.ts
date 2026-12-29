@@ -45,7 +45,7 @@ promotions.get('/promotions', async (req, res) => {
       promotions: await list(db, branch.id),
       screens: (
         await db.query(
-          `SELECT id,name,last_seen_at,coalesce(last_seen_at>now()-interval '3 minutes',false) AS online
+          `SELECT id,name,orders,last_seen_at,coalesce(last_seen_at>now()-interval '3 minutes',false) AS online
            FROM promotion_screens ORDER BY name,created_at`,
         )
       ).rows,
@@ -172,6 +172,34 @@ promotions.post(
     res.status(201).json({ ok: true });
   },
 );
+// Turns the notices of new orders on or off in one television, or makes it show one as a test.
+promotions.post('/promotions/screens/:id', async (req, res) => {
+  const input = z
+    .object({
+      branch_id: z.string().optional(),
+      orders: z.boolean().optional(),
+      test: z.literal(true).optional(),
+    })
+    .strict()
+    .parse(req.body);
+  const { user, branch } = await manager(req, input.branch_id);
+  await transaction(branch.id, async (db) => {
+    const screen = (
+      await db.query(
+        `UPDATE promotion_screens SET orders=coalesce($2,orders),
+           test_at=CASE WHEN $3 THEN now() ELSE test_at END WHERE id=$1 RETURNING name`,
+        [z.uuid().parse(req.params.id), input.orders ?? null, !!input.test],
+      )
+    ).rows[0];
+    assert(screen, 'NOT_FOUND', 'Esa televisión ya no está vinculada.', 404);
+    if (input.orders !== undefined)
+      await writeAudit(db, branch.id, user.id, 'promotion.screen.orders', {
+        name: screen.name,
+        orders: input.orders,
+      });
+  });
+  res.json({ ok: true });
+});
 promotions.post('/promotions/screens/:id/delete', async (req, res) => {
   const input = z.object({ branch_id: z.string().optional() }).strict().parse(req.body);
   const { user, branch } = await manager(req, input.branch_id);
@@ -278,7 +306,8 @@ promotionScreens.get('/promotions', async (req, res) => {
     await transaction(branch, async (db) => {
       const screen = (
         await db.query(
-          `SELECT s.id,b.name AS branch,coalesce(s.last_seen_at<now()-interval '1 minute',true) AS stale
+          `SELECT s.id,s.orders,b.name AS branch,
+             CASE WHEN s.test_at>now()-interval '1 minute' THEN s.test_at::text END AS test,coalesce(s.last_seen_at<now()-interval '1 minute',true) AS stale
            FROM promotion_screens s JOIN branches b ON b.id=s.branch_id AND b.active
            WHERE s.token_hash=$1`,
           [digest(token)],
@@ -287,7 +316,22 @@ promotionScreens.get('/promotions', async (req, res) => {
       if (!screen) throw unlinked();
       if (screen.stale)
         await db.query('UPDATE promotion_screens SET last_seen_at=now() WHERE id=$1', [screen.id]);
-      return { branch: screen.branch, promotions: await list(db, branch) };
+      // Customers see this screen: of an order only its number leaves the server. It is shown until
+      // someone in the store accepts or rejects it; an old one is not announced when turning on.
+      const orders = screen.orders
+        ? (
+            await db.query(
+              `SELECT number FROM delivery_orders
+               WHERE status='new' AND created_at>now()-interval '10 minutes' ORDER BY number`,
+            )
+          ).rows.map((o) => o.number)
+        : [];
+      return {
+        branch: screen.branch,
+        promotions: await list(db, branch),
+        orders,
+        test: screen.test,
+      };
     }),
   );
 });

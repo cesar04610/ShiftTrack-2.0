@@ -30,7 +30,7 @@ Recoger en la tienda (migración 037) y las respuestas del asistente están publ
 
 El pago en línea con Clip (migración 038, `apps/api/src/clip.ts`) está publicado y apagado: necesita las claves reales de Clip y activarlo en cada sucursal. Se probó en el servidor y en Chromium contra un Clip simulado; **falta hacer un primer cobro pequeño con la cuenta real de Clip**. La documentación de Clip no se pudo abrir desde el entorno de desarrollo: los campos de `/v2/checkout`, los estados y el vencimiento (`expires_at`) se tomaron de integraciones públicas y hay que confirmarlos. Las devoluciones se hacen a mano en Clip.
 
-La pantalla de promociones (migración 040) se probó en el servidor y en Chromium, con una televisión simulada: vincular, pasar las imágenes, cambiarlas, seguir sin Internet y desvincular. Falta probarla en una televisión, un Fire TV Stick o un Chromecast reales, y dejarla encendida días seguidos.
+La pantalla de promociones (migración 040) se probó en el servidor y en Chromium, con una televisión simulada: vincular, pasar las imágenes, cambiarlas, seguir sin Internet, avisar de un pedido y desvincular. Falta probarla en una televisión, un Fire TV Stick o un Chromecast reales, con su sonido, y dejarla encendida días seguidos.
 
 El asistente de voz de los pedidos está construido y apagado hasta configurar `OPENAI_API_KEY`. Se probó con respuestas simuladas de la IA y con un micrófono simulado en Chromium; falta probarlo con el servicio real, voces de clientes, ruido y teléfonos reales (Android y iPhone).
 

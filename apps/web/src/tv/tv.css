@@ -54,3 +54,55 @@ body {
   line-height: 1.2;
   letter-spacing: 0.08em;
 }
+#order {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  background: rgba(0, 0, 0, 0.72);
+}
+#order:empty {
+  display: none;
+}
+#order div {
+  background: #fff;
+  color: #065f46;
+  border: 1.2vw solid #10b981;
+  border-radius: 3vw;
+  padding: 3vw 6vw;
+  max-width: 80vw;
+  box-sizing: border-box;
+  animation: arrive 0.5s ease-out;
+}
+#order h1 {
+  font-size: 5vw;
+  margin: 0;
+}
+#order strong {
+  display: block;
+  font-size: 13vw;
+  line-height: 1.15;
+}
+#order strong.many {
+  font-size: 7vw;
+}
+#order p {
+  font-size: 1.6vw;
+  margin: 2vw 0 0;
+}
+@keyframes arrive {
+  from {
+    transform: scale(0.8);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}

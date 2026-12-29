@@ -151,7 +151,11 @@ Rechazos, cancelaciones y entregas fallidas que marca la tienda, cambios de prod
 
 **Vincular una televisión.** En el navegador de la televisión, o en un Fire TV Stick o Chromecast con una aplicación de quiosco como Fully Kiosk Browser, se abre `/tv` en la dirección de Mostrador. Aparece un código de seis números, válido 15 minutos y para una sola televisión, que el administrador escribe en **Promociones › Televisiones**. La televisión lo recuerda al apagarse y **Desvincular** la deja otra vez con un código. La lista indica si cada una está encendida.
 
-**Cambios y conexión.** La televisión pregunta cada 30 segundos y toma los cambios sola. Si se va Internet sigue pasando las imágenes que ya descargó, pero para encenderla necesita conexión. La página no usa cuenta ni contraseña: su llave solo permite leer las promociones de esa sucursal. Las imágenes tienen una dirección aleatoria que se puede abrir sin cuenta, como las fotos de productos; no conviene subir nada privado. No se incluyen en los respaldos de Google Drive.
+**Cambios y conexión.** La televisión pregunta cada 10 segundos y toma los cambios sola. Si se va Internet sigue pasando las imágenes que ya descargó, pero para encenderla necesita conexión.
+
+**Avisos de pedidos.** Cuando entra un pedido en línea de la sucursal, a domicilio o para recoger, aparece encima de la promoción un aviso grande con sonido, que se repite cada 10 segundos. Se quita cuando alguien acepta o rechaza el pedido en **Pedidos**, o solo después de un minuto. Como la ven los clientes, solo muestra el número del pedido. Un pedido de más de 10 minutos no se anuncia al encender la televisión. En **Promociones › Televisiones** se apagan los avisos de cada una y **Probar aviso** muestra uno sin hacer un pedido. Los navegadores no dejan sonar una página que nadie ha tocado: en Fully Kiosk Browser hay que permitir la reproducción automática de audio; si no, el aviso pide presionar OK en el control una vez por encendido. El aviso con sonido de las cajas sigue igual.
+
+**Privacidad.** La página no usa cuenta ni contraseña: su llave solo permite leer las promociones y los números de los pedidos nuevos de esa sucursal. Las imágenes tienen una dirección aleatoria que se puede abrir sin cuenta, como las fotos de productos; no conviene subir nada privado. No se incluyen en los respaldos de Google Drive.
 
 ## Inventario (diciembre 2026)
 

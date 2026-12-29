@@ -241,6 +241,10 @@ function describe(e: any, k: Lookups, zone: string): DetailLine[] {
     case 'promotion.order':
       add('Orden nuevo', p.names);
       break;
+    case 'promotion.screen.orders':
+      add('Televisión', p.name);
+      add('Avisos de pedidos', p.orders ? 'Encendidos' : 'Apagados');
+      break;
     case 'promotion.screen.link':
     case 'promotion.screen.unlink':
       add('Televisión', p.name);
