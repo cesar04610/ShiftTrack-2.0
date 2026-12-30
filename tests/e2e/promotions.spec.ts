@@ -290,6 +290,11 @@ test('un video se descarga una sola vez y se reproduce guardado, también al vol
     },
     await poster('Botanas', 'BOTANAS $20', '#1d4ed8'),
   ]);
+  // The notice says why, if it could not be uploaded.
+  await expect(page.locator('.notice', { has: page.getByLabel('Cerrar aviso') })).toContainText(
+    'Se agregaron 2 promociones.',
+    { timeout: 30_000 },
+  );
   const items = page.locator('.promotion-list li');
   await expect(items).toHaveCount(2);
   await expect(items.first()).toContainText('Video · 3 segundos');
