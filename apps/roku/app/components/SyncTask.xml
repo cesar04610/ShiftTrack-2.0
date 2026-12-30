@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Links the television with its branch and asks for the list every 10 seconds. -->
+<component name="SyncTask" extends="Task">
+  <interface>
+    <field id="server" type="string" />
+    <!-- Text of the whole screen while there is nothing to play: title, code, text. -->
+    <field id="notice" type="assocarray" alwaysNotify="true" />
+    <!-- What the server answered: branch, promotions, orders, test. -->
+    <field id="answer" type="assocarray" alwaysNotify="true" />
+  </interface>
+  <script type="text/brightscript" uri="SyncTask.brs" />
+</component>

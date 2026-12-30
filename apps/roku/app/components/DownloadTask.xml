@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Keeps in the television one copy of each image and video of the list. -->
+<component name="DownloadTask" extends="Task">
+  <interface>
+    <field id="server" type="string" />
+    <field id="wanted" type="array" />
+    <!-- id of the promotion: path of its copy, only of the complete ones. -->
+    <field id="ready" type="assocarray" alwaysNotify="true" />
+  </interface>
+  <script type="text/brightscript" uri="DownloadTask.brs" />
+</component>

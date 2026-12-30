@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- From back to front: video, images A and B, text of the whole screen, notice of an order. -->
+<component name="MainScene" extends="Scene">
+  <interface>
+    <field id="server" type="string" onChange="start" />
+  </interface>
+  <script type="text/brightscript" uri="MainScene.brs" />
+  <children>
+    <Rectangle width="1920" height="1080" color="0x000000FF" />
+    <Video id="video" width="1920" height="1080" enableUI="false" enableTrickPlay="false" mute="true" visible="false" />
+    <Group id="slideA" opacity="0">
+      <Rectangle width="1920" height="1080" color="0x000000FF" />
+      <Poster id="posterA" width="1920" height="1080" loadDisplayMode="scaleToFit" />
+    </Group>
+    <Group id="slideB" opacity="0">
+      <Rectangle width="1920" height="1080" color="0x000000FF" />
+      <Poster id="posterB" width="1920" height="1080" loadDisplayMode="scaleToFit" />
+    </Group>
+    <Group id="notice" visible="false">
+      <Poster width="1920" height="1080" uri="pkg:/images/fondo.png" />
+      <Label id="noticeTitle" translation="[160,270]" width="1600" horizAlign="center" color="0xFFFFFFFF" font="font:LargeBoldSystemFont" />
+      <Label id="noticeCode" translation="[160,390]" width="1600" height="270" horizAlign="center" vertAlign="center" color="0xFFFFFFFF" font="font:LargeBoldSystemFont" />
+      <Label id="noticeText" translation="[260,700]" width="1400" horizAlign="center" wrap="true" lineSpacing="12" color="0xD1D5DBFF" font="font:MediumSystemFont" />
+    </Group>
+    <Group id="order" visible="false">
+      <Rectangle width="1920" height="1080" color="0x000000B8" />
+      <Group id="card" translation="[960,540]">
+        <Poster translation="[-860,-430]" width="1720" height="860" uri="pkg:/images/tarjeta.png" />
+        <Label id="orderTitle" translation="[-800,-350]" width="1600" horizAlign="center" color="0x065F46FF" font="font:LargeBoldSystemFont" />
+        <Label id="orderNumber" translation="[-800,-190]" width="1600" height="540" horizAlign="center" vertAlign="center" color="0x065F46FF" font="font:LargeBoldSystemFont" />
+      </Group>
+    </Group>
+    <SoundEffect id="chime" uri="pkg:/sounds/pedido.wav" volume="100" />
+    <Animation id="fadeA" duration="0.8" easeFunction="linear">
+      <FloatFieldInterpolator id="valuesA" key="[0,1]" keyValue="[0,1]" fieldToInterp="slideA.opacity" />
+    </Animation>
+    <Animation id="fadeB" duration="0.8" easeFunction="linear">
+      <FloatFieldInterpolator id="valuesB" key="[0,1]" keyValue="[0,1]" fieldToInterp="slideB.opacity" />
+    </Animation>
+    <Animation id="arrive" duration="0.5" easeFunction="outCubic">
+      <Vector2DFieldInterpolator key="[0,1]" keyValue="[[0.8,0.8],[1,1]]" fieldToInterp="card.scale" />
+    </Animation>
+    <Timer id="turn" />
+    <Timer id="settle" duration="1" />
+    <Timer id="second" duration="1" repeat="true" />
+  </children>
+</component>
