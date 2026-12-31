@@ -25,4 +25,6 @@ jobs:
       - run: npm run contracts && git diff --exit-code docs/openapi.json
       - run: npm run db:migrate && npm run db:seed && npm run build:local
       - run: npx playwright install --with-deps chromium
+      # El Chromium que ya trae la máquina no reproduce videos H.264; las televisiones y Chrome, sí.
+      - run: echo "CHROMIUM_PATH=$(node -p "require('@playwright/test').chromium.executablePath()")" >> "$GITHUB_ENV"
       - run: npm test && bash scripts/ci-e2e.sh
