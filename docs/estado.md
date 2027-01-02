@@ -32,7 +32,7 @@ El pago en línea con Clip (migración 038, `apps/api/src/clip.ts`) está public
 
 La pantalla de promociones (migración 040) se probó en el servidor y en Chromium, con una televisión simulada: vincular, pasar las imágenes, cambiarlas, seguir sin Internet, avisar de un pedido, reproducir un video MP4 guardado y desvincular. Falta probarla en una televisión, un Fire TV Stick o un Chromecast reales, con su sonido, y dejarla encendida días seguidos.
 
-El asistente de voz de los pedidos está construido y apagado hasta configurar `OPENAI_API_KEY`. Se probó con respuestas simuladas de la IA y con un micrófono simulado en Chromium; falta probarlo con el servicio real, voces de clientes, ruido y teléfonos reales (Android y iPhone).
+El asistente de voz de los pedidos usa Google Gemini y se enciende con `GEMINI_API_KEY`. Con OpenAI, el servicio anterior, ya contestaba en Android y iPhone. El cambio a Google se probó solo con respuestas simuladas; falta probarlo con la clave real, voces de clientes y ambos teléfonos.
 
 Los respaldos en Google Drive (migración 033) están construidos y apagados hasta configurar el permiso de Google (ver [Railway](railway.md#respaldos)). Se probaron contra un Google simulado y con una restauración completa en una base local vacía, comparada tabla por tabla; falta probarlos con una cuenta real de Google y ensayar la recuperación de un respaldo de producción. Incluyen las fotos de productos (migración 035); no las de tareas ni tickets.
 

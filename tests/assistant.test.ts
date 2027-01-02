@@ -21,32 +21,33 @@ const asked: any[] = [];
 const fake = createServer(async (req, res) => {
   const parts: Buffer[] = [];
   for await (const p of req) parts.push(p as Buffer);
-  const raw = Buffer.concat(parts);
+  const body = JSON.parse(Buffer.concat(parts).toString());
   res.setHeader('Content-Type', 'application/json');
-  if (req.url!.endsWith('/audio/transcriptions')) {
-    asked.push(raw.toString('latin1'));
-    return res.end(JSON.stringify({ text: ' dos litros de leche ' }));
-  }
-  const body = JSON.parse(raw.toString());
+  a.equal(req.url, '/v1beta/interactions');
+  a.equal(req.headers['x-goog-api-key'], 'clave-de-prueba');
   asked.push(body);
+  if (body.model === 'gemini-transcribe-1')
+    return res.end(
+      JSON.stringify({ status: 'completed', steps: [output(' dos litros de leche ')] }),
+    );
   const step = steps.shift();
-  // El servicio real rechaza los campos que el SDK agrega al interpretar una respuesta.
-  if (!step || /"parsed(_arguments)?":/.test(JSON.stringify(body.input))) {
+  if (!step) {
     res.statusCode = 400;
-    return res.end(JSON.stringify({ error: { message: 'sin respuesta' } }));
+    return res.end(JSON.stringify({ error: { code: 400, status: 'INVALID_ARGUMENT' } }));
   }
+  const answer = step(body) as { type: string };
   res.end(
     JSON.stringify({
-      id: 'resp_1',
-      object: 'response',
-      status: 'completed',
-      output: [step(body)],
+      id: 'v1_1',
+      status: answer.type === 'function_call' ? 'requires_action' : 'completed',
+      steps: [{ type: 'thought', signature: 'firma' }, answer],
     }),
   );
 });
+const output = (text: string) => ({ type: 'model_output', content: [{ type: 'text', text }] });
 await new Promise<void>((r) => fake.listen(0, '127.0.0.1', r));
-process.env.OPENAI_API_KEY = 'clave-de-prueba';
-process.env.OPENAI_BASE_URL = `http://127.0.0.1:${(fake.address() as any).port}/v1`;
+process.env.GEMINI_API_KEY = 'clave-de-prueba';
+process.env.GEMINI_BASE_URL = `http://127.0.0.1:${(fake.address() as any).port}`;
 process.env.ASSISTANT_DAILY_LIMIT = '20';
 const { app } = await import('../apps/api/src/server.js');
 const { pool } = await import('../apps/api/src/db.js');
@@ -54,13 +55,7 @@ const { spend, quantityOf } = await import('../apps/api/src/assistant.js');
 
 const say = (words: object): object => {
   const answer = { pays_with: null, pickup: null, ...words };
-  return {
-    type: 'message',
-    id: 'msg_1',
-    role: 'assistant',
-    status: 'completed',
-    content: [{ type: 'output_text', text: JSON.stringify(answer), annotations: [] }],
-  };
+  return output(JSON.stringify(answer));
 };
 // La clave que el servidor le puso a un producto en lo último que le mandó al modelo.
 const ref = (body: any, name: string) =>
@@ -146,7 +141,7 @@ test('leche, frijol y tortillas: agrega todo y pregunta solo por la leche', asyn
   a.ok(r.body.seen.includes(ids.lala));
   const sent = asked.at(-1);
   a.equal(sent.store, false);
-  a.equal(sent.model, 'gpt-6-luna');
+  a.equal(sent.model, 'gemini-3.5-flash-lite');
 
   // «Mejor la Lala»: cambia una por otra, con lo que ya estaba en el pedido.
   steps = [
@@ -183,15 +178,16 @@ test('busca con otra palabra y corrige lo que no se puede antes de contestar', a
     () => ({
       type: 'function_call',
       id: 'fc_1',
-      call_id: 'call_1',
       name: 'buscar_productos',
-      arguments: JSON.stringify({ searches: ['jamon', 'cerveza'] }),
+      arguments: { searches: ['jamon', 'cerveza'] },
     }),
     (b) => {
-      const output = b.input.at(-1);
-      a.equal(output.type, 'function_call_output');
+      const found = b.input.at(-1);
+      a.deepEqual([found.type, found.call_id], ['function_result', 'fc_1']);
+      // El razonamiento regresa con su firma, como lo pide Google.
+      a.deepEqual(b.input.at(-3), { type: 'thought', signature: 'firma' });
       // Lo restringido no existe para el asistente.
-      a.match(output.output, /«cerveza»:\nsin resultados/);
+      a.match(found.result[0].text, /«cerveza»:\nsin resultados/);
       return say({
         changes: [
           { ref: ref(b, 'JAMON'), quantity: 1, unit: 'pieza' },
@@ -202,7 +198,7 @@ test('busca con otra palabra y corrige lo que no se puede antes de contestar', a
       });
     },
     (b) => {
-      a.match(b.input.at(-1).content, /se vende por kilo.*p99: esa clave no existe/);
+      a.match(b.input.at(-1).content[0].text, /se vende por kilo.*p99: esa clave no existe/);
       return say({
         changes: [{ ref: ref(b, 'JAMON'), quantity: 20, unit: 'pesos' }],
         reply: 'Te agregué veinte pesos de jamón.',
@@ -223,7 +219,7 @@ test('conoce los datos de la tienda que ya están en su configuración', async (
     steps = [() => say({ changes: [], reply: 'Sí, al recibir tu pedido.', complete: false })];
     const r = await talk('¿puedo pagar en efectivo?');
     a.deepEqual([r.status, r.body.changes], [200, []]);
-    return asked.at(-1).input.at(-1).content.split('</tienda>')[0];
+    return asked.at(-1).input.at(-1).content[0].text.split('</tienda>')[0];
   };
   const set = (values: string) =>
     db.query(`UPDATE delivery_settings SET ${values} WHERE branch_id=$1`, [branch]);
@@ -261,7 +257,7 @@ test('conoce los datos de la tienda que ya están en su configuración', async (
   a.match(online, /Pago en línea: sí, con tarjeta y sin comisión/);
   a.match(online, /ya pagó en línea se cancela solo llamando a la tienda/);
   a.match(online, /Si no pasa ese día y no lo ha pagado/);
-  a.match(asked.at(-1).instructions, /Nunca pidas ni aceptes .* tarjeta/);
+  a.match(asked.at(-1).system_instruction, /Nunca pidas ni aceptes .* tarjeta/);
 });
 
 test('anota el billete con que van a pagar y descarta lo que no puede ser', async () => {
@@ -307,7 +303,15 @@ test('cantidades: por pieza, por kilo, por dinero y sin pasar de lo que hay', ()
 test('la grabación se vuelve texto y solo acepta audio', async () => {
   const r = await post('/assistant/voice', new Blob([new Uint8Array(500)]), 'audio/webm');
   a.deepEqual([r.status, r.body.text], [200, 'dos litros de leche']);
-  a.match(asked.at(-1), /gpt-transcribe/);
+  a.deepEqual(asked.at(-1).input[0], {
+    type: 'audio',
+    data: Buffer.alloc(500).toString('base64'),
+    mime_type: 'audio/webm',
+  });
+  a.equal(asked.at(-1).store, false);
+  // Así graba un iPhone.
+  await post('/assistant/voice', new Blob([new Uint8Array(500)]), 'audio/mp4');
+  a.equal(asked.at(-1).input[0].mime_type, 'audio/m4a');
   a.equal((await post('/assistant/voice', { x: 1 })).status, 400);
 });
 

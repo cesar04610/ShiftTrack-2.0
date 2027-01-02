@@ -1424,7 +1424,7 @@ delivery.post('/orders/block', async (req, res) => {
 });
 
 const DEFAULT_PRIVACY =
-  'Usamos tu nombre, teléfono, dirección y, si la compartes, tu ubicación solo para preparar, entregar y cobrar tu pedido, y para comunicarnos contigo sobre él. No los compartimos con nadie más. Si usas el asistente de voz, lo que dices sobre tu compra se procesa con un servicio de inteligencia artificial, sin tu nombre, teléfono ni dirección. Si pagas en línea, escribes tu tarjeta en la página de Clip: la tienda no la ve ni la guarda. Para consultar, corregir o eliminar tus datos, comunícate con la tienda.';
+  'Usamos tu nombre, teléfono, dirección y, si la compartes, tu ubicación solo para preparar, entregar y cobrar tu pedido, y para comunicarnos contigo sobre él. No los compartimos con nadie más. Si usas el asistente de voz, lo que dices sobre tu compra se procesa con la inteligencia artificial de Google, sin tu nombre, teléfono ni dirección. Si pagas en línea, escribes tu tarjeta en la página de Clip: la tienda no la ve ni la guarda. Para consultar, corregir o eliminar tus datos, comunícate con la tienda.';
 delivery.get('/orders/settings', async (req, res) => {
   const user = await identity(req.headers.authorization);
   admin(user);

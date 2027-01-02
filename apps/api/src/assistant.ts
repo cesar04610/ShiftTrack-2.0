@@ -1,5 +1,3 @@
-import OpenAI, { toFile } from 'openai';
-import { zodTextFormat } from 'openai/helpers/zod';
 import { z } from 'zod';
 import { AppError } from '../../../packages/domain/index.js';
 import type { Offer } from './delivery.js';
@@ -7,8 +5,8 @@ import type { Offer } from './delivery.js';
 // The assistant of the online store: the customer talks and it fills the cart. The model only
 // chooses among products that the server looked up, and every quantity is checked here again, so
 // it can neither invent a product or a price nor promise more than there is.
-export const ASSISTANT_MODEL = 'gpt-6-luna';
-export const VOICE_MODEL = 'gpt-transcribe';
+export const ASSISTANT_MODEL = 'gemini-3.5-flash-lite';
+export const VOICE_MODEL = 'gemini-transcribe-1';
 const MAX_ROUNDS = 4;
 export type Found = Offer & { sold: number };
 export type Group = { text: string; products: Found[] };
@@ -30,13 +28,13 @@ const answerSchema = z.object({
   // Comes for the order, or wants it delivered; null when they did not say.
   pickup: z.boolean().nullable(),
 });
+const { $schema: _, ...answerFormat } = z.toJSONSchema(answerSchema);
 const searchSchema = z.object({ searches: z.array(z.string()) });
-const searchTool: OpenAI.Responses.FunctionTool = {
+const searchTool = {
   type: 'function',
   name: 'buscar_productos',
   description:
     'Busca productos en el catálogo de la tienda. Úsala cuando lo que pide el cliente no está en los resultados que ya tienes: prueba con otro nombre, la marca o una palabra más general.',
-  strict: true,
   parameters: {
     type: 'object',
     properties: {
@@ -47,7 +45,6 @@ const searchTool: OpenAI.Responses.FunctionTool = {
       },
     },
     required: ['searches'],
-    additionalProperties: false,
   },
 };
 const SYSTEM = `Atiendes por voz los pedidos en línea de una tienda de abarrotes en México, a domicilio o para recoger en la tienda. Platicas con el cliente, buscas lo que pide y lo agregas a su pedido.
@@ -97,9 +94,7 @@ const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const amount = (milli: number, bulk: boolean) =>
   bulk ? `${milli / 1000} kg` : `${milli / 1000} ${milli === 1000 ? 'pieza' : 'piezas'}`;
 
-export const assistantOn = () => !!process.env.OPENAI_API_KEY;
-let client: OpenAI | undefined;
-const openai = () => (client ??= new OpenAI({ timeout: 12_000, maxRetries: 1 }));
+export const assistantOn = () => !!process.env.GEMINI_API_KEY;
 const unavailable = () =>
   new AppError('ASSISTANT_UNAVAILABLE', 'El asistente no está disponible por ahora.', 503);
 
@@ -118,23 +113,66 @@ export function spend(branch: string, what: 'reply' | 'voice', now = new Date())
 }
 // Never the words of the customer, only what failed.
 const report = (what: string, e: unknown) =>
-  console.error(
-    `${what}:`,
-    e instanceof OpenAI.APIError
-      ? `${e.name} ${e.status ?? ''} ${e.code ?? e.type ?? ''}`
-      : (e as Error).name,
-  );
+  console.error(`${what}:`, e instanceof GeminiError ? e.message : (e as Error).name);
+
+// One step of a conversation with Gemini. What the model answers goes back exactly as it came,
+// with the signatures it needs to recognize its own reasoning.
+type Step =
+  | { type: 'user_input' | 'model_output'; content?: { type: string; text?: string }[] }
+  | { type: 'function_call'; id: string; name: string; arguments: unknown }
+  | { type: 'function_result'; call_id: string; name: string; result: object[] }
+  | { type: 'thought' };
+const said = (type: 'user_input' | 'model_output', text: string): Step => ({
+  type,
+  content: [{ type: 'text', text }],
+});
+const textOf = (steps: Step[]) =>
+  steps
+    .flatMap((s) => (s.type === 'model_output' ? (s.content ?? []) : []))
+    .map((c) => (c.type === 'text' ? (c.text ?? '') : ''))
+    .join('');
+
+class GeminiError extends Error {}
+async function gemini(body: object): Promise<{ status: string; steps: Step[] }> {
+  const base = process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com';
+  for (let attempt = 1; ; attempt++) {
+    const r = await fetch(`${base}/v1beta/interactions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': process.env.GEMINI_API_KEY!,
+      },
+      // Nothing of the conversation stays in Google's saved interactions.
+      body: JSON.stringify({ ...body, store: false }),
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (r.ok) {
+      const { status, steps } = (await r.json()) as { status: string; steps?: Step[] };
+      return { status, steps: steps ?? [] };
+    }
+    const failed = (await r.json().catch(() => null)) as {
+      error?: { status?: string; code?: string | number };
+    } | null;
+    if (attempt === 1 && (r.status === 429 || r.status >= 500)) {
+      await new Promise((wait) => setTimeout(wait, 400));
+      continue;
+    }
+    throw new GeminiError(`${r.status} ${failed?.error?.status ?? failed?.error?.code ?? ''}`);
+  }
+}
 
 // What the customer said, in writing. The recording is not kept.
 export async function transcribe(audio: Buffer, type: string) {
-  const extension = /mp4|m4a|aac/.test(type) ? 'mp4' : /ogg/.test(type) ? 'ogg' : 'webm';
+  // Google knows the recordings of an iPhone as m4a.
+  const mime_type = /mp4|m4a/.test(type) ? 'audio/m4a' : type.split(';')[0]!.trim();
   try {
-    const { text } = await openai().audio.transcriptions.create({
+    const { status, steps } = await gemini({
       model: VOICE_MODEL,
-      file: await toFile(audio, `pedido.${extension}`, { type }),
-      languages: ['es'],
-      prompt: 'Un cliente pide productos a una tienda de abarrotes en México.',
+      input: [{ type: 'audio', data: audio.toString('base64'), mime_type }],
+      generation_config: { transcription_config: { language_codes: ['es-419'] } },
     });
+    if (status !== 'completed') throw new GeminiError(status);
+    const text = textOf(steps);
     return text.trim().slice(0, 1000);
   } catch (e) {
     report('assistant voice', e);
@@ -212,49 +250,55 @@ export async function converse({
         `${ref(l.product)} | ${l.product.description} | ${amount(l.quantity_milli, l.product.bulk)}`,
     )
     .join('\n');
-  const input: OpenAI.Responses.ResponseInput = [
-    ...turns.slice(0, -1).map((t) => ({ role: t.role, content: t.text })),
-    {
-      role: 'user',
-      content: `<tienda>\n${facts.join('\n')}\n</tienda>\n<pedido>\n${inCart || 'vacío'}\n</pedido>\n<resultados>\n${list(first)}\n</resultados>\nEl cliente dice: ${words}`,
-    },
+  const input: Step[] = [
+    ...turns
+      .slice(0, -1)
+      .map((t) => said(t.role === 'user' ? 'user_input' : 'model_output', t.text)),
+    said(
+      'user_input',
+      `<tienda>\n${facts.join('\n')}\n</tienda>\n<pedido>\n${inCart || 'vacío'}\n</pedido>\n<resultados>\n${list(first)}\n</resultados>\nEl cliente dice: ${words}`,
+    ),
   ];
   try {
     for (let round = 1; round <= MAX_ROUNDS; round++) {
-      const response = await openai().responses.create({
+      const { status, steps } = await gemini({
         model: ASSISTANT_MODEL,
-        instructions: SYSTEM,
+        system_instruction: SYSTEM,
         input,
         tools: [searchTool],
-        tool_choice: round < MAX_ROUNDS ? 'auto' : 'none',
-        reasoning: { effort: 'low' },
-        text: { format: zodTextFormat(answerSchema, 'respuesta') },
-        max_output_tokens: 3000,
-        // Nothing of the conversation stays with the provider's saved responses.
-        store: false,
-        include: ['reasoning.encrypted_content'],
+        response_format: { type: 'text', mime_type: 'application/json', schema: answerFormat },
+        generation_config: {
+          thinking_level: 'low',
+          tool_choice: round < MAX_ROUNDS ? 'auto' : 'none',
+          max_output_tokens: 3000,
+        },
       });
-      if (response.status !== 'completed') break;
-      // Exactly as it came: the service rejects the fields that the SDK's parse() adds.
-      input.push(...(response.output as OpenAI.Responses.ResponseInputItem[]));
-      const calls = response.output.filter((o) => o.type === 'function_call');
+      if (status !== 'completed' && status !== 'requires_action') throw new GeminiError(status);
+      input.push(...steps);
+      const calls = steps.filter((s) => s.type === 'function_call');
       if (calls.length) {
         for (const c of calls) {
           let asked: string[] = [];
           try {
-            asked = searchSchema.parse(JSON.parse(c.arguments)).searches;
+            asked = searchSchema.parse(c.arguments).searches;
           } catch {
             /* Una búsqueda mal formada no encuentra nada. */
           }
           input.push({
-            type: 'function_call_output',
-            call_id: c.call_id,
-            output: list(await search(asked.slice(0, 8).map((s) => s.slice(0, 100)))),
+            type: 'function_result',
+            call_id: c.id,
+            name: c.name,
+            result: [
+              {
+                type: 'text',
+                text: list(await search(asked.slice(0, 8).map((s) => s.slice(0, 100)))),
+              },
+            ],
           });
         }
         continue;
       }
-      const parsed = answerSchema.safeParse(JSON.parse(response.output_text));
+      const parsed = answerSchema.safeParse(JSON.parse(textOf(steps)));
       if (!parsed.success || !parsed.data.reply.trim()) break;
       const answer = parsed.data;
       const changes = new Map<string, Change>(),
@@ -279,10 +323,12 @@ export async function converse({
           seen: [...refs.values()].map((p) => p.id).slice(-40),
         };
       // The customer has not heard anything yet: the reply must match what is really added.
-      input.push({
-        role: 'developer',
-        content: `No se aplicó ningún cambio y el cliente no oyó tu respuesta, porque: ${wrong.join('; ')}. Responde otra vez a lo último que dijo el cliente, con todos los cambios corregidos.`,
-      });
+      input.push(
+        said(
+          'user_input',
+          `Aviso del sistema, no del cliente: no se aplicó ningún cambio y el cliente no oyó tu respuesta, porque: ${wrong.join('; ')}. Responde otra vez a lo último que dijo el cliente, con todos los cambios corregidos.`,
+        ),
+      );
     }
   } catch (e) {
     report('assistant', e);
